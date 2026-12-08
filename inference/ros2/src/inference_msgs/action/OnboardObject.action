@@ -1,0 +1,35 @@
+# Onboards a new object: one RGB-D set of every camera -> recognition -> masks -> SAM 3D reconstruction -> the mesh
+# aligned to the cameras (inference.perception.mesh_alignment) -> after an accepted alignment, the object's candidate
+# grasp targets (inference.grasp_target.generate_targets, a few minutes).
+
+# The object's name as the recognizer reports it; empty: the recognizer's highest-scoring detection.
+string name
+---
+# Whether the alignment passed its checks (inference.perception.mesh_alignment.AlignmentConfig).
+bool accepted
+# The recognized name.
+string name
+# The aligned mesh (metres, its origin at its bounding-box centre: the object frame) and its texture.
+string mesh_path
+string texture_path
+# The object frame in the FR3 base frame at the capture (header.stamp: the capture time); also written as
+# object_pose.json next to the mesh (the RunGrasp client draws the candidates at it).
+geometry_msgs/PoseStamped pose
+# The scale applied to the reconstruction, the fraction of observed points the mesh explains, their RMS distance [m].
+float64 scale
+float64 fitness
+float64 inlier_rmse_m
+# The candidate grasp targets (targets.npz, one row per grasp, in the object frame; RunGrasp takes one row) and their
+# number; empty / 0 when the alignment is not accepted.
+string targets_path
+uint32 target_count
+# Why the onboarding stopped early (a failed stage, a failed or empty grasp-target generation), empty otherwise.
+string message
+---
+uint8 STAGE_CAPTURE = 0
+uint8 STAGE_RECOGNIZE = 1
+uint8 STAGE_SEGMENT = 2
+uint8 STAGE_RECONSTRUCT = 3
+uint8 STAGE_ALIGN = 4
+uint8 STAGE_GRASP_TARGETS = 5
+uint8 stage

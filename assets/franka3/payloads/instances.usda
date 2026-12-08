@@ -1,0 +1,705 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary cameraSettings = {
+            dictionary Front = {
+                double3 position = (5, 0, 0)
+                double radius = 5
+            }
+            dictionary Perspective = {
+                double3 position = (2.7253028740973226, 0.7643706787451281, 0.5119857606732776)
+                double3 target = (-7.1343654763021584, -2.1696837773556648, 0.5551605136562215)
+            }
+            dictionary Right = {
+                double3 position = (0, -5, 0)
+                double radius = 5
+            }
+            dictionary Top = {
+                double3 position = (0, 0, 5)
+                double radius = 5
+            }
+            string boundCamera = "/OmniverseKit_Persp"
+        }
+        dictionary omni_layer = {
+            string authoring_layer = "./fr3.usd"
+            dictionary locked = {
+            }
+        }
+        dictionary renderSettings = {
+        }
+    }
+    endTimeCode = 0
+    metersPerUnit = 1
+    startTimeCode = -1
+    upAxis = "Z"
+)
+
+def Scope "Instances"
+{
+    def Xform "visuals" (
+        prepend references = @./geometries.usd@</Geometries/visuals>
+    )
+    {
+        over "visuals"
+        {
+            token visibility = "inherited"
+
+            over "material_0"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals/VisualMaterials/material__01_Base_URDF_color_0_0_0>
+            }
+
+            over "material_1"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals/VisualMaterials/material__01_Base_URDF_color_0_174_255>
+            }
+
+            over "material_2"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals/VisualMaterials/material__01_Base_URDF_color_192_192_192>
+            }
+
+            over "material_3"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals/VisualMaterials/material__01_Base_URDF_color_202_209_238>
+            }
+
+            over "material_4"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals/VisualMaterials/material__01_Base_URDF_color_255_255_255>
+            }
+
+            over "material_5"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals/VisualMaterials/material__01_Base_URDF_color_255_66_6>
+            }
+
+            over "material_6"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals/VisualMaterials/material__01_Base_URDF_color_64_64_64>
+            }
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material__01_Base_URDF_color_0_0_0" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_0_0_0>
+            )
+            {
+            }
+
+            def Material "material__01_Base_URDF_color_0_174_255" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_0_174_255>
+            )
+            {
+            }
+
+            def Material "material__01_Base_URDF_color_192_192_192" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__01_Base_URDF_color_202_209_238" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__01_Base_URDF_color_255_255_255" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__01_Base_URDF_color_255_66_6" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_255_66_6>
+            )
+            {
+            }
+
+            def Material "material__01_Base_URDF_color_64_64_64" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_64_64_64>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "collisions" (
+        prepend references = @./geometries.usd@</Geometries/collisions>
+    )
+    {
+        over "collisions" (
+            apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+            token visibility = "inherited"
+        }
+    }
+
+    def Xform "visuals_1" (
+        prepend references = @./geometries.usd@</Geometries/visuals_1>
+    )
+    {
+        over "visuals_1"
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/visuals_1/VisualMaterials/material__02_03_SHOULDER_URDF_UU_color_202_209_238>
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material__02_03_SHOULDER_URDF_UU_color_202_209_238" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "collisions_1" (
+        prepend references = @./geometries.usd@</Geometries/collisions_1>
+    )
+    {
+        over "collisions_1" (
+            apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "visuals_2" (
+        prepend references = @./geometries.usd@</Geometries/visuals_2>
+    )
+    {
+        over "visuals_2"
+        {
+            custom rel material:binding
+            prepend rel material:binding = </Instances/visuals_2/VisualMaterials/material__02_03_SHOULDER_URDF_UU_color_202_209_238>
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material__02_03_SHOULDER_URDF_UU_color_202_209_238" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "collisions_2" (
+        prepend references = @./geometries.usd@</Geometries/collisions_2>
+    )
+    {
+        over "collisions_2" (
+            apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "visuals_3" (
+        prepend references = @./geometries.usd@</Geometries/visuals_3>
+    )
+    {
+        over "visuals_3"
+        {
+            over "material_0"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_3/VisualMaterials/material__04_05_ELBOW_URDF_color_202_209_238>
+            }
+
+            over "material_1"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_3/VisualMaterials/material__04_05_ELBOW_URDF_color_64_64_64>
+            }
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material__04_05_ELBOW_URDF_color_202_209_238" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__04_05_ELBOW_URDF_color_64_64_64" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_64_64_64>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "collisions_3" (
+        prepend references = @./geometries.usd@</Geometries/collisions_3>
+    )
+    {
+        over "collisions_3" (
+            apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "visuals_4" (
+        prepend references = @./geometries.usd@</Geometries/visuals_4>
+    )
+    {
+        over "visuals_4"
+        {
+            over "material_0"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_4/VisualMaterials/material__04_05_ELBOW_URDF_color_202_209_238>
+            }
+
+            over "material_1"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_4/VisualMaterials/material__04_05_ELBOW_URDF_color_64_64_64>
+            }
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material__04_05_ELBOW_URDF_color_202_209_238" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__04_05_ELBOW_URDF_color_64_64_64" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_64_64_64>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "collisions_4" (
+        prepend references = @./geometries.usd@</Geometries/collisions_4>
+    )
+    {
+        over "collisions_4" (
+            apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "visuals_5" (
+        prepend references = @./geometries.usd@</Geometries/visuals_5>
+    )
+    {
+        over "visuals_5"
+        {
+            over "material_0"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_5/VisualMaterials/material__06_LOWER_ARM_URDF_color_202_209_238>
+            }
+
+            over "material_1"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_5/VisualMaterials/material__06_LOWER_ARM_URDF_color_255_255_255>
+            }
+
+            over "material_2"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_5/VisualMaterials/material__06_LOWER_ARM_URDF_color_64_64_64>
+            }
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material__06_LOWER_ARM_URDF_color_202_209_238" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__06_LOWER_ARM_URDF_color_255_255_255" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__06_LOWER_ARM_URDF_color_64_64_64" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_64_64_64>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "collisions_5" (
+        prepend references = @./geometries.usd@</Geometries/collisions_5>
+    )
+    {
+        over "collisions_5" (
+            apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "visuals_6" (
+        prepend references = @./geometries.usd@</Geometries/visuals_6>
+    )
+    {
+        over "visuals_6"
+        {
+            over "material_0"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_6/VisualMaterials/material__07_WRIST_URDF_color_128_255_128>
+            }
+
+            over "material_1"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_6/VisualMaterials/material__07_WRIST_URDF_color_192_192_192>
+            }
+
+            over "material_2"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_6/VisualMaterials/material__07_WRIST_URDF_color_202_209_238>
+            }
+
+            over "material_3"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_6/VisualMaterials/material__07_WRIST_URDF_color_210_210_239>
+            }
+
+            over "material_4"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_6/VisualMaterials/material__07_WRIST_URDF_color_255_0_0>
+            }
+
+            over "material_5"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_6/VisualMaterials/material__07_WRIST_URDF_color_255_255_255>
+            }
+
+            over "material_6"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_6/VisualMaterials/material__07_WRIST_URDF_color_64_64_64>
+            }
+
+            over "material_7"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_6/VisualMaterials/material__07_WRIST_URDF_color_8_159_255>
+            }
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material__07_WRIST_URDF_color_128_255_128" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__07_WRIST_URDF_color_128_255_128>
+            )
+            {
+            }
+
+            def Material "material__07_WRIST_URDF_color_192_192_192" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__07_WRIST_URDF_color_202_209_238" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__07_WRIST_URDF_color_210_210_239" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__07_WRIST_URDF_color_210_210_239>
+            )
+            {
+            }
+
+            def Material "material__07_WRIST_URDF_color_255_0_0" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__07_WRIST_URDF_color_255_0_0>
+            )
+            {
+            }
+
+            def Material "material__07_WRIST_URDF_color_255_255_255" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_0_174_255>
+            )
+            {
+            }
+
+            def Material "material__07_WRIST_URDF_color_64_64_64" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_64_64_64>
+            )
+            {
+            }
+
+            def Material "material__07_WRIST_URDF_color_8_159_255" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__07_WRIST_URDF_color_8_159_255>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "collisions_6" (
+        prepend references = @./geometries.usd@</Geometries/collisions_6>
+    )
+    {
+        over "collisions_6" (
+            apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "visuals_7" (
+        prepend references = @./geometries.usd@</Geometries/visuals_7>
+    )
+    {
+        over "visuals_7"
+        {
+            over "material_0"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_7/VisualMaterials/material__08_FLANGE_URDF_color_0_0_0>
+            }
+
+            over "material_1"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_7/VisualMaterials/material__08_FLANGE_URDF_color_192_192_192>
+            }
+
+            over "material_2"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_7/VisualMaterials/material__08_FLANGE_URDF_color_202_209_238>
+            }
+
+            over "material_3"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_7/VisualMaterials/material__08_FLANGE_URDF_color_64_64_64>
+            }
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material__08_FLANGE_URDF_color_0_0_0" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_0_0_0>
+            )
+            {
+            }
+
+            def Material "material__08_FLANGE_URDF_color_192_192_192" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__08_FLANGE_URDF_color_202_209_238" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material__08_FLANGE_URDF_color_64_64_64" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_64_64_64>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "collisions_7" (
+        prepend references = @./geometries.usd@</Geometries/collisions_7>
+    )
+    {
+        over "collisions_7" (
+            apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "visuals_8" (
+        prepend references = @./geometries.usd@</Geometries/visuals_8>
+    )
+    {
+        over "visuals_8"
+        {
+            over "material_0"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_8/VisualMaterials/material_Part__Feature001_008_005>
+            }
+
+            over "material_1"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_8/VisualMaterials/material_Part__Feature002_005_005>
+            }
+
+            over "material_2"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_8/VisualMaterials/material_Part__Feature005_001_005>
+            }
+
+            over "material_3"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_8/VisualMaterials/material_Part__Feature_009_005>
+            }
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material_Part__Feature001_008_005" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material_Part__Feature001_008_005>
+            )
+            {
+            }
+
+            def Material "material_Part__Feature002_005_005" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material_Part__Feature002_005_005>
+            )
+            {
+            }
+
+            def Material "material_Part__Feature005_001_005" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material__01_Base_URDF_color_192_192_192>
+            )
+            {
+            }
+
+            def Material "material_Part__Feature_009_005" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material_Part__Feature001_008_005>
+            )
+            {
+            }
+        }
+    }
+
+    def Xform "collisions_8" (
+        prepend references = @./geometries.usd@</Geometries/collisions_8>
+    )
+    {
+        over "collisions_8" (
+            apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            token physics:approximation = "convexHull"
+            token purpose = "guide"
+        }
+    }
+
+    def Xform "visuals_9" (
+        prepend references = @./geometries.usd@</Geometries/visuals_9>
+    )
+    {
+        over "visuals_9"
+        {
+            over "material_0"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_9/VisualMaterials/material_Part__Feature001_006>
+            }
+
+            over "material_1"
+            {
+                custom rel material:binding
+                prepend rel material:binding = </Instances/visuals_9/VisualMaterials/material_Part__Feature_007>
+            }
+        }
+
+        def Scope "VisualMaterials"
+        {
+            def Material "material_Part__Feature001_006" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material_Part__Feature002_005_005>
+            )
+            {
+            }
+
+            def Material "material_Part__Feature_007" (
+                instanceable = true
+                prepend references = @./materials.usda@</Materials/material_Part__Feature001_008_005>
+            )
+            {
+            }
+        }
+    }
+}
+

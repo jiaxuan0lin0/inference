@@ -1,0 +1,1 @@
+"""Shared functional grasping components."""

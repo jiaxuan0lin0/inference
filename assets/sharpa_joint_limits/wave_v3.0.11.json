@@ -1,0 +1,193 @@
+{
+  "schema_version": 1,
+  "product": "Sharpa Wave W01 (22 DoF)",
+  "firmware_release": "v3.0.11",
+  "firmware_application_version": "3.0.11.2",
+  "firmware_url": "https://github.com/sharpa-robotics/sharpa-wave-firmware/releases/download/v3.0.11/Wave_3.0.11.img",
+  "companion_sdk_inspected": "v5.0.11",
+  "source_plugin": "libwave_control_plugin.so",
+  "source_symbols": [
+    "_ZZ13getHandConfig8HandSideE16left_hand_config",
+    "_ZZ13getHandConfig8HandSideE17right_hand_config"
+  ],
+  "units": "rad",
+  "scope": "Compiled scalar joint defaults for the normal Wave plugin; effective device parameters and coupled workspaces may differ.",
+  "joints": [
+    {
+      "joint_id": 0,
+      "joint_name": "right_thumb_CMC_FE",
+      "soft_min_position": -0.0872664600610733,
+      "soft_max_position": 1.832595705986023,
+      "hard_min_position": -0.1745329201221466,
+      "hard_max_position": 1.919862151145935
+    },
+    {
+      "joint_id": 1,
+      "joint_name": "right_thumb_CMC_AA",
+      "soft_min_position": -0.3141592741012573,
+      "soft_max_position": 0.3141592741012573,
+      "hard_min_position": -0.3490658402442932,
+      "hard_max_position": 0.3490658402442932
+    },
+    {
+      "joint_id": 2,
+      "joint_name": "right_thumb_MCP_FE",
+      "soft_min_position": -0.4363323152065277,
+      "soft_max_position": 1.3089969158172607,
+      "hard_min_position": -0.5235987901687622,
+      "hard_max_position": 1.3962633609771729
+    },
+    {
+      "joint_id": 3,
+      "joint_name": "right_thumb_MCP_AA",
+      "soft_min_position": -0.3141592741012573,
+      "soft_max_position": 0.3141592741012573,
+      "hard_min_position": -0.3490658402442932,
+      "hard_max_position": 0.3490658402442932
+    },
+    {
+      "joint_id": 4,
+      "joint_name": "right_thumb_IP",
+      "soft_min_position": 0.0,
+      "soft_max_position": 1.6580628156661987,
+      "hard_min_position": 0.0,
+      "hard_max_position": 1.7453292608261108
+    },
+    {
+      "joint_id": 5,
+      "joint_name": "right_index_MCP_FE",
+      "soft_min_position": -0.1745329201221466,
+      "soft_max_position": 1.4660766124725342,
+      "hard_min_position": -0.8726646304130554,
+      "hard_max_position": 1.5707963705062866
+    },
+    {
+      "joint_id": 6,
+      "joint_name": "right_index_MCP_AA",
+      "soft_min_position": -0.3141592741012573,
+      "soft_max_position": 0.3141592741012573,
+      "hard_min_position": -0.3490658402442932,
+      "hard_max_position": 0.3490658402442932
+    },
+    {
+      "joint_id": 7,
+      "joint_name": "right_index_PIP",
+      "soft_min_position": 0.0,
+      "soft_max_position": 1.6580628156661987,
+      "hard_min_position": 0.0,
+      "hard_max_position": 1.7453292608261108
+    },
+    {
+      "joint_id": 8,
+      "joint_name": "right_index_DIP",
+      "soft_min_position": 0.0,
+      "soft_max_position": 1.3089969158172607,
+      "hard_min_position": 0.0,
+      "hard_max_position": 1.3962633609771729
+    },
+    {
+      "joint_id": 9,
+      "joint_name": "right_middle_MCP_FE",
+      "soft_min_position": -0.1745329201221466,
+      "soft_max_position": 1.4660766124725342,
+      "hard_min_position": -0.8726646304130554,
+      "hard_max_position": 1.5707963705062866
+    },
+    {
+      "joint_id": 10,
+      "joint_name": "right_middle_MCP_AA",
+      "soft_min_position": -0.3141592741012573,
+      "soft_max_position": 0.3141592741012573,
+      "hard_min_position": -0.3490658402442932,
+      "hard_max_position": 0.3490658402442932
+    },
+    {
+      "joint_id": 11,
+      "joint_name": "right_middle_PIP",
+      "soft_min_position": 0.0,
+      "soft_max_position": 1.6580628156661987,
+      "hard_min_position": 0.0,
+      "hard_max_position": 1.7453292608261108
+    },
+    {
+      "joint_id": 12,
+      "joint_name": "right_middle_DIP",
+      "soft_min_position": 0.0,
+      "soft_max_position": 1.3089969158172607,
+      "hard_min_position": 0.0,
+      "hard_max_position": 1.3962633609771729
+    },
+    {
+      "joint_id": 13,
+      "joint_name": "right_ring_MCP_FE",
+      "soft_min_position": -0.1745329201221466,
+      "soft_max_position": 1.4660766124725342,
+      "hard_min_position": -0.8726646304130554,
+      "hard_max_position": 1.5707963705062866
+    },
+    {
+      "joint_id": 14,
+      "joint_name": "right_ring_MCP_AA",
+      "soft_min_position": -0.3141592741012573,
+      "soft_max_position": 0.3141592741012573,
+      "hard_min_position": -0.3490658402442932,
+      "hard_max_position": 0.3490658402442932
+    },
+    {
+      "joint_id": 15,
+      "joint_name": "right_ring_PIP",
+      "soft_min_position": 0.0,
+      "soft_max_position": 1.6580628156661987,
+      "hard_min_position": 0.0,
+      "hard_max_position": 1.7453292608261108
+    },
+    {
+      "joint_id": 16,
+      "joint_name": "right_ring_DIP",
+      "soft_min_position": 0.0,
+      "soft_max_position": 1.3089969158172607,
+      "hard_min_position": 0.0,
+      "hard_max_position": 1.3962633609771729
+    },
+    {
+      "joint_id": 17,
+      "joint_name": "right_pinky_CMC",
+      "soft_min_position": 0.0,
+      "soft_max_position": 0.4363323152065277,
+      "hard_min_position": 0.0,
+      "hard_max_position": 0.4363323152065277
+    },
+    {
+      "joint_id": 18,
+      "joint_name": "right_pinky_MCP_FE",
+      "soft_min_position": -0.1745329201221466,
+      "soft_max_position": 1.4660766124725342,
+      "hard_min_position": -0.8726646304130554,
+      "hard_max_position": 1.5707963705062866
+    },
+    {
+      "joint_id": 19,
+      "joint_name": "right_pinky_MCP_AA",
+      "soft_min_position": -0.3141592741012573,
+      "soft_max_position": 0.3141592741012573,
+      "hard_min_position": -0.3490658402442932,
+      "hard_max_position": 0.3490658402442932
+    },
+    {
+      "joint_id": 20,
+      "joint_name": "right_pinky_PIP",
+      "soft_min_position": 0.0,
+      "soft_max_position": 1.6580628156661987,
+      "hard_min_position": 0.0,
+      "hard_max_position": 1.7453292608261108
+    },
+    {
+      "joint_id": 21,
+      "joint_name": "right_pinky_DIP",
+      "soft_min_position": 0.0,
+      "soft_max_position": 1.3089969158172607,
+      "hard_min_position": 0.0,
+      "hard_max_position": 1.3962633609771729
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+#usda 1.0
+(
+    defaultPrim = "right_sharpa_wave"
+    subLayers = [
+        @../sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda@
+    ]
+    # Four source collider prims repeat their rigid-body name. Relocating only
+    # the collider prim keeps body-name lookup unambiguous for contact sensors.
+    relocates = {
+        </right_sharpa_wave/right_hand_C_MC/collisions/right_hand_C_MC>: </right_sharpa_wave/right_hand_C_MC/collisions/right_hand_C_MC_collision>,
+        </right_sharpa_wave/right_pinky_MC/collisions/right_pinky_MC>: </right_sharpa_wave/right_pinky_MC/collisions/right_pinky_MC_collision>,
+        </right_sharpa_wave/right_thumb_MC/collisions/right_thumb_MC>: </right_sharpa_wave/right_thumb_MC/collisions/right_thumb_MC_collision>,
+        </right_sharpa_wave/right_thumb_PP/collisions/right_thumb_PP>: </right_sharpa_wave/right_thumb_PP/collisions/right_thumb_PP_collision>
+    }
+)
+
+# The official floating-base model has no flange or wrist connector. Its six
+# virtual root bodies have no collision geometry, so the FR3 assembly's fixed
+# pair filtering is intentionally absent here.

@@ -1,0 +1,3 @@
+[submodule "assets/sharpa_wave"]
+	path = assets/sharpa_wave
+	url = https://github.com/sharpa-robotics/sharpa-urdf-usd-xml.git

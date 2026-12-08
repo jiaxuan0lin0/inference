@@ -1,0 +1,26 @@
+# Runs one policy episode (inference.runtime.InferenceRuntime) on the onboarded object.
+
+# The aligned mesh of the object (OnboardObject's mesh_path): the object frame the target is expressed in.
+string mesh_path
+# The final palm (right_hand_C_MC) pose in the object frame.
+geometry_msgs/Point palm_position_object
+geometry_msgs/Quaternion palm_quaternion_object
+# The final grasp's hand joint positions [rad], manipulation.sharpa_hand.SHARPA_JOINT_NAMES order.
+float64[22] hand_q_target
+# The lift target: the object frame's origin this high above the FR3 base [m] (training: 0.25 .. 0.35).
+float64 lift_height_m
+---
+uint8 END_EPISODE_LENGTH = 0
+uint8 END_CANCELED = 1
+uint8 end_reason
+# Policy steps whose commands went out.
+uint32 steps
+# Policy steps not computed: the previous step was still computing at their tick and the next tick's reading replaced
+# theirs.
+uint32 skipped_steps
+# Steps whose object pose was older than the training's range.
+uint32 object_age_beyond_training_steps
+---
+uint32 seq
+float64 episode_time_s
+float64 object_age_s

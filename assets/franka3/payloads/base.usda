@@ -1,0 +1,734 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary cameraSettings = {
+            dictionary Front = {
+                double3 position = (5, 0, 0)
+                double radius = 5
+            }
+            dictionary Perspective = {
+                double3 position = (2.7253028740973226, 0.7643706787451281, 0.5119857606732776)
+                double3 target = (-7.1343654763021584, -2.1696837773556648, 0.5551605136562215)
+            }
+            dictionary Right = {
+                double3 position = (0, -5, 0)
+                double radius = 5
+            }
+            dictionary Top = {
+                double3 position = (0, 0, 5)
+                double radius = 5
+            }
+            string boundCamera = "/OmniverseKit_Persp"
+        }
+        dictionary omni_layer = {
+            string authoring_layer = "./fr3.usd"
+            dictionary locked = {
+            }
+        }
+        dictionary renderSettings = {
+        }
+    }
+    defaultPrim = "fr3"
+    endTimeCode = 0
+    metersPerUnit = 1
+    startTimeCode = -1
+    subLayers = [
+        @./robot.usda@
+    ]
+    upAxis = "Z"
+)
+
+def Xform "fr3"
+{
+    quatd xformOp:orient = (1, 0, 0, 0)
+    double3 xformOp:scale = (1, 1, 1)
+    double3 xformOp:translate = (0, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+    def Xform "fr3_link0"
+    {
+        token visibility = "inherited"
+        quatd xformOp:orient = (1, 0, 0, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals"
+            {
+                over "material_4" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_6" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_1" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_0" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_3" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_5" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_2" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+            }
+        }
+
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/collisions>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+
+    def Xform "fr3_link1"
+    {
+        quatd xformOp:orient = (1, 0, 0, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0, 0, 0.3330000042915344)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_1>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_1" (
+                apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+            }
+        }
+
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/collisions_1>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+
+    def Xform "fr3_link2"
+    {
+        quatd xformOp:orient = (0.7071067690849304, -0.7071067690849304, 0, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0, 0, 0.3330000042915344)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_2>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_2" (
+                apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+            }
+        }
+
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/collisions_2>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+
+    def Xform "fr3_link3"
+    {
+        quatd xformOp:orient = (0.9999999403953552, 0, 0, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0, 1.8835068615885575e-8, 0.6489999890327454)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_3>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_3"
+            {
+                over "material_1" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_0" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+            }
+        }
+
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/collisions_3>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+
+    def Xform "fr3_link4"
+    {
+        quatd xformOp:orient = (0.7071067094802856, 0.7071067094802856, 0, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0.08249998092651367, 1.8835068615885575e-8, 0.6489999890327454)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_4>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_4"
+            {
+                over "material_0" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_1" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+            }
+        }
+
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/collisions_4>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+
+    def Xform "fr3_link5"
+    {
+        quatd xformOp:orient = (0.9999998807907104, 0, 0, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (7.450580596923828e-9, -4.9829480985863484e-8, 1.0329999923706055)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_5>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_5"
+            {
+                over "material_0" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_2" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_1" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+            }
+        }
+
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/collisions_5>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+
+    def Xform "fr3_link6"
+    {
+        quatd xformOp:orient = (0.7071067094802856, 0.7071067094802856, 0, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (7.450580596923828e-9, -4.9829480985863484e-8, 1.0329999923706055)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_6>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_6"
+            {
+                over "material_2" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_7" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_4" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_0" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_6" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_5" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_1" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_3" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+            }
+        }
+
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/collisions_6>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+
+    def Xform "fr3_link7"
+    {
+        quatd xformOp:orient = (0, 0.9999998807907104, 0, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0.08799997717142105, -4.9829480985863484e-8, 1.0329999923706055)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_7>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_7"
+            {
+                over "material_3" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_1" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_0" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_2" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+            }
+        }
+
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/collisions_7>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+
+    def Xform "fr3_link8"
+    {
+        quatd xformOp:orient = (0, 0.9999998807907104, 0, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0.08799997717142105, -4.9829480985863484e-8, 0.9259999990463257)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+    }
+
+    def Xform "fr3_hand"
+    {
+        quatd xformOp:orient = (0, 0.9238793849945068, 0.3826833963394165, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0.08799997717142105, -4.9829480985863484e-8, 0.9259999990463257)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_8>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_8"
+            {
+                over "material_3" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_2" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_0" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_1" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+            }
+        }
+
+        def Xform "collisions" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/collisions_8>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+
+    def Xform "fr3_leftfinger"
+    {
+        quatd xformOp:orient = (0, 0.9238793849945068, 0.3826833963394165, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0.08799997717142105, -4.9829480985863484e-8, 0.8676000237464905)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_9>
+        )
+        {
+            quatd xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_9"
+            {
+                over "material_1" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_0" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+            }
+        }
+
+        def "collisions"
+        {
+            def Cube "mesh_0" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.011, -0.0075, -0.01), (0.011, 0.0075, 0.01)]
+                uniform token purpose = "guide"
+                double size = 1
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.02199999988079071, 0.014999999664723873, 0.019999999552965164)
+                double3 xformOp:translate = (0, 0.01850000023841858, 0.010999999940395355)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+            }
+
+            def Cube "mesh_1" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.011, -0.0044, -0.0019), (0.011, 0.0044, 0.0019)]
+                uniform token purpose = "guide"
+                double size = 1
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.02199999988079071, 0.008799999952316284, 0.003800000064074993)
+                double3 xformOp:translate = (0, 0.006800000090152025, 0.002199999988079071)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+            }
+
+            def Cube "mesh_2" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.00875, -0.0035, -0.01175), (0.00875, 0.0035, 0.01175)]
+                uniform token purpose = "guide"
+                double size = 1
+                quatd xformOp:orient = (0.9659258127212524, 0.258819043636322, 0, 0)
+                double3 xformOp:scale = (0.017500000074505806, 0.007000000216066837, 0.023499999195337296)
+                double3 xformOp:translate = (0, 0.01590000092983246, 0.028349999338388443)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+            }
+
+            def Cube "mesh_3" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.00875, -0.0076, -0.00925), (0.00875, 0.0076, 0.00925)]
+                uniform token purpose = "guide"
+                double size = 1
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.017500000074505806, 0.015200000256299973, 0.01850000023841858)
+                double3 xformOp:translate = (0, 0.007579999975860119, 0.045249998569488525)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+            }
+        }
+    }
+
+    def Xform "fr3_rightfinger"
+    {
+        quatd xformOp:orient = (0, 0.9238793849945068, 0.3826833963394165, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0.08799997717142105, -4.9829480985863484e-8, 0.8676000237464905)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+        def Xform "visuals" (
+            instanceable = true
+            prepend references = @./instances.usda@</Instances/visuals_9>
+        )
+        {
+            quatd xformOp:orient = (0, 0, 0, 1)
+            double3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (0, 0, 0)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+
+            over "visuals_9"
+            {
+                over "material_1" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+
+                over "material_0" (
+                    apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                }
+            }
+        }
+
+        def "collisions"
+        {
+            def Cube "mesh_0" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.011, -0.0075, -0.01), (0.011, 0.0075, 0.01)]
+                uniform token purpose = "guide"
+                double size = 1
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.02199999988079071, 0.014999999664723873, 0.019999999552965164)
+                double3 xformOp:translate = (0, -0.01850000023841858, 0.010999999940395355)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+            }
+
+            def Cube "mesh_1" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.011, -0.0044, -0.0019), (0.011, 0.0044, 0.0019)]
+                uniform token purpose = "guide"
+                double size = 1
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.02199999988079071, 0.008799999952316284, 0.003800000064074993)
+                double3 xformOp:translate = (0, -0.006800000090152025, 0.002199999988079071)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+            }
+
+            def Cube "mesh_2" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.00875, -0.0035, -0.01175), (0.00875, 0.0035, 0.01175)]
+                uniform token purpose = "guide"
+                double size = 1
+                quatd xformOp:orient = (0.9659258127212524, -0.258819043636322, 0, 0)
+                double3 xformOp:scale = (0.017500000074505806, 0.007000000216066837, 0.023499999195337296)
+                double3 xformOp:translate = (0, -0.01590000092983246, 0.028349999338388443)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+            }
+
+            def Cube "mesh_3" (
+                prepend apiSchemas = ["PhysicsCollisionAPI"]
+            )
+            {
+                float3[] extent = [(-0.00875, -0.0076, -0.00925), (0.00875, 0.0076, 0.00925)]
+                uniform token purpose = "guide"
+                double size = 1
+                quatd xformOp:orient = (1, 0, 0, 0)
+                double3 xformOp:scale = (0.017500000074505806, 0.015200000256299973, 0.01850000023841858)
+                double3 xformOp:translate = (0, -0.007579999975860119, 0.045249998569488525)
+                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+            }
+        }
+    }
+
+    def Xform "fr3_hand_tcp"
+    {
+        quatd xformOp:orient = (0, 0.9238793849945068, 0.3826833963394165, 0)
+        double3 xformOp:scale = (1, 1, 1)
+        double3 xformOp:translate = (0.08799997717142105, -4.9829480985863484e-8, 0.8226000070571899)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+    }
+
+    def Scope "Looks"
+    {
+    }
+
+    def Scope "VisualMaterials"
+    {
+    }
+}
+

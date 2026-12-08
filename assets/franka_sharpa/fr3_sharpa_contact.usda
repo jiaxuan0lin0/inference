@@ -1,0 +1,35 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    subLayers = [
+        @./fr3_sharpa.usd@
+    ]
+    relocates = {
+        </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_hand_C_MC/collisions/right_hand_C_MC>: </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_hand_C_MC/collisions/right_hand_C_MC_collision>,
+        </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_pinky_MC/collisions/right_pinky_MC>: </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_pinky_MC/collisions/right_pinky_MC_collision>,
+        </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_thumb_MC/collisions/right_thumb_MC>: </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_thumb_MC/collisions/right_thumb_MC_collision>,
+        </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_thumb_PP/collisions/right_thumb_PP>: </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_thumb_PP/collisions/right_thumb_PP_collision>
+    }
+)
+
+over "World"
+{
+    over "fr3"
+    {
+        # The flange, virtual mounting link, Sharpa wrist, and palm form one
+        # fixed mechanical assembly. Their collision meshes overlap by design,
+        # so they must not become self-collision partners when articulation
+        # self-collisions are enabled for the fingers.
+        over "fr3_link7" (
+            prepend apiSchemas = ["PhysicsFilteredPairsAPI"]
+        )
+        {
+            rel physics:filteredPairs = [
+                </World/fr3/fr3_link8>,
+                </World/fr3/flange>,
+                </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_hand_wrist>,
+                </World/fr3/right_sharpa_wave_with_wrist_MITmode/right_hand_C_MC>,
+            ]
+        }
+    }
+}

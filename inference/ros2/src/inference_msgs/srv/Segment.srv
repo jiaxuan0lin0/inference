@@ -1,0 +1,11 @@
+# The object's mask in one image (inference.perception.segmentation.Segmenter).
+
+# The RGB image (rgb8).
+sensor_msgs/Image image
+# A box prompt x_min, y_min, x_max, y_max [px]: empty, or four values.
+float64[] box_xyxy
+# A text prompt (the object's name): empty for none. With both prompts, the text detection that overlaps the box most.
+string text
+---
+# The mask (mono8, 255 = object), all zero when nothing was found.
+sensor_msgs/Image mask

@@ -1,0 +1,352 @@
+#usda 1.0
+(
+    defaultPrim = "right_sharpa_wave"
+    subLayers = [
+        @./sharpa_floating_contact.usda@
+    ]
+)
+
+# Project contact materials are layered over the official no-wrist floating
+# MIT asset. The rubber-covered palm/phalanx shells and the silicone fingertip
+# pads share one high-friction material (1.0 static / 0.9 dynamic, the hand's
+# own values; MuJoCo Menagerie's Sharpa Wave uses mu = 1 per geom); the hard
+# nail/distal shells keep the lower one. Only the five tactile elastomers use
+# compliant contact. The friction of a contact is the average of both
+# materials, so the object material sets its side of every pair.
+over "right_sharpa_wave"
+{
+    def Scope "PhysicsMaterials"
+    {
+        def Material "SharpaGripMaterial" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 0.9
+            float physics:restitution = 0
+            float physics:staticFriction = 1.0
+            uniform token physxMaterial:frictionCombineMode = "average"
+        }
+
+        def Material "SharpaElastomerMaterial" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 0.9
+            float physics:restitution = 0
+            float physics:staticFriction = 1.0
+            float physxMaterial:compliantContactDamping = 20
+            float physxMaterial:compliantContactStiffness = 280
+            uniform token physxMaterial:frictionCombineMode = "average"
+        }
+
+        def Material "SharpaHardMaterial" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 0.5
+            float physics:restitution = 0
+            float physics:staticFriction = 0.7
+            uniform token physxMaterial:frictionCombineMode = "average"
+        }
+    }
+
+    # Palm.
+    over "right_hand_C_MC" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+
+    # Thumb: CMC/MCP virtual links are visual-only. MC and PP use rigid,
+    # rigid contact; only the elastomer pad is compliant.
+    over "right_thumb_CMC_VL" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_thumb_MC" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_thumb_MCP_VL" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_thumb_PP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_thumb_elastomer" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaElastomerMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_thumb_DP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaHardMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+
+    # Index finger.
+    over "right_index_MCP_VL" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_index_PP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_index_MP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_index_elastomer" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaElastomerMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_index_DP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaHardMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+
+    # Middle finger.
+    over "right_middle_MCP_VL" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_middle_PP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_middle_MP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_middle_elastomer" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaElastomerMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_middle_DP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaHardMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+
+    # Ring finger.
+    over "right_ring_MCP_VL" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_ring_PP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_ring_MP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_ring_elastomer" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaElastomerMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_ring_DP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaHardMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+
+    # Pinky, including the rubber-covered metacarpal/root segment.
+    over "right_pinky_MC" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_pinky_MCP_VL" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_pinky_PP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_pinky_MP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaGripMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_pinky_elastomer" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </right_sharpa_wave/Looks/material_3310033> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaElastomerMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+    over "right_pinky_DP" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding:physics = </right_sharpa_wave/PhysicsMaterials/SharpaHardMaterial> (
+            bindMaterialAs = "strongerThanDescendants"
+        )
+    }
+}

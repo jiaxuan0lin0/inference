@@ -1,0 +1,199 @@
+{
+ "description": "hand keypoints that query the object's local shape field; offsets in each link's frame (Dexonomy right.xml), placed on the Dexonomy contacts of sharpa_functional_grasp",
+ "coverage_radius_m": 0.015,
+ "grasps": 128004,
+ "contacts": 1464808,
+ "coverage": {
+  "5mm": {
+   "agreed_18": 0.14234152189228896,
+   "with_pinky_metacarpal_19": 0.14324266388495965
+  },
+  "10mm": {
+   "agreed_18": 0.4847761617904872,
+   "with_pinky_metacarpal_19": 0.49142413203641705
+  },
+  "15mm": {
+   "agreed_18": 0.8347326065941748,
+   "with_pinky_metacarpal_19": 0.8474277857575874
+  },
+  "20mm": {
+   "agreed_18": 0.9410250353629964,
+   "with_pinky_metacarpal_19": 0.9506092266017117
+  }
+ },
+ "keypoints": [
+  {
+   "name": "thumb_distal",
+   "link": "right_thumb_DP",
+   "offset_link_m": [
+    0.024741116871446665,
+    -0.007172767522109929,
+    0.0040668955531316785
+   ]
+  },
+  {
+   "name": "index_distal",
+   "link": "right_index_DP",
+   "offset_link_m": [
+    0.01155746087024279,
+    -0.007684653488367598,
+    0.0007436319022464166
+   ]
+  },
+  {
+   "name": "middle_distal",
+   "link": "right_middle_DP",
+   "offset_link_m": [
+    0.014621356760871965,
+    -0.007857129695641481,
+    -0.0010442469776567114
+   ]
+  },
+  {
+   "name": "ring_distal",
+   "link": "right_ring_DP",
+   "offset_link_m": [
+    0.011159637437762791,
+    -0.005629424442462669,
+    -0.005777178475770691
+   ]
+  },
+  {
+   "name": "pinky_distal",
+   "link": "right_pinky_DP",
+   "offset_link_m": [
+    0.011783404459111113,
+    -0.003869004967343486,
+    -0.007364644978127517
+   ]
+  },
+  {
+   "name": "palm_1",
+   "link": "right_hand_C_MC",
+   "offset_link_m": [
+    0.020557796960038052,
+    0.036435015445460364,
+    0.07791627067141746
+   ]
+  },
+  {
+   "name": "palm_2",
+   "link": "right_hand_C_MC",
+   "offset_link_m": [
+    0.021254062611031767,
+    -0.0038819385528765914,
+    0.0789860941861603
+   ]
+  },
+  {
+   "name": "palm_3",
+   "link": "right_hand_C_MC",
+   "offset_link_m": [
+    0.020862633241389022,
+    0.01311019407112815,
+    0.08138647917439788
+   ]
+  },
+  {
+   "name": "index_middle",
+   "link": "right_index_MP",
+   "offset_link_m": [
+    0.009120523757040063,
+    -0.009672691335751191,
+    -0.0015631092647078806
+   ]
+  },
+  {
+   "name": "middle_middle",
+   "link": "right_middle_MP",
+   "offset_link_m": [
+    0.007960576503821364,
+    -0.007445032057241835,
+    -0.005587262872198115
+   ]
+  },
+  {
+   "name": "ring_middle",
+   "link": "right_ring_MP",
+   "offset_link_m": [
+    0.006591579881759845,
+    -0.009864222121452753,
+    -0.0020611678289837944
+   ]
+  },
+  {
+   "name": "pinky_middle",
+   "link": "right_pinky_MP",
+   "offset_link_m": [
+    0.011807203614399821,
+    -0.006890762180822481,
+    -0.007102846535946679
+   ]
+  },
+  {
+   "name": "thumb_metacarpal",
+   "link": "right_thumb_MC",
+   "offset_link_m": [
+    0.06591344007100133,
+    -0.007946206962990527,
+    -0.01588991031792344
+   ]
+  },
+  {
+   "name": "thumb_proximal",
+   "link": "right_thumb_PP",
+   "offset_link_m": [
+    0.029861934605368238,
+    -0.0026540068854051867,
+    -0.00949106117060649
+   ]
+  },
+  {
+   "name": "index_proximal",
+   "link": "right_index_PP",
+   "offset_link_m": [
+    0.02253464084220777,
+    -0.005702468703078726,
+    -0.0093764552351638
+   ]
+  },
+  {
+   "name": "middle_proximal",
+   "link": "right_middle_PP",
+   "offset_link_m": [
+    0.02552689922457227,
+    -0.0004069533607812591,
+    -0.010086239509010086
+   ]
+  },
+  {
+   "name": "ring_proximal",
+   "link": "right_ring_PP",
+   "offset_link_m": [
+    0.023512618942052237,
+    0.0013987899115615362,
+    -0.010370132562293181
+   ]
+  },
+  {
+   "name": "pinky_proximal",
+   "link": "right_pinky_PP",
+   "offset_link_m": [
+    0.014639188093294203,
+    0.0007746420290698515,
+    -0.011092513170750381
+   ]
+  }
+ ],
+ "optional": [
+  {
+   "name": "pinky_metacarpal",
+   "link": "right_pinky_MC",
+   "offset_link_m": [
+    -0.011148171477799325,
+    2.0896884532026906e-05,
+    0.02097145262490758
+   ]
+  }
+ ]
+}

@@ -1,0 +1,1 @@
+"""AdjustOnTable course components."""

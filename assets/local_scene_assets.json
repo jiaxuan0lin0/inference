@@ -1,0 +1,77 @@
+{
+  "supplier": "NVIDIA",
+  "isaac_asset_version": "6.0",
+  "downloaded_date": "2026-10-13",
+  "content_policy": "Source bytes preserved, with original relative references; no generated replacement geometry.",
+  "runtime_mdl_modules": [
+    "OmniPBR.mdl (bundled with Isaac Sim)"
+  ],
+  "files": [
+    {
+      "path": "objects/dex_cube/dex_cube_instanceable.usd",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/Props/Blocks/DexCube/dex_cube_instanceable.usd",
+      "sha256": "7a5c015690652f4ca1d62ed757d494c51f052067bd037372c8fd581bc92d437b",
+      "bytes": 4107
+    },
+    {
+      "path": "objects/dex_cube/Props/instanceable_meshes.usd",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/Props/Blocks/DexCube/Props/instanceable_meshes.usd",
+      "sha256": "9c35330619c5b911c222b15f5eb22fc04046504262c96c9488c86d1af951db60",
+      "bytes": 6524
+    },
+    {
+      "path": "objects/dex_cube/Materials/dex_cube_mod.png",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/Props/Blocks/DexCube/Materials/dex_cube_mod.png",
+      "sha256": "369aed3259b4b8fae55f84afdb575dd660b176b7f4bcdce8d9fe3672872aa29a",
+      "bytes": 34189
+    },
+    {
+      "path": "environments/grid/default_environment.usd",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/Environments/Grid/default_environment.usd",
+      "sha256": "78e9a1e72a8838a13d0f65c49cd487ab92e89233cd128b057730b5b5b4ca2164",
+      "bytes": 17624
+    },
+    {
+      "path": "environments/grid/Materials/Textures/WireframeBlur_basecolor.png",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/Environments/Grid/Materials/Textures/WireframeBlur_basecolor.png",
+      "sha256": "deab39088eaf39ed7be951966c5e6bd5e58b90ab64743b0cdc8e5579fd5a99d9",
+      "bytes": 436257
+    },
+    {
+      "path": "environments/grid/Materials/Textures/WireframeBlur_blue.png",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/Environments/Grid/Materials/Textures/WireframeBlur_blue.png",
+      "sha256": "44fc0e82007bb0bd94631cd7ec45986a71ed74b9413899fbffac13efe151be4b",
+      "bytes": 1474958
+    },
+    {
+      "path": "environments/grid/Materials/Textures/Wireframe_blue.png",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Isaac/Environments/Grid/Materials/Textures/Wireframe_blue.png",
+      "sha256": "940b96ee8c8e53bd1acbc770d4ca0ac98bed9c96439ab386d1b27dbc9790cc4e",
+      "bytes": 111895
+    },
+    {
+      "path": "materials/oak/Oak.mdl",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/NVIDIA/Materials/Base/Wood/Oak.mdl",
+      "sha256": "6499881c02324f599f36119d152d2b6def1ddf1d8de775ef6149118b5a84a322",
+      "bytes": 1935
+    },
+    {
+      "path": "materials/oak/Oak/Oak_BaseColor.png",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/NVIDIA/Materials/Base/Wood/Oak/Oak_BaseColor.png",
+      "sha256": "58648d35e3b8a9d953948ce0394b56aa95184e1f88b5abab139e7a32a2b44043",
+      "bytes": 5383545
+    },
+    {
+      "path": "materials/oak/Oak/Oak_ORM.png",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/NVIDIA/Materials/Base/Wood/Oak/Oak_ORM.png",
+      "sha256": "754ccca3176ccb3bbeb648af574c57eb5be0b876c579faaf45f9e8a09f71ec39",
+      "bytes": 1171706
+    },
+    {
+      "path": "materials/oak/Oak/Oak_N.png",
+      "source_url": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/NVIDIA/Materials/Base/Wood/Oak/Oak_N.png",
+      "sha256": "4538148c60da7c94d88d656bbc62106a16bd652052bc196cab56ee6d9e01c249",
+      "bytes": 2939899
+    }
+  ]
+}

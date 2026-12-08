@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>perception_nodes</name>
+  <version>0.1.0</version>
+  <description>ROS 2 shells over inference.perception: FoundationPose per camera, pose fusion, segmentation and object onboarding.</description>
+  <maintainer email="jiaxuan0Lin0@gmail.com">Jiaxuan Lin</maintainer>
+  <license>BSD-3-Clause</license>
+
+  <exec_depend>inference_msgs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>isaac_ros_foundationpose</exec_depend>
+  <exec_depend>isaac_ros_tensor_list_interfaces</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>message_filters</exec_depend>
+  <exec_depend>rclcpp_components</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>tf2_ros_py</exec_depend>
+  <exec_depend>vision_msgs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
+  <exec_depend>python3-trimesh</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

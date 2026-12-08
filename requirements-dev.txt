@@ -1,0 +1,4 @@
+# Optional test dependencies. Install after the runtime / simulator environment.
+-r requirements.txt
+pytest==9.1.1
+scipy==1.17.0

@@ -1,0 +1,604 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    subLayers = [
+        @./fr3_sharpa_contact.usda@
+    ]
+)
+
+# The rubber-covered palm/finger shells and the silicone fingertip pads share
+# one high-friction material (1.0 static / 0.9 dynamic, the hand's own values;
+# contact friction averages both materials); the hard nail/distal shells keep
+# the lower one. Only the five official fingertip elastomers use compliant
+# contact.
+over "World"
+{
+    over "fr3"
+    {
+        def Scope "PhysicsMaterials"
+        {
+            # Rubber-covered palm/finger shells: rigid contact.
+            def Material "SharpaGripMaterial" (
+                prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+            )
+            {
+                float physics:dynamicFriction = 0.9
+                float physics:restitution = 0
+                float physics:staticFriction = 1.0
+                uniform token physxMaterial:frictionCombineMode = "average"
+            }
+
+            # Only the five tactile fingertip pads use compliant contact.
+            def Material "SharpaElastomerMaterial" (
+                prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+            )
+            {
+                float physics:dynamicFriction = 0.9
+                float physics:restitution = 0
+                float physics:staticFriction = 1.0
+                float physxMaterial:compliantContactDamping = 20
+                float physxMaterial:compliantContactStiffness = 280
+                uniform token physxMaterial:frictionCombineMode = "average"
+            }
+
+            # Non-rubber Sharpa surfaces: five nail/distal hard shells and the
+            # wrist connector.  This material is deliberately rigid and does
+            # not inherit the elastomer compliant-contact response.
+            def Material "SharpaHardMaterial" (
+                prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+            )
+            {
+                float physics:dynamicFriction = 0.5
+                float physics:restitution = 0
+                float physics:staticFriction = 0.7
+                uniform token physxMaterial:frictionCombineMode = "average"
+            }
+        }
+
+        over "right_sharpa_wave_with_wrist_MITmode"
+        {
+            over "right_hand_wrist"
+            {
+                over "collisions"
+                {
+                    over "wrist_collision"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaHardMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+
+            # Palm shell: rubber appearance with rigid contact.
+            over "right_hand_C_MC" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_hand_C_MC_collision"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+
+            # Thumb.  The distal DP collider uses the rigid nail/housing
+            # material; its separate elastomer is rubber.
+            # CMC_VL and MCP_VL are visual-only links in the source asset, so
+            # they receive the fingertip appearance but no physics binding.
+            over "right_thumb_CMC_VL" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+            }
+            over "right_thumb_MC" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_thumb_MC_collision"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_thumb_MCP_VL" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+            }
+            over "right_thumb_PP" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_thumb_PP_collision"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_thumb_elastomer" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "elastomer_HB1_TH"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaElastomerMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_thumb_DP"
+            {
+                over "collisions"
+                {
+                    over "DP_HB1_TH"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaHardMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+
+            # Index finger, excluding its hard distal DP/nail collider.
+            over "right_index_MCP_VL" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "MCP_VL"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_index_PP" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_PP"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_index_MP" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_MP"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_index_elastomer" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "elastomer_HB1_4F"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaElastomerMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_index_DP"
+            {
+                over "collisions"
+                {
+                    over "DP_HB1_4F"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaHardMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+
+            # Middle finger, excluding its hard distal DP/nail collider.
+            over "right_middle_MCP_VL" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "MCP_VL"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_middle_PP" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_PP"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_middle_MP" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_MP"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_middle_elastomer" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "elastomer_HB1_4F"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaElastomerMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_middle_DP"
+            {
+                over "collisions"
+                {
+                    over "DP_HB1_4F"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaHardMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+
+            # Ring finger, excluding its hard distal DP/nail collider.
+            over "right_ring_MCP_VL" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "MCP_VL"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_ring_PP" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_PP"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_ring_MP" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_MP"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_ring_elastomer" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "elastomer_HB1_4F"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaElastomerMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_ring_DP"
+            {
+                over "collisions"
+                {
+                    over "DP_HB1_4F"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaHardMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+
+            # Pinky, including its rubber-covered metacarpal/root segment but
+            # excluding its hard distal DP/nail collider.
+            over "right_pinky_MC" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_pinky_MC_collision"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_pinky_MCP_VL" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "MCP_VL"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_pinky_PP" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_PP"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_pinky_MP" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "right_MP"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaGripMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_pinky_elastomer" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </World/fr3/right_sharpa_wave_with_wrist_MITmode/Looks/material_3310033> (
+                    bindMaterialAs = "strongerThanDescendants"
+                )
+                over "collisions"
+                {
+                    over "elastomer_HB1_4F"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaElastomerMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+            over "right_pinky_DP"
+            {
+                over "collisions"
+                {
+                    over "DP_HB1_4F"
+                    {
+                        over "mesh"
+                        {
+                            rel material:binding:physics = </World/fr3/PhysicsMaterials/SharpaHardMaterial> (
+                                bindMaterialAs = "strongerThanDescendants"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

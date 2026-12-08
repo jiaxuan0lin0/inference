@@ -1,0 +1,94 @@
+"""The table force cost of the FR3-mounted hand (the user 12-01, with the arm's implicit joint PD; in place of the arm
+controller's table clamp of exp/fr3-table-clamp-20261127 and its cost).
+
+Per physics tick the measured table force's excess at the most-pressing watched body - the hand bodies and the arm /
+bracket bodies, the per-body table forces the task state samples every tick (no other sensor read) - above the cap,
+``max_b (F_b - F_cap)^+`` [N]; the control step's mean over its ticks is the reward term's rate
+(rewards.table_force_excess_cost, weight -TABLE_FORCE_EXCESS_COST_RATE per N s, the clamp cost's price).
+
+One Warp kernel per sampled tick over the environments: the tick's excess, its share of the step's mean (restarted by
+the step's first sample) and the per-environment log (charged ticks, excess sum) that ``drain`` reads once per update.
+"""
+
+from __future__ import annotations
+
+import torch
+import warp as wp
+
+from manipulation.tasks.functional_grasping.core.kernels.launch import CachedLaunch
+
+wp.set_module_options({"enable_backward": False})
+
+
+@wp.kernel
+def table_force_excess_kernel(
+    forces: wp.array2d(dtype=wp.float32), cap: float, weight: float, first: int,
+    step_excess: wp.array(dtype=wp.float32), log: wp.array2d(dtype=wp.float32),
+):
+    """``forces`` (N, bodies) the tick's table forces [N]: ``step_excess`` += ``weight`` max_b (F_b - cap)^+ (set on the
+    step's ``first`` sample); a charged tick adds (1, excess) to ``log``."""
+    n = wp.tid()
+    peak = float(0.0)
+    for b in range(forces.shape[1]):
+        peak = wp.max(peak, forces[n, b])
+    excess = wp.max(peak - cap, 0.0)
+    if first != 0:
+        step_excess[n] = weight * excess
+    else:
+        step_excess[n] = step_excess[n] + weight * excess
+    if excess > 0.0:
+        log[n, 0] = log[n, 0] + 1.0
+        log[n, 1] = log[n, 1] + excess
+
+
+def reference_table_force_excess(forces: torch.Tensor, cap: float) -> torch.Tensor:
+    """Torch reference of one tick's excess: (N, bodies) -> (N,) [N]."""
+    return (forces.amax(-1).clamp_min(0.0) - cap).clamp_min(0.0)
+
+
+class TableForceExcess:
+    """The table force excess of the control step (``step_excess``, (N,) [N]: the mean over its sampled ticks) and its
+    per-update log. ``begin_control_step`` at the step's start, ``sample`` at every sampled tick with the watched bodies'
+    table forces."""
+
+    def __init__(self, num_envs: int, device, cap_n: float, ticks_per_step: int) -> None:
+        if not cap_n >= 0.0:
+            raise ValueError(f"The table force cap must be a force >= 0 N; got {cap_n}.")
+        self.cap_n = float(cap_n)
+        self._weight = 1.0 / int(ticks_per_step)
+        self.step_excess = torch.zeros(num_envs, device=device)
+        self._log = torch.zeros(num_envs, 2, device=device)
+        self.log_ticks = 0
+        self._first = 1
+        self._launch = CachedLaunch(table_force_excess_kernel, device) if torch.device(device).type == "cuda" else None
+
+    def begin_control_step(self) -> None:
+        self._first = 1
+
+    def sample(self, forces: torch.Tensor) -> None:
+        args = (forces, self.cap_n, self._weight, self._first, self.step_excess, self._log)
+        if self._launch is not None:
+            self._launch(self.step_excess.shape[0], args)
+        else:
+            wp.launch(table_force_excess_kernel, dim=self.step_excess.shape[0], device=str(self.step_excess.device),
+                      inputs=[wp.from_torch(value) if isinstance(value, torch.Tensor) else value for value in args])
+        self._first = 0
+        self.log_ticks += 1
+
+    def clear(self) -> None:
+        self._log.zero_()
+        self.log_ticks = 0
+
+    def drain(self) -> dict[str, list[float]]:
+        """The update's [sum, count] pairs over the environment ticks (one device-to-host copy): ``charged_share`` the
+        share of ticks above the cap, ``excess_n`` the mean excess over them [N], ``mean_excess_n`` the mean excess over
+        every tick [N] (the cost's measure: times the rate the mean cost per environment-second)."""
+        charged, excess = self._log.sum(0).double().cpu().tolist()
+        samples = float(self.log_ticks * self._log.shape[0])
+        self.clear()
+        return {"Metrics/table_force_excess/charged_share": [charged, samples],
+                "Metrics/table_force_excess/excess_n": [excess, charged],
+                "Metrics/table_force_excess/mean_excess_n": [excess, samples]}
+
+
+__all__ = ["TableForceExcess", "reference_table_force_excess", "table_force_excess_kernel"]

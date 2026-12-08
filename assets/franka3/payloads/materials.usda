@@ -1,0 +1,358 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary cameraSettings = {
+            dictionary Front = {
+                double3 position = (5, 0, 0)
+                double radius = 5
+            }
+            dictionary Perspective = {
+                double3 position = (2.7253028740973226, 0.7643706787451281, 0.5119857606732776)
+                double3 target = (-7.1343654763021584, -2.1696837773556648, 0.5551605136562215)
+            }
+            dictionary Right = {
+                double3 position = (0, -5, 0)
+                double radius = 5
+            }
+            dictionary Top = {
+                double3 position = (0, 0, 5)
+                double radius = 5
+            }
+            string boundCamera = "/OmniverseKit_Persp"
+        }
+        dictionary omni_layer = {
+            string authoring_layer = "./fr3.usd"
+            dictionary locked = {
+            }
+        }
+        dictionary renderSettings = {
+        }
+    }
+    endTimeCode = 0
+    metersPerUnit = 1
+    startTimeCode = -1
+    upAxis = "Z"
+)
+
+def Scope "Materials"
+{
+    def Material "material__01_Base_URDF_color_0_0_0"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material__01_Base_URDF_color_0_0_0/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material__01_Base_URDF_color_0_0_0/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material__01_Base_URDF_color_0_0_0/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (0.0185002, 0.0185002, 0.01850022)
+            color3f inputs:emissive_color = (0, 0, 0)
+            token outputs:out
+        }
+    }
+
+    def Material "material__01_Base_URDF_color_0_174_255"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material__01_Base_URDF_color_0_174_255/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material__01_Base_URDF_color_0_174_255/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material__01_Base_URDF_color_0_174_255/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (1, 1, 1)
+            color3f inputs:emissive_color = (0.5, 0.5, 0.5)
+            token outputs:out
+        }
+    }
+
+    def Material "material__01_Base_URDF_color_192_192_192"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material__01_Base_URDF_color_192_192_192/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material__01_Base_URDF_color_192_192_192/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material__01_Base_URDF_color_192_192_192/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (1, 1, 1)
+            color3f inputs:emissive_color = (0, 0, 0)
+            token outputs:out
+        }
+    }
+
+    def Material "material__01_Base_URDF_color_255_66_6"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material__01_Base_URDF_color_255_66_6/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material__01_Base_URDF_color_255_66_6/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material__01_Base_URDF_color_255_66_6/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (1, 0.07227158, 0.03954627)
+            color3f inputs:emissive_color = (0, 0, 0)
+            token outputs:out
+        }
+    }
+
+    def Material "material__01_Base_URDF_color_64_64_64"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material__01_Base_URDF_color_64_64_64/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material__01_Base_URDF_color_64_64_64/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material__01_Base_URDF_color_64_64_64/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (0.03820431, 0.04970653, 0.0561285)
+            color3f inputs:emissive_color = (0, 0, 0)
+            token outputs:out
+        }
+    }
+
+    def Material "material__07_WRIST_URDF_color_128_255_128"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material__07_WRIST_URDF_color_128_255_128/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material__07_WRIST_URDF_color_128_255_128/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material__07_WRIST_URDF_color_128_255_128/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (0.1022412, 0.5711247, 0.1022418)
+            color3f inputs:emissive_color = (0.05112062, 0.2855624, 0.05112092)
+            token outputs:out
+        }
+    }
+
+    def Material "material__07_WRIST_URDF_color_210_210_239"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material__07_WRIST_URDF_color_210_210_239/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material__07_WRIST_URDF_color_210_210_239/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material__07_WRIST_URDF_color_210_210_239/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (0.8631563, 0.8631564, 0.8631573)
+            color3f inputs:emissive_color = (0, 0, 0)
+            token outputs:out
+        }
+    }
+
+    def Material "material__07_WRIST_URDF_color_255_0_0"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material__07_WRIST_URDF_color_255_0_0/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material__07_WRIST_URDF_color_255_0_0/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material__07_WRIST_URDF_color_255_0_0/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (0.5209957, 0.00802306, 0.01370209)
+            color3f inputs:emissive_color = (0.2604978, 0.00401153, 0.006851047)
+            token outputs:out
+        }
+    }
+
+    def Material "material__07_WRIST_URDF_color_8_159_255"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material__07_WRIST_URDF_color_8_159_255/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material__07_WRIST_URDF_color_8_159_255/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material__07_WRIST_URDF_color_8_159_255/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (0.02415682, 0.4452008, 0.7379105)
+            color3f inputs:emissive_color = (0.01207841, 0.2226004, 0.3689553)
+            token outputs:out
+        }
+    }
+
+    def Material "material_Part__Feature001_008_005"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material_Part__Feature001_008_005/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material_Part__Feature001_008_005/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material_Part__Feature001_008_005/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (0.2509804, 0.2509804, 0.2509804)
+            color3f inputs:emissive_color = (0, 0, 0)
+            token outputs:out
+        }
+    }
+
+    def Material "material_Part__Feature002_005_005"
+    {
+        token outputs:displacement (
+            displayGroup = "Outputs"
+        )
+        prepend token outputs:mdl:displacement.connect = </Materials/material_Part__Feature002_005_005/Shader.outputs:out>
+        prepend token outputs:mdl:surface.connect = </Materials/material_Part__Feature002_005_005/Shader.outputs:out>
+        prepend token outputs:mdl:volume.connect = </Materials/material_Part__Feature002_005_005/Shader.outputs:out>
+        token outputs:surface (
+            displayGroup = "Outputs"
+        )
+        token outputs:volume (
+            displayGroup = "Outputs"
+        )
+
+        def Shader "Shader" (
+            apiSchemas = ["NodeDefAPI"]
+        )
+        {
+            token info:id = "UsdPreviewSurface"
+            token info:implementationSource = "sourceAsset"
+            asset info:mdl:sourceAsset = @OmniPBR.mdl@
+            token info:mdl:sourceAsset:subIdentifier = "OmniPBR"
+            color3f inputs:diffuse_color_constant = (0.9019608, 0.9215686, 0.9294118)
+            color3f inputs:emissive_color = (0, 0, 0)
+            token outputs:out
+        }
+    }
+}
+

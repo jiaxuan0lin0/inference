@@ -1,0 +1,153 @@
+"""Task-independent configuration for the official floating-base Sharpa hand."""
+
+from __future__ import annotations
+
+import isaaclab.sim as sim_utils
+from isaaclab.actuators import IdealPDActuatorCfg, ImplicitActuatorCfg
+from isaaclab.assets import ArticulationCfg
+
+from .sharpa_common import PROJECT_ROOT, SHARPA_HOME_JOINT_POS, SHARPA_JOINT_NAMES
+
+
+# Keep the downloaded official asset immutable and layer project-specific
+# collider/material opinions in separate ASCII USD files.
+FLOATING_SHARPA_USD_PATH = (
+    PROJECT_ROOT
+    / "assets"
+    / "sharpa_wave"
+    / "wave_01"
+    / "sharpa_wave_float_base_urdf_usd"
+    / "right_sharpa_wave_with_float_base"
+    / "right_sharpa_wave_with_float_base_MITmode.usda"
+)
+FLOATING_SHARPA_CONTACT_USD_PATH = (
+    PROJECT_ROOT / "assets" / "sharpa_floating" / "sharpa_floating_contact.usda"
+)
+FLOATING_SHARPA_RUBBER_USD_PATH = (
+    PROJECT_ROOT / "assets" / "sharpa_floating" / "sharpa_floating_rubber.usda"
+)
+
+
+# The official "floating" model is a fixed-base articulation whose palm moves
+# through three prismatic and three serial revolute virtual joints.
+FLOATING_BASE_TRANSLATION_JOINT_NAMES: tuple[str, ...] = (
+    "right_x_joint",
+    "right_y_joint",
+    "right_z_joint",
+)
+FLOATING_BASE_ROTATION_JOINT_NAMES: tuple[str, ...] = (
+    "right_roll_joint",
+    "right_pitch_joint",
+    "right_yaw_joint",
+)
+FLOATING_BASE_JOINT_NAMES: tuple[str, ...] = (
+    FLOATING_BASE_TRANSLATION_JOINT_NAMES + FLOATING_BASE_ROTATION_JOINT_NAMES
+)
+FLOATING_ALL_JOINT_NAMES: tuple[str, ...] = FLOATING_BASE_JOINT_NAMES + SHARPA_JOINT_NAMES
+
+FLOATING_BASE_BODY_NAME = "base_root"
+FLOATING_BASE_HOME_JOINT_POS: dict[str, float] = {
+    name: 0.0 for name in FLOATING_BASE_JOINT_NAMES
+}
+FLOATING_HOME_JOINT_POS: dict[str, float] = (
+    FLOATING_BASE_HOME_JOINT_POS | SHARPA_HOME_JOINT_POS
+)
+
+
+# Preserve the official virtual-base parameters except calibrated rotation damping. The
+# source MIT USD currently authors 4 m/s on X while its URDF specifies 2 m/s on
+# all translation axes; the articulation configuration uses the common 2 m/s
+# value so the three Cartesian axes remain symmetric.
+FLOATING_TRANSLATION_STIFFNESS = 3000.0
+FLOATING_TRANSLATION_DAMPING = 100.0
+FLOATING_TRANSLATION_EFFORT_LIMIT = 200.0
+FLOATING_TRANSLATION_VELOCITY_LIMIT = 2.0
+FLOATING_TRANSLATION_ARMATURE = 1.0
+
+# A stiff wrist (the hand supplies the compliance; user 10-09): the official 5 N m/rad lags a 1.2 rad/s turn by
+# Kd/Kp x speed ~ 16 deg. 100 N m/rad with 2.8 N m s/rad is about critically damped for the wrist's 0.012-0.019 kg m^2
+# (armature included) and lags such a turn by ~0.6 deg (p95; docs/base_ik_calibration.md, 2026-10-09).
+FLOATING_ROTATION_STIFFNESS = 100.0
+FLOATING_ROTATION_DAMPING = 2.8
+FLOATING_ROTATION_EFFORT_LIMIT = 200.0
+# Euler-chain rates exceed the palm's angular speed near pitch +-pi/2; 2 rad/s clipped there at 1.2 rad/s turns.
+FLOATING_ROTATION_VELOCITY_LIMIT = 4.0
+FLOATING_ROTATION_ARMATURE = 0.01
+
+
+FLOATING_SHARPA_CFG = ArticulationCfg(
+    prim_path="{ENV_REGEX_NS}/Robot",
+    spawn=sim_utils.UsdFileCfg(
+        usd_path=str(FLOATING_SHARPA_USD_PATH),
+        # Preserve the official TacMap collision-margin calibration on every
+        # Sharpa collider; the six virtual-base bodies are collisionless.
+        collision_props=sim_utils.CollisionPropertiesCfg(
+            collision_enabled=True,
+            contact_offset=2.0e-4,
+            rest_offset=-1.0e-4,
+        ),
+        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+            enabled_self_collisions=True,
+            solver_position_iteration_count=8,
+            solver_velocity_iteration_count=1,
+        ),
+        # Task scenes opt into ContactReporter APIs only when their sensors use
+        # them; physical collision response remains active in either case.
+        activate_contact_sensors=False,
+    ),
+    init_state=ArticulationCfg.InitialStateCfg(
+        joint_pos=FLOATING_HOME_JOINT_POS.copy(),
+        joint_vel={".*": 0.0},
+    ),
+    actuators={
+        "floating_translation": ImplicitActuatorCfg(
+            joint_names_expr=list(FLOATING_BASE_TRANSLATION_JOINT_NAMES),
+            stiffness=FLOATING_TRANSLATION_STIFFNESS,
+            damping=FLOATING_TRANSLATION_DAMPING,
+            effort_limit_sim=FLOATING_TRANSLATION_EFFORT_LIMIT,
+            velocity_limit_sim=FLOATING_TRANSLATION_VELOCITY_LIMIT,
+            armature=FLOATING_TRANSLATION_ARMATURE,
+        ),
+        "floating_rotation": ImplicitActuatorCfg(
+            joint_names_expr=list(FLOATING_BASE_ROTATION_JOINT_NAMES),
+            stiffness=FLOATING_ROTATION_STIFFNESS,
+            damping=FLOATING_ROTATION_DAMPING,
+            effort_limit_sim=FLOATING_ROTATION_EFFORT_LIMIT,
+            velocity_limit_sim=FLOATING_ROTATION_VELOCITY_LIMIT,
+            armature=FLOATING_ROTATION_ARMATURE,
+        ),
+        "sharpa_hand": IdealPDActuatorCfg(
+            joint_names_expr=list(SHARPA_JOINT_NAMES),
+            # The official MIT asset authors calibrated per-joint Kp/Kd and
+            # effort/velocity limits. None deliberately resolves those values.
+            stiffness=None,
+            damping=None,
+        ),
+    },
+    soft_joint_pos_limit_factor=1.0,
+)
+
+
+__all__ = [
+    "FLOATING_ALL_JOINT_NAMES",
+    "FLOATING_BASE_BODY_NAME",
+    "FLOATING_BASE_HOME_JOINT_POS",
+    "FLOATING_BASE_JOINT_NAMES",
+    "FLOATING_BASE_ROTATION_JOINT_NAMES",
+    "FLOATING_BASE_TRANSLATION_JOINT_NAMES",
+    "FLOATING_HOME_JOINT_POS",
+    "FLOATING_ROTATION_ARMATURE",
+    "FLOATING_ROTATION_DAMPING",
+    "FLOATING_ROTATION_EFFORT_LIMIT",
+    "FLOATING_ROTATION_STIFFNESS",
+    "FLOATING_ROTATION_VELOCITY_LIMIT",
+    "FLOATING_SHARPA_CFG",
+    "FLOATING_SHARPA_CONTACT_USD_PATH",
+    "FLOATING_SHARPA_RUBBER_USD_PATH",
+    "FLOATING_SHARPA_USD_PATH",
+    "FLOATING_TRANSLATION_ARMATURE",
+    "FLOATING_TRANSLATION_DAMPING",
+    "FLOATING_TRANSLATION_EFFORT_LIMIT",
+    "FLOATING_TRANSLATION_STIFFNESS",
+    "FLOATING_TRANSLATION_VELOCITY_LIMIT",
+]

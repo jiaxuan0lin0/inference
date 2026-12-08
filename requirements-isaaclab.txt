@@ -1,0 +1,17 @@
+# Run from the functional_grasping repository root, after cloning the IsaacLab
+# revision specified in README.md into ../IsaacLab.
+# Apply patches/isaaclab-coverage.patch to that checkout first (see README.md).
+# Includes project runtime dependencies. PointNet++ is built separately afterward.
+-r requirements.txt
+--extra-index-url https://pypi.nvidia.com
+
+isaacsim[all,extscache]==6.0.1.0
+
+# PhysX + Kit + RSL-RL source packages used by this project.
+# Keep the source checkout: train.py delegates to IsaacLab's training scripts.
+-e ../IsaacLab/source/isaaclab
+-e ../IsaacLab/source/isaaclab_assets
+-e ../IsaacLab/source/isaaclab_physx
+-e ../IsaacLab/source/isaaclab_rl[rsl-rl]
+-e ../IsaacLab/source/isaaclab_tasks
+-e ../IsaacLab/source/isaaclab_visualizers[kit]

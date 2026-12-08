@@ -1,0 +1,23 @@
+# Most runtime outputs are disposable.  Validated reset pools are the one
+# generated artifact consumed directly by task configurations, so keep that
+# directory visible to version control for reproducible training defaults.
+outputs/*
+!outputs/motion_planning/
+outputs/motion_planning/*
+!outputs/motion_planning/validated_reset_pools/
+outputs/motion_planning/validated_reset_pools/*
+!outputs/motion_planning/validated_reset_pools/*.json
+__pycache__/
+artifacts/
+command/
+logs/
+
+# Real-robot deployment (env/): local environments, third-party checkouts and data
+/.venv/
+/.venv-fp/
+/third_party/IsaacLab/
+/third_party/FoundationPose-TensorRT/
+/third_party/librealsense/
+/data/
+/env/site.env
+.pytest_cache/

@@ -1,0 +1,107 @@
+# The real-robot inference (bringup launch files; bringup/launch_description.py). Paths are absolute; the values marked
+# "set" are the site's.
+
+base_frame: fr3_link0
+
+# One or two L515s. position_noise_m / rotation_noise_deg: the pose fusion's measurement noise of the camera's
+# FoundationPose estimates in the base frame (per-frame error and calibration error, standard deviation per axis).
+cameras:
+  - id: 0
+    serial: "000000000000"                         # set
+    calibration_file: /path/to/camera_0.yaml       # set: T_base_camera (l515_camera README)
+    position_noise_m: 0.004
+    rotation_noise_deg: 3.0
+  # - id: 1
+  #   serial: "000000000001"
+  #   calibration_file: /path/to/camera_1.yaml
+  #   position_noise_m: 0.004
+  #   rotation_noise_deg: 3.0
+
+# l515_camera stream settings, shared by the cameras.
+camera:
+  color_width: 960
+  color_height: 540
+  depth_width: 640
+  depth_height: 480
+  fps: 30
+
+# Isaac ROS FoundationPose 4.x (perception_nodes/foundationpose.py); engines built with trtexec (its quickstart).
+foundationpose:
+  refine_model_file_path: /path/to/isaac_ros_assets/models/foundationpose/refine_model.onnx            # set
+  refine_engine_file_path: /path/to/isaac_ros_assets/models/foundationpose/refine_trt_engine.plan      # set
+  score_model_file_path: /path/to/isaac_ros_assets/models/foundationpose/score_model.onnx              # set
+  score_engine_file_path: /path/to/isaac_ros_assets/models/foundationpose/score_trt_engine.plan        # set
+  min_depth: 0.1
+  max_depth: 2.0
+  refine_iterations: 1
+  symmetry_axes: []
+  registration_timeout_s: 5.0
+
+# inference.perception.pose_fusion.PoseFusionConfig overrides by field name (floats as floats), e.g.
+# acceleration_density: 1.0
+pose_fusion: {}
+
+segmentation:
+  checkpoint_dir: /path/to/checkpoints/sam3        # set
+  device: cuda
+
+# The lab's services ('module:Class' implementing inference.perception.services; keyword arguments as a mapping).
+onboarding:
+  recognizer: "module:ObjectRecognizer"            # set
+  recognizer_arguments: {}
+  reconstructor: "module:MeshReconstructor"        # set
+  reconstructor_arguments: {}
+  output_directory: /path/to/objects               # set
+  capture_timeout_s: 2.0
+
+# The grasp-target generation after an accepted onboarding (inference.grasp_target.generate_targets, on this PC; setup:
+# inference/grasp_target/README.md) and the candidate images of the RunGrasp client (run_grasp).
+grasp_targets:
+  dexonomy_python: /path/to/env_dexonomy/bin/python        # set
+  isaaclab_python: /path/to/env_isaaclab/bin/python        # set
+  dexonomy: /path/to/dexonomy_sharpa                        # set: the Sharpa Dexonomy checkout
+  coacd: /path/to/CoACD/build/main                          # set: the CoACD fork
+  acvd: /path/to/ACVD/build/bin/ACVD                        # set
+  gpu: 0
+  workers: 16                                               # set: CPU processes of Dexonomy's ADMM (the core count)
+  cells: 1024
+
+# The RunGrasp client's default lift target: the object frame's origin this high above the FR3 base [m] (training:
+# 0.25 .. 0.35).
+run_grasp:
+  lift_height_m: 0.30
+
+# The low-level PC's interface: JointState topics and their joint names in the runtime's order (arm: fr3_joint1 ..
+# fr3_joint7; hand: manipulation.sharpa_hand.SHARPA_JOINT_NAMES), and the command topics.
+robot:
+  arm_joint_state_topic: /fr3/joint_states
+  hand_joint_state_topic: /sharpa/joint_states
+  arm_joint_names: [fr3_joint1, fr3_joint2, fr3_joint3, fr3_joint4, fr3_joint5, fr3_joint6, fr3_joint7]
+  hand_joint_names: [
+    right_thumb_CMC_FE, right_thumb_CMC_AA, right_thumb_MCP_FE, right_thumb_MCP_AA, right_thumb_IP,
+    right_index_MCP_FE, right_index_MCP_AA, right_index_PIP, right_index_DIP,
+    right_middle_MCP_FE, right_middle_MCP_AA, right_middle_PIP, right_middle_DIP,
+    right_ring_MCP_FE, right_ring_MCP_AA, right_ring_PIP, right_ring_DIP,
+    right_pinky_CMC, right_pinky_MCP_FE, right_pinky_MCP_AA, right_pinky_PIP, right_pinky_DIP,
+  ]
+  arm_target_topic: /fr3/joint_target
+  hand_command_topic: /sharpa/mit_command
+
+policy:
+  # The deployed policy: aot_fr3_T5_nt model_7800, SAPG block 1 (the RSS evaluation's RL entry); the original
+  # checkpoint in the private model repository (huggingface-cli login once on the robot PC).
+  checkpoint_repo_id: GayunLam/functional-grasping-checkpoints
+  checkpoint_file: aot_fr3_T5_nt/model_7800.pt
+  checkpoint_revision: d2cc6c8173364657200a2585c135acd07b899f92   # the repository commit that added model_7800.pt
+  checkpoint_path: ""                              # a local file instead (non-empty: used)
+  # The frozen v2 shape encoder the training's shape table was built with (set_object encodes the object with it); the
+  # original file in the same repository.
+  shape_encoder_repo_id: GayunLam/functional-grasping-checkpoints
+  shape_encoder_file: shape_encoder/frozen_shape_encoder_v2_local.pt
+  shape_encoder_revision: 10a162a4e7a8a17f8b937df66e8e7549ae7c85cc   # the repository commit that added the encoder
+  shape_encoder_path: ""                           # a local file instead (non-empty: used)
+  block: 1                                         # the SAPG block to play
+  device: cuda
+  torch_threads: 1                                 # the runtime's CPU threads
+  episode_length_s: 15.0
+  object_age_training_max_s: 0.17

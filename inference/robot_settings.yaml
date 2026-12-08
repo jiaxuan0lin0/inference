@@ -1,0 +1,376 @@
+provenance:
+  checkpoint: /home/scc/pb24261876/ws/functional_grasping_lstm_sapg_coupled_20261107/logs/coupled_20261107/aot_fr3_T5_nt/runs/aot/2026-12-01_15-45-44_aot/model_7800.pt
+  stage: adjustontable
+  schema_version: 151
+  trained_commit: 13fe085ba5cc6acc3ecb515dfa21733cc3a60c6c
+  code_files_differing_from_trained_commit: [manipulation/robots/fr3_sharpa_cfg.py, manipulation/robots/fr3_sharpa_geometry.py]
+sharpa:
+  joint_names: [right_thumb_CMC_FE, right_thumb_CMC_AA, right_thumb_MCP_FE, right_thumb_MCP_AA, right_thumb_IP, right_index_MCP_FE,
+    right_index_MCP_AA, right_index_PIP, right_index_DIP, right_middle_MCP_FE, right_middle_MCP_AA, right_middle_PIP, right_middle_DIP,
+    right_ring_MCP_FE, right_ring_MCP_AA, right_ring_PIP, right_ring_DIP, right_pinky_CMC, right_pinky_MCP_FE, right_pinky_MCP_AA,
+    right_pinky_PIP, right_pinky_DIP]
+  sdk_control_mode: 15
+  command: set_mit_control(q_target, qd_target=0, tau_ff)
+  policy_rate_hz: 60.0
+  resend_rate_hz: 240.0
+  mit_kp_nm_rad: [13.561999819204832, 13.375000145861215, 23.490000498847536, 23.64000027665499, 1.6230000137585519, 4.016999882393983,
+    5.368000329619433, 1.6230000137585519, 0.6200000365338033, 4.016999882393983, 5.368000329619433, 1.6230000137585519, 0.6200000365338033,
+    4.016999882393983, 5.368000329619433, 1.6230000137585519, 0.6200000365338033, 1.750000005162306, 4.016999882393983, 5.368000329619433,
+    1.6230000137585519, 0.6200000365338033]
+  mit_kd_nm_s_rad: [0.37999999097141973, 0.3549999917161836, 0.3890000120173347, 0.37999999097141973, 0.04540000112268642,
+    0.15699999280186833, 0.15999999408759538, 0.04540000112268642, 0.012000000559245796, 0.15699999280186833, 0.15999999408759538,
+    0.04540000112268642, 0.012000000559245796, 0.15699999280186833, 0.15999999408759538, 0.04540000112268642, 0.012000000559245796,
+    0.02539999942666636, 0.15699999280186833, 0.15999999408759538, 0.04540000112268642, 0.012000000559245796]
+  firmware_default_kp_nm_rad: [20.0, 20.0, 8.0, 25.0, 4.0, 5.0, 20.0, 4.0, 1.0, 5.0, 20.0, 4.0, 1.0, 5.0, 20.0, 4.0, 1.0,
+    2.0, 5.0, 20.0, 4.0, 1.0]
+  firmware_default_kd_nm_s_rad: [0.5, 0.5, 0.2, 0.25, 0.1, 0.2, 0.25, 0.1, 0.01, 0.2, 0.25, 0.1, 0.01, 0.2, 0.25, 0.1, 0.01,
+    0.01, 0.2, 0.25, 0.1, 0.01]
+  vendor_recommended_kp_nm_rad:
+  - [10.0, 40.0]
+  - [10.0, 40.0]
+  - [2.0, 20.0]
+  - [10.0, 25.0]
+  - [2.0, 8.0]
+  - [2.0, 20.0]
+  - [10.0, 25.0]
+  - [2.0, 8.0]
+  - [0.2, 1.2]
+  - [2.0, 20.0]
+  - [10.0, 25.0]
+  - [2.0, 8.0]
+  - [0.2, 1.2]
+  - [2.0, 20.0]
+  - [10.0, 25.0]
+  - [2.0, 8.0]
+  - [0.2, 1.2]
+  - [1.0, 2.0]
+  - [2.0, 20.0]
+  - [10.0, 25.0]
+  - [2.0, 8.0]
+  - [0.2, 1.2]
+  command_range_rad:
+  - [-0.0872664600610733, 1.832595705986023]
+  - [-0.3141592741012573, 0.3141592741012573]
+  - [-0.4363323152065277, 1.3089969158172607]
+  - [-0.3141592741012573, 0.3141592741012573]
+  - [0.0, 1.6580628156661987]
+  - [-0.1745329201221466, 1.4660766124725342]
+  - [-0.3141592741012573, 0.3141592741012573]
+  - [0.0, 1.6580628156661987]
+  - [0.0, 1.3089969158172607]
+  - [-0.1745329201221466, 1.4660766124725342]
+  - [-0.3141592741012573, 0.3141592741012573]
+  - [0.0, 1.6580628156661987]
+  - [0.0, 1.3089969158172607]
+  - [-0.1745329201221466, 1.4660766124725342]
+  - [-0.3141592741012573, 0.3141592741012573]
+  - [0.0, 1.6580628156661987]
+  - [0.0, 1.3089969158172607]
+  - [0.0, 0.2617993877991494]
+  - [-0.1745329201221466, 1.4660766124725342]
+  - [-0.3141592741012573, 0.3141592741012573]
+  - [0.0, 1.6580628156661987]
+  - [0.0, 1.3089969158172607]
+  hard_limits_rad:
+  - [-0.1745329201221466, 1.919862151145935]
+  - [-0.3490658402442932, 0.3490658402442932]
+  - [-0.5235987901687622, 1.3962633609771729]
+  - [-0.3490658402442932, 0.3490658402442932]
+  - [0.0, 1.7453292608261108]
+  - [-0.1745329201221466, 1.5707963705062866]
+  - [-0.3490658402442932, 0.3490658402442932]
+  - [0.0, 1.7453292608261108]
+  - [0.0, 1.3962633609771729]
+  - [-0.1745329201221466, 1.5707963705062866]
+  - [-0.3490658402442932, 0.3490658402442932]
+  - [0.0, 1.7453292608261108]
+  - [0.0, 1.3962633609771729]
+  - [-0.1745329201221466, 1.5707963705062866]
+  - [-0.3490658402442932, 0.3490658402442932]
+  - [0.0, 1.7453292608261108]
+  - [0.0, 1.3962633609771729]
+  - [0.0, 0.4363323152065277]
+  - [-0.1745329201221466, 1.5707963705062866]
+  - [-0.3490658402442932, 0.3490658402442932]
+  - [0.0, 1.7453292608261108]
+  - [0.0, 1.3962633609771729]
+  command_velocity_rad_s: [1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5,
+    1.5, 1.5, 1.5]
+  position_increment_rad: [0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025,
+    0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025, 0.025]
+  effort_limit_nm: [3.299999952316284, 3.299999952316284, 1.8639999628067017, 1.8639999628067017, 0.6380000114440918, 1.8639999628067017,
+    1.8639999628067017, 0.6380000114440918, 0.18936899304389954, 1.8639999628067017, 1.8639999628067017, 0.6380000114440918,
+    0.18936899304389954, 1.8639999628067017, 1.8639999628067017, 0.6380000114440918, 0.18936899304389954, 0.5285000205039978,
+    1.8639999628067017, 1.8639999628067017, 0.6380000114440918, 0.18936899304389954]
+  feedforward_increment_nm: [0.3390500247478485, 0.3343749940395355, 0.5872500538825989, 0.5910000205039978, 0.04057500138878822,
+    0.10042499750852585, 0.13420000672340393, 0.04057500138878822, 0.015500000678002834, 0.10042499750852585, 0.13420000672340393,
+    0.04057500138878822, 0.015500000678002834, 0.10042499750852585, 0.13420000672340393, 0.04057500138878822, 0.015500000678002834,
+    0.04374999925494194, 0.10042499750852585, 0.13420000672340393, 0.04057500138878822, 0.015500000678002834]
+  coupled_aa_limits: false
+  joint_limit_profile: wave_v3.0.11_cmc_soft15_hard25_mcp_min_minus10_v2
+fr3:
+  joint_names: [fr3_joint1, fr3_joint2, fr3_joint3, fr3_joint4, fr3_joint5, fr3_joint6, fr3_joint7]
+  libfranka_control: robot.control(torque_callback, /*limit_rate=*/true, /*cutoff_frequency=*/franka::kMaxCutoffFrequency)
+  callback_rate_hz: 1000.0
+  torque_rate_limit_nm_s: 1000.0
+  impedance_law: tau_d = clip(K (q_ramp - q) + D (qd_ramp - dq), -tau_max, tau_max); gravity by the robot
+  stiffness_nm_rad: [600.0, 1000.0, 600.0, 1000.0, 250.0, 450.0, 112.5]
+  damping_nm_s_rad: [64.0, 90.0, 62.0, 77.0, 11.2, 18.0, 6.8]
+  torque_limit_nm: [87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0]
+  gravity_compensation: physx_gravity_compensation_of_the_arm_joints
+  flange_load:
+    adapter: w01_pla_p4_v3_axialnut_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5
+    mass_kg: 1.6420618518178751
+    adapter_mass_kg: 0.3987968518178753
+    hand_mass_kg: 1.2432649999999998
+    com_flange_m: [0.07439408842401918, -0.083969254270958, 0.04322762715836518]
+    inertia_about_com_flange_kg_m2:
+    - [0.004822555157823885, 0.002738182457550195, -0.00028688432548298545]
+    - [0.002738182457550195, 0.004275925437746952, 0.0004833664952379786]
+    - [-0.00028688432548298545, 0.0004833664952379786, 0.008134026972125369]
+  ramp:
+    duration_s: 0.016666666666666666
+    rule: controller_linear_ramp_from_its_position_toward_each_arrived_target_over_one_control_step_rate_within_the_libfranka_0_15_velocity_envelope_at_both_ends_as_velocity_target_then_hold
+    velocity_limit_rad_s: [2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26]
+    envelope_offset_rad_s: [0.3, 0.2, 0.2, 0.3, 0.35, 0.35, 0.35]
+    envelope_gain_rad_s2: [12.0, 5.17, 7.0, 8.0, 34.0, 11.0, 34.0]
+    envelope_upper_rad: [2.7501, 1.7918, 2.9065, -0.1458, 2.8101, 4.5205, 3.0196]
+    envelope_lower_rad: [-2.7501, -1.7918, -2.9065, -3.0481, -2.8101, 0.54092, -3.0196]
+    envelope_tolerance_rad_s: 0.001
+    velocity_target_rate_rad_s2: [14.0625, 10.0, 14.516129032258064, 11.688311688311689, 80.35714285714286, 50.0, 132.35294117647058]
+    segment_start: 'on the 60 Hz schedule of the packet''s seq / stamp, not on its arrival; a late packet: hold the end point,
+      qd_ramp to 0 at velocity_target_rate_rad_s2'
+  pc_command:
+    kernel: fr3_joint_command_kernel
+    bounded_request: a = x / sqrt(1 + x^2)
+    filter_weight: 0.5
+    max_joint_speed_rad_s: [0.8, 0.8, 0.8, 0.8, 1.2, 1.2, 1.2]
+    max_joint_acceleration_rad_s2: 5.0
+    acceleration_step_rad_s: 0.08333333333333333
+    windup_torque_nm: [20.0, 20.0, 18.0, 18.0, 6.0, 6.0, 6.0]
+    windup_delay_ticks: 14
+    windup_bound_rad: [0.08, 0.06666666666666667, 0.07666666666666666, 0.06466666666666666, 0.094, 0.08333333333333333, 0.12333333333333332]
+    joint_limit_margin_rad: 0.1
+    held_target_limits_rad:
+    - [-2.643699821102984, 2.643699821102984]
+    - [-1.6836999665335746, 1.6836999665335746]
+    - [-2.800699866768583, 2.800699866768583]
+    - [-2.942099810514006, -0.2517999942389143]
+    - [-2.706499909182394, 2.706499909182394]
+    - [0.6444999660555569, 4.416899886856561]
+    - [-2.9158996259147676, 2.9158996259147676]
+  joint_limits_rad:
+  - [-2.743699821102984, 2.743699821102984]
+  - [-1.7836999665335747, 1.7836999665335747]
+  - [-2.900699866768583, 2.900699866768583]
+  - [-3.042099810514006, -0.1517999942389143]
+  - [-2.806499909182394, 2.806499909182394]
+  - [0.544499966055557, 4.516899886856561]
+  - [-3.0158996259147677, 3.0158996259147677]
+  velocity_limit_rad_s: [2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26]
+  start:
+    home_rad: [0.0, -0.7853981633974483, 0.0, -2.356194490192345, 0.0, 1.5707963267948966, 0.7853981633974483]
+    home_noise_rad: [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.3]
+common:
+  physics_rate_hz: 240.0
+  policy_rate_hz: 60.0
+  decimation: 4
+  physics_dt_s: 0.004166666666666667
+  sensing:
+    hand_action_delay_ticks: [0, 6]
+    arm_action_delay_ticks: [0, 8]
+    proprioception_delay_ticks: [0, 6]
+    object_pose_delay_ticks: [0, 36]
+    object_pose_delay_jitter_ticks: 4
+    object_frame_period_ticks: [8, 8]
+    object_frame_dropout: 0.025
+    object_fixed_bias_position_radius_m: 0.003
+    object_fixed_bias_rotation_max_rad: 0.026179938779914945
+    object_fit_residual_position_radius_m: 0.002
+    object_fit_residual_rotation_max_rad: 0.017453292519943295
+    object_jitter_position_std_m: 0.007
+    object_jitter_rotation_max_rad: 0.061706707474421744
+    object_outage_rate_per_s: [0.0, 0.0]
+    object_pose_age_max_s: 3.0
+    hand_joint_position_noise_std_rad: 0.01
+    hand_joint_velocity_noise_std_rad_s: 0.1
+    hand_hold_probability: 0.05
+    hand_hold_joints: 3
+    hand_hold_steps: [1, 6]
+    command_miss_probability: 0.01
+  geometry:
+    base_position_m: [-0.5, 0.0, 0.0]
+    base_quaternion_xyzw: [0.0, 0.0, 0.0, 1.0]
+    table_top_z_m: 0.0
+    table_box_x_m: [-0.25, 0.3]
+    table_box_y_m: [-0.35, 0.35]
+    table_box_thickness_m: 0.3
+    table_height_shift_half_range_m: 0.01
+    out_of_bounds_x_m: [-0.45, 0.5]
+    out_of_bounds_y_m: [-0.55, 0.55]
+    mount_name: w01_pla_p4_s2_notie_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5
+    mount_rotation_flange_to_palm:
+    - [-0.0, -0.707106781, 0.707106781]
+    - [0.0, -0.707106781, -0.707106781]
+    - [1.0, 0.0, 0.0]
+    mount_translation_flange_to_palm_m: [0.053421917, -0.053421917, 0.045]
+    adapter_file: assets/fr3_sharpa/fr3_w01_pla_p4_s2_notie_adapter.npz
+    adapter_mass_kg: 0.255103206
+  lift:
+    target_height_above_base_range_m: [0.25, 0.35]
+    full_rise_m: 0.3
+    command_clamp: [-1.0, 2.0]
+sim_only:
+  sharpa:
+    armature_kg_m2: [0.006761, 0.006761, 0.00298, 0.00265, 0.0006, 0.00265, 0.00265, 0.0006, 0.000156, 0.00265, 0.00265, 0.0006,
+      0.000156, 0.00265, 0.00265, 0.0006, 0.000156, 0.000271, 0.00265, 0.00265, 0.0006, 0.000156]
+    joint_friction: [0.2, 0.5, 0.4, 0.4, 0.02, 0.1, 0.1, 0.02, 0.0098, 0.1, 0.1, 0.02, 0.0098, 0.1, 0.1, 0.02, 0.0098, 0.03,
+      0.1, 0.1, 0.02, 0.0098]
+    joint_max_velocity_rad_s: [11.84076743113505, 11.84076743113505, 16.076925871820567, 16.076925871820567, 11.618656830526252,
+      16.076925871820567, 16.076925871820567, 11.618316491322114, 14.665947599301541, 16.076925871820567, 16.076925871820567,
+      11.618316491322114, 14.665947599301541, 16.076925871820567, 16.076925871820567, 11.618316491322114, 14.665947599301541,
+      35.074161082687574, 16.076925871820567, 16.076925871820567, 11.618316491322114, 14.665947599301541]
+    passive_joint_damping: 'none (explicit IdealPD actuator: the PhysX drive gains are zero)'
+  fr3:
+    armature_kg_m2: [0.195, 0.195, 0.195, 0.195, 0.074, 0.074, 0.074]
+    friction_nominal_nm: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    friction_randomization_nm:
+    - [0.0, 1.2]
+    - [0.0, 1.2]
+    - [0.0, 1.2]
+    - [0.0, 1.2]
+    - [0.0, 0.8]
+    - [0.0, 0.8]
+    - [0.0, 0.8]
+  pd_gain_scale_range: [0.8, 1.2]
+  pd_gains_randomized: [arm_stiffness, arm_damping, hand_stiffness, hand_damping]
+  contact_friction_ranges:
+    hand_pad: [0.6, 2.0]
+    hand_shell: [0.6, 2.0]
+    object: [0.5, 2.0]
+    table: [0.5, 2.0]
+  object_density_range_kg_m3: [300.0, 2700.0]
+  object_max_mass_kg: 0.5
+sources:
+  sharpa.joint_names: code:manipulation/sharpa_hand.py:10
+  sharpa.sdk_control_mode: 'vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main checkout
+    logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json)'
+  sharpa.command: code:manipulation/controllers/sharpa_mit.py:85
+  sharpa.policy_rate_hz: 1 / contract:shared.control.control_dt_s
+  sharpa.resend_rate_hz: 1 / contract:shared.control.physics_dt_s (zero-order hold every tick)
+  sharpa.mit_kp_nm_rad: 'code:manipulation/robots/fr3_sharpa_cfg.py:91 (stiffness=None: the MIT USD''s) <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:190
+    drive:angular:physics:stiffness [N m/deg] x 180/pi; per joint: the joint''s own lines of the same layer'
+  sharpa.mit_kd_nm_s_rad: 'code:manipulation/robots/fr3_sharpa_cfg.py:91 <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:189
+    drive:angular:physics:damping [N m s/deg] x 180/pi; per joint: the joint''s own lines of the same layer'
+  sharpa.firmware_default_kp_nm_rad: 'vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main
+    checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json)'
+  sharpa.firmware_default_kd_nm_s_rad: 'vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main
+    checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json)'
+  sharpa.vendor_recommended_kp_nm_rad: 'vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main
+    checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json)'
+  sharpa.command_range_rad: contract:shared.hand_actuation.stops.soft_limits_rad
+  sharpa.hard_limits_rad: contract:shared.hand_actuation.stops.hard_limits_rad
+  sharpa.command_velocity_rad_s: code:manipulation/tasks/functional_grasping/core/control/actions.py:65
+  sharpa.position_increment_rad: command_velocity_rad_s x control_dt_s
+  sharpa.effort_limit_nm: contract:shared.hand_actuation.feedforward_scales.effort_nm
+  sharpa.feedforward_increment_nm: contract:shared.hand_actuation.feedforward_scales.increment_nm
+  sharpa.coupled_aa_limits: 'contract:shared.hand_actuation.stops.coupled_soft_limits (absent: off)'
+  sharpa.joint_limit_profile: contract:shared.hand_actuation.stops.profile
+  fr3.joint_names: code:manipulation/robots/fr3_sharpa_geometry.py:31
+  fr3.libfranka_control: 'deployment: libfranka 0.15 franka::Robot::control torque overload; the simulator has no torque low-pass;
+    limit_rate only as a safety net (the user 12-08: the IPC keeps the torque rate)'
+  fr3.callback_rate_hz: 'deployment: libfranka 0.15 franka::Robot::control torque overload; the simulator has no torque low-pass;
+    limit_rate only as a safety net (the user 12-08: the IPC keeps the torque rate)'
+  fr3.torque_rate_limit_nm_s: 'deployment: FCI interface limits (libfranka rate_limiting.h kMaxTorqueRate); none in the simulator'
+  fr3.impedance_law: the real robot's form of contract:shared.base_actuation.drive.torque
+  fr3.stiffness_nm_rad: contract:shared.base_actuation.drive.stiffness_nm_rad
+  fr3.damping_nm_s_rad: contract:shared.base_actuation.drive.damping_nm_s_rad
+  fr3.torque_limit_nm: contract:shared.base_actuation.drive.effort_limit_nm
+  fr3.gravity_compensation: contract:shared.base_actuation.drive.joint_effort
+  fr3.flange_load: 'deployment: the V3 AxialNut adapter with its fasteners, the designer''s mass ledger (main checkout logs/analysis/fr3_bracket_design_20261120/pla_interface_p4/alt_L2/flange_chain/two_piece_v3_cylinders/axial_nut_access/FR3_W01_PLA_P4_V3_AxialNut_mass.json,
+    with_fasteners); contract:shared.base_actuation.robot.mount (rotation, translation_m); code:manipulation/robots/sharpa_kinematics.py:8
+    inertials at code:manipulation/sharpa_hand.py:41 via code:manipulation/tasks/functional_grasping/core/mdp/reference_patches.py:181'
+  fr3.ramp.duration_s: contract:shared.control.control_dt_s
+  fr3.ramp.rule: contract:shared.base_actuation.command.tick_target; code:manipulation/controllers/fr3_joint_delta.py:98
+  fr3.ramp.velocity_limit_rad_s: contract:shared.base_actuation.command.velocity_limit_rad_s
+  fr3.ramp.envelope_offset_rad_s: contract:shared.base_actuation.command.velocity_envelope.offset_rad_s
+  fr3.ramp.envelope_gain_rad_s2: contract:shared.base_actuation.command.velocity_envelope.gain_rad_s2
+  fr3.ramp.envelope_upper_rad: contract:shared.base_actuation.command.velocity_envelope.upper_rad
+  fr3.ramp.envelope_lower_rad: contract:shared.base_actuation.command.velocity_envelope.lower_rad
+  fr3.ramp.envelope_tolerance_rad_s: contract:shared.base_actuation.command.velocity_envelope.tolerance_rad_s
+  fr3.ramp.velocity_target_rate_rad_s2: 'deployment: the IPC''s 1 kHz interpolation (the user 12-08; no training change):
+    0.9 x torque_rate_limit_nm_s / damping_nm_s_rad'
+  fr3.ramp.segment_start: 'deployment: the IPC''s 1 kHz interpolation (the user 12-08; no training change)'
+  fr3.pc_command.kernel: code:manipulation/controllers/fr3_joint_delta.py:45
+  fr3.pc_command.bounded_request: code:manipulation/controllers/fr3_joint_delta.py:45
+  fr3.pc_command.filter_weight: contract:shared.command_filter.weight
+  fr3.pc_command.max_joint_speed_rad_s: contract:shared.base_actuation.command.max_joint_speed_rad_s
+  fr3.pc_command.max_joint_acceleration_rad_s2: contract:shared.base_actuation.command.max_joint_acceleration_rad_s2
+  fr3.pc_command.acceleration_step_rad_s: max_joint_acceleration_rad_s2 x control_dt_s
+  fr3.pc_command.windup_torque_nm: contract:shared.base_actuation.command.windup_torque_nm
+  fr3.pc_command.windup_delay_ticks: contract:shared.sensor_model.arm_action_delay_ticks[1] + proprioception_delay_ticks[1]
+  fr3.pc_command.windup_bound_rad: windup_torque_nm / stiffness_nm_rad + max_joint_speed_rad_s x windup_delay_ticks x physics_dt_s;
+    code:manipulation/tasks/functional_grasping/core/control/arm_actions.py:89
+  fr3.pc_command.joint_limit_margin_rad: contract:shared.base_actuation.command.joint_limit_margin_rad
+  fr3.pc_command.held_target_limits_rad: joint_limits_rad +- joint_limit_margin_rad
+  fr3.joint_limits_rad: contract:shared.base_actuation.robot.joint_limits_rad
+  fr3.velocity_limit_rad_s: contract:shared.base_actuation.drive.velocity_limit_rad_s
+  fr3.start.home_rad: contract:shared.base_actuation.starts.home_rad
+  fr3.start.home_noise_rad: contract:shared.base_actuation.starts.home_noise_rad
+  common.physics_rate_hz: 1 / contract:shared.control.physics_dt_s
+  common.policy_rate_hz: 1 / contract:shared.control.control_dt_s
+  common.decimation: contract:shared.control.decimation
+  common.physics_dt_s: contract:shared.control.physics_dt_s
+  common.sensing.hand_action_delay_ticks: contract:shared.sensor_model.hand_action_delay_ticks
+  common.sensing.arm_action_delay_ticks: contract:shared.sensor_model.arm_action_delay_ticks
+  common.sensing.proprioception_delay_ticks: contract:shared.sensor_model.proprioception_delay_ticks
+  common.sensing.object_pose_delay_ticks: contract:shared.sensor_model.object_pose_delay_ticks
+  common.sensing.object_pose_delay_jitter_ticks: contract:shared.sensor_model.object_pose_delay_jitter_ticks
+  common.sensing.object_frame_period_ticks: contract:shared.sensor_model.object_frame_period_ticks
+  common.sensing.object_frame_dropout: contract:shared.sensor_model.object_frame_dropout
+  common.sensing.object_fixed_bias_position_radius_m: contract:shared.sensor_model.object_fixed_bias_position_radius_m
+  common.sensing.object_fixed_bias_rotation_max_rad: contract:shared.sensor_model.object_fixed_bias_rotation_max_rad
+  common.sensing.object_fit_residual_position_radius_m: contract:shared.sensor_model.object_fit_residual_position_radius_m
+  common.sensing.object_fit_residual_rotation_max_rad: contract:shared.sensor_model.object_fit_residual_rotation_max_rad
+  common.sensing.object_jitter_position_std_m: contract:shared.sensor_model.object_jitter_position_std_m
+  common.sensing.object_jitter_rotation_max_rad: contract:shared.sensor_model.object_jitter_rotation_max_rad
+  common.sensing.object_outage_rate_per_s: contract:shared.sensor_model.object_outage_rate_per_s
+  common.sensing.object_pose_age_max_s: contract:shared.sensor_model.object_pose_age_max_s
+  common.sensing.hand_joint_position_noise_std_rad: contract:shared.sensor_model.hand_joint_position_noise_std_rad
+  common.sensing.hand_joint_velocity_noise_std_rad_s: contract:shared.sensor_model.hand_joint_velocity_noise_std_rad_s
+  common.sensing.hand_hold_probability: contract:shared.sensor_model.hand_hold_probability
+  common.sensing.hand_hold_joints: contract:shared.sensor_model.hand_hold_joints
+  common.sensing.hand_hold_steps: contract:shared.sensor_model.hand_hold_steps
+  common.sensing.command_miss_probability: contract:shared.sensor_model.command_miss_probability
+  common.geometry.base_position_m: contract:shared.base_actuation.robot.base_position_m
+  common.geometry.base_quaternion_xyzw: code:manipulation/robots/fr3_sharpa_cfg.py:37
+  common.geometry.table_top_z_m: contract:shared.table_rules.table_surface_height_m
+  common.geometry.table_box_x_m: contract:shared.base_actuation.cell.table_box_x_m
+  common.geometry.table_box_y_m: contract:shared.base_actuation.cell.table_box_y_m
+  common.geometry.table_box_thickness_m: contract:shared.base_actuation.cell.table_box_thickness_m
+  common.geometry.table_height_shift_half_range_m: contract:shared.base_actuation.cell.table_height_shift_m.uniform_half_range
+  common.geometry.out_of_bounds_x_m: contract:shared.base_actuation.cell.out_of_bounds_x_m
+  common.geometry.out_of_bounds_y_m: contract:shared.base_actuation.cell.out_of_bounds_y_m
+  common.geometry.mount_name: contract:shared.base_actuation.robot.mount.name
+  common.geometry.mount_rotation_flange_to_palm: contract:shared.base_actuation.robot.mount.rotation
+  common.geometry.mount_translation_flange_to_palm_m: contract:shared.base_actuation.robot.mount.translation_m
+  common.geometry.adapter_file: contract:shared.base_actuation.robot.mount.adapter.file
+  common.geometry.adapter_mass_kg: contract:shared.base_actuation.robot.mount.adapter.mass_kg
+  common.lift.target_height_above_base_range_m: contract:stage.lift.target_height_above_base_range_m
+  common.lift.full_rise_m: contract:stage.lift.command.full_rise_m
+  common.lift.command_clamp: contract:stage.lift.command.clamp
+  sim_only.sharpa.armature_kg_m2: 'code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:193
+    physxJoint:armature; per joint: the joint''s own lines of the same layer'
+  sim_only.sharpa.joint_friction: 'code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:194
+    physxJoint:jointFriction; per joint: the joint''s own lines of the same layer'
+  sim_only.sharpa.joint_max_velocity_rad_s: 'code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:195
+    physxJoint:maxJointVelocity [deg/s]; per joint: the joint''s own lines of the same layer'
+  sim_only.sharpa.passive_joint_damping: code:manipulation/robots/fr3_sharpa_cfg.py:91
+  sim_only.fr3.armature_kg_m2: contract:shared.base_actuation.drive.armature_kg_m2
+  sim_only.fr3.friction_nominal_nm: contract:shared.base_actuation.drive.friction_nm
+  sim_only.fr3.friction_randomization_nm: contract:shared.arm_friction.ranges_nm
+  sim_only.pd_gain_scale_range: contract:shared.pd_gains.scale_range
+  sim_only.pd_gains_randomized: contract:shared.pd_gains.gains
+  sim_only.contact_friction_ranges: contract:shared.friction.ranges
+  sim_only.object_density_range_kg_m3: contract:shared.object_mass.density_range_kg_m3
+  sim_only.object_max_mass_kg: contract:shared.object_mass.max_object_mass_kg
