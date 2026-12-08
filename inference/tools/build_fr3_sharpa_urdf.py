@@ -3,8 +3,8 @@
     python -m inference.tools.build_fr3_sharpa_urdf [--franka-description DIR]
 
 Writes assets/fr3_sharpa/urdf/fr3_sharpa_<adapter>.urdf (adapters: manipulation.robots.fr3_sharpa_geometry
-S2_ADAPTER_MOUNTS - ``notie`` the training's, ``v3_axialnut`` the real robot's) and their meshes. Mesh paths are relative
-to the URDF file.
+S2_ADAPTER_MOUNTS - ``notie`` the training's, ``v3_axialnut`` the real robot's) and every mesh they use under
+assets/fr3_sharpa/urdf/meshes: the directory is self-contained (mesh paths relative to the URDF file), copy it as is.
 
 - FR3: frankarobotics/franka_description @7aeeddc (Apache-2.0): kinematics, inertials, meshes. Link and joint names,
   joint limits, velocity and effort limits: the training's (fr3_sharpa_geometry: the pre-5.9 system image limits).
@@ -114,15 +114,16 @@ def add_bracket(robot: ET.Element, mount: geometry.HandMount, mesh_dir: Path, ad
           mount.translation, rpy_from_matrix(mount.rotation))
 
 
-def add_hand(robot: ET.Element, out_dir: Path) -> None:
+def add_hand(robot: ET.Element, mesh_dir: Path) -> None:
     hand = ET.parse(HAND_DIR / "right_sharpa_wave.urdf").getroot()
-    relative = Path("..", "..", "sharpa_wave", "wave_01", "right_sharpa_wave", "meshes").as_posix()
-    assert (out_dir / relative).resolve() == (HAND_DIR / "meshes").resolve()
+    prefix = "package://right_sharpa_wave/meshes/"
     for element in hand:
         if element.tag not in ("link", "joint"):
             continue
         for mesh in element.iter("mesh"):
-            mesh.set("filename", mesh.get("filename").replace("package://right_sharpa_wave/meshes", relative))
+            name = mesh.get("filename").removeprefix(prefix)
+            shutil.copy(HAND_DIR / "meshes" / name, mesh_dir / "sharpa_wave" / name)
+            mesh.set("filename", f"meshes/sharpa_wave/{name}")
         robot.append(element)
 
 
@@ -134,7 +135,7 @@ def build(adapter: str, franka: Path) -> Path:
         f"joint limits) + bracket {mount.name} + right Sharpa Wave. Do not edit. "))
     add_fr3(robot, franka)
     add_bracket(robot, mount, OUT / "meshes", adapter)
-    add_hand(robot, OUT)
+    add_hand(robot, OUT / "meshes")
     ET.indent(robot, "  ")
     path = OUT / f"fr3_sharpa_{adapter}.urdf"
     path.write_text('<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(robot, encoding="unicode") + "\n")
@@ -147,13 +148,15 @@ def main() -> None:
                         help=f"a frankarobotics/franka_description checkout at {FRANKA_COMMIT}")
     args = parser.parse_args()
     franka = args.franka_description
+    shutil.rmtree(OUT / "meshes", ignore_errors=True)
     for kind in ("visual", "collision"):
-        target = OUT / "meshes" / "fr3" / kind
-        shutil.rmtree(target, ignore_errors=True)
-        shutil.copytree(franka / "meshes" / "robots" / "fr3" / kind, target)
+        shutil.copytree(franka / "meshes" / "robots" / "fr3" / kind, OUT / "meshes" / "fr3" / kind)
     for name in ("LICENSE", "NOTICE"):
         shutil.copy(franka / name, OUT / "meshes" / "fr3" / name)
-    (OUT / "meshes" / "bracket").mkdir(parents=True, exist_ok=True)
+    (OUT / "meshes" / "sharpa_wave").mkdir()
+    for name in ("LICENSE.txt", "NOTICE.txt"):
+        shutil.copy(HAND_DIR.parents[1] / name, OUT / "meshes" / "sharpa_wave" / name)
+    (OUT / "meshes" / "bracket").mkdir()
     for adapter in geometry.S2_ADAPTER_MOUNTS:
         print(build(adapter, franka).relative_to(ROOT))
 

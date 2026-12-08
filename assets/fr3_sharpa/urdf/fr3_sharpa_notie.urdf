@@ -228,7 +228,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_hand_C_MC_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_hand_C_MC_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -237,7 +237,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_hand_C_MC.STL" />
+        <mesh filename="meshes/sharpa_wave/right_hand_C_MC.STL" />
       </geometry>
     </collision>
   </link>
@@ -250,7 +250,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_thumb_CMC_VL_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_thumb_CMC_VL_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -273,7 +273,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_thumb_MC_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_thumb_MC_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -282,7 +282,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_thumb_MC.STL" />
+        <mesh filename="meshes/sharpa_wave/right_thumb_MC.STL" />
       </geometry>
     </collision>
   </link>
@@ -302,7 +302,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_thumb_MCP_VL_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_thumb_MCP_VL_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -325,7 +325,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_thumb_PP_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_thumb_PP_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -334,7 +334,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_thumb_PP.STL" />
+        <mesh filename="meshes/sharpa_wave/right_thumb_PP.STL" />
       </geometry>
     </collision>
   </link>
@@ -354,7 +354,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_Visual_HB1_TH.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_Visual_HB1_TH.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -363,7 +363,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_HB1_TH.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_HB1_TH.STL" />
       </geometry>
     </collision>
   </link>
@@ -383,7 +383,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_TH.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_TH.STL" />
       </geometry>
       <material name="">
         <color rgba="0.2 1 0.2 1" />
@@ -392,7 +392,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_TH.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_TH.STL" />
       </geometry>
     </collision>
   </link>
@@ -424,7 +424,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MCP_VL_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MCP_VL_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -433,7 +433,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/MCP_VL.STL" />
+        <mesh filename="meshes/sharpa_wave/MCP_VL.STL" />
       </geometry>
     </collision>
   </link>
@@ -453,7 +453,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_PP_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_PP_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -462,7 +462,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_PP.STL" />
+        <mesh filename="meshes/sharpa_wave/right_PP.STL" />
       </geometry>
     </collision>
   </link>
@@ -482,7 +482,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MP_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MP_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -491,7 +491,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MP.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MP.STL" />
       </geometry>
     </collision>
   </link>
@@ -511,7 +511,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_visual_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_visual_HB1_4F.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -520,7 +520,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_HB1_4F.STL" />
       </geometry>
     </collision>
   </link>
@@ -540,7 +540,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_4F.STL" />
       </geometry>
       <material name="">
         <color rgba="0.2 1 0.2 1" />
@@ -549,7 +549,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_4F.STL" />
       </geometry>
     </collision>
   </link>
@@ -581,7 +581,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MCP_VL_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MCP_VL_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -590,7 +590,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/MCP_VL.STL" />
+        <mesh filename="meshes/sharpa_wave/MCP_VL.STL" />
       </geometry>
     </collision>
   </link>
@@ -610,7 +610,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_PP_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_PP_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -619,7 +619,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_PP.STL" />
+        <mesh filename="meshes/sharpa_wave/right_PP.STL" />
       </geometry>
     </collision>
   </link>
@@ -639,7 +639,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MP_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MP_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -648,7 +648,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MP.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MP.STL" />
       </geometry>
     </collision>
   </link>
@@ -668,7 +668,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_visual_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_visual_HB1_4F.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -677,7 +677,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_HB1_4F.STL" />
       </geometry>
     </collision>
   </link>
@@ -697,7 +697,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_4F.STL" />
       </geometry>
       <material name="">
         <color rgba="0.2 1 0.2 1" />
@@ -706,7 +706,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_4F.STL" />
       </geometry>
     </collision>
   </link>
@@ -738,7 +738,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MCP_VL_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MCP_VL_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -747,7 +747,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/MCP_VL.STL" />
+        <mesh filename="meshes/sharpa_wave/MCP_VL.STL" />
       </geometry>
     </collision>
   </link>
@@ -767,7 +767,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_PP_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_PP_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -776,7 +776,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_PP.STL" />
+        <mesh filename="meshes/sharpa_wave/right_PP.STL" />
       </geometry>
     </collision>
   </link>
@@ -796,7 +796,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MP_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MP_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -805,7 +805,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MP.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MP.STL" />
       </geometry>
     </collision>
   </link>
@@ -825,7 +825,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_visual_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_visual_HB1_4F.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -834,7 +834,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_HB1_4F.STL" />
       </geometry>
     </collision>
   </link>
@@ -854,7 +854,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_4F.STL" />
       </geometry>
       <material name="">
         <color rgba="0.2 1 0.2 1" />
@@ -863,7 +863,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_4F.STL" />
       </geometry>
     </collision>
   </link>
@@ -895,7 +895,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_pinky_MC_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_pinky_MC_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -904,7 +904,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_pinky_MC.STL" />
+        <mesh filename="meshes/sharpa_wave/right_pinky_MC.STL" />
       </geometry>
     </collision>
   </link>
@@ -924,7 +924,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MCP_VL_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MCP_VL_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -933,7 +933,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/MCP_VL.STL" />
+        <mesh filename="meshes/sharpa_wave/MCP_VL.STL" />
       </geometry>
     </collision>
   </link>
@@ -953,7 +953,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_PP_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_PP_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -962,7 +962,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_PP.STL" />
+        <mesh filename="meshes/sharpa_wave/right_PP.STL" />
       </geometry>
     </collision>
   </link>
@@ -982,7 +982,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MP_visual.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MP_visual.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -991,7 +991,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/right_MP.STL" />
+        <mesh filename="meshes/sharpa_wave/right_MP.STL" />
       </geometry>
     </collision>
   </link>
@@ -1011,7 +1011,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_visual_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_visual_HB1_4F.STL" />
       </geometry>
       <material name="">
         <color rgba="0.79216 0.81961 0.93333 1" />
@@ -1020,7 +1020,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/DP_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/DP_HB1_4F.STL" />
       </geometry>
     </collision>
   </link>
@@ -1040,7 +1040,7 @@
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_4F.STL" />
       </geometry>
       <material name="">
         <color rgba="0.1 1 0.2 1" />
@@ -1049,7 +1049,7 @@
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0" />
       <geometry>
-        <mesh filename="../../sharpa_wave/wave_01/right_sharpa_wave/meshes/elastomer_HB1_4F.STL" />
+        <mesh filename="meshes/sharpa_wave/elastomer_HB1_4F.STL" />
       </geometry>
     </collision>
   </link>
