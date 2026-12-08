@@ -57,6 +57,7 @@ Message format: [`inference/zmq_io/protocol.py`](inference/zmq_io/protocol.py). 
 | `inference/perception/` | live FoundationPose, pose fusion, mesh alignment, segmentation |
 | `inference/grasp_target/` | grasp target generation |
 | `manipulation/` | training code used by the runtime |
+| `evalbench/` | the MuJoCo test of the policy with the `gt` / `gt_noise` / FoundationPose observation ([`inference/README.md`](inference/README.md)) |
 | `assets/` | robot assets (`sharpa_wave` is a submodule); FR3 + Sharpa URDF: `assets/fr3_sharpa/urdf/fr3_sharpa_v3_axialnut.urdf` |
 | `env/` | environment setup and checks |
 | `tests/inference/` | tests |
