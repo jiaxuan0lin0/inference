@@ -21,3 +21,4 @@ logs/
 /data/
 /env/site.env
 .pytest_cache/
+/third_party/franka_description/
