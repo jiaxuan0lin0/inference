@@ -1,64 +1,140 @@
-# 真机推理部署包（aot_fr3_T5_nt model_7800，SAPG block 1）
+# Functional grasping: real-robot inference (FR3 + Sharpa Wave)
 
-从 `jiaxuan0lin0/functional_grasping` 提取：上游分支 `feat/real-inference-t5nt-20261208`（提交 `f4b5c53d3`）
-加部署改动（同仓库分支 `deploy/wsl-zmq-perception`，提交 `52ee553`）。
-**目录结构与原仓库一致**，所有 import 不需修改；仓库根目录需在 `PYTHONPATH` 上（`.venv/bin/activate` 自动设置）。
+Deployment package of the `aot_fr3_T5_nt` policy (`model_7800`, SAPG block 1) from
+[`jiaxuan0lin0/functional_grasping`](https://github.com/jiaxuan0lin0/functional_grasping): the ROS-free inference runtime,
+the training code it reuses, the robot assets, a ZeroMQ link to the low-level robot PC, and a ROS-free perception
+pipeline (Intel RealSense L515 + FoundationPose with TensorRT + a Kalman filter). No Isaac Sim is needed.
 
-```bash
-git clone --recursive git@github.com:jiaxuan0lin0/inference.git   # 或 clone 后 git submodule update --init
-cd inference && bash env/setup_env.sh && source .venv/bin/activate && python env/check_env.py --runtime
+中文说明：[README.zh-CN.md](README.zh-CN.md)
+
+## Architecture
+
+```
+ Perception + policy PC (this repository)                                   Low-level robot PC
+ ┌──────────────────────────────────────────────────────────────┐          ┌──────────────────────────────┐
+ │ L515 ─► FoundationPose (TensorRT) ─► PoseFusion (Kalman)     │          │ FR3 (libfranka, 1 kHz)       │
+ │            inference/perception/fp_live.py   │ object_pose   │          │ Sharpa Wave (SDK, Ethernet)  │
+ │                                              ▼               │  ZeroMQ  │                              │
+ │ policy_server (InferenceRuntime, 60 Hz) ◄── :5555 state ◄────┼──────────┼─ arm_state / hand_state      │
+ │                                         ──► :5556 arm_target ┼──────────┼─► 60 Hz joint targets        │
+ │                                         ──► :5557 hand_cmd ──┼──────────┼─► 240 Hz MIT commands        │
+ │ operator: run_grasp ──► :5559 run_grasp / cancel / status    │          │                              │
+ └──────────────────────────────────────────────────────────────┘          └──────────────────────────────┘
 ```
 
-## 内容
+The message fields, units, joint orders and clock rules are documented at the top of
+[`inference/zmq_io/protocol.py`](inference/zmq_io/protocol.py); what the low-level PC has to do is listed in
+[`inference/zmq_io/README.md`](inference/zmq_io/README.md).
 
-| 目录 | 说明 |
-|---|---|
-| `inference/runtime/` | ROS 无关的推理运行时（`InferenceRuntime`：读检查点、构造观测、出 FR3 关节目标 + Sharpa MIT 指令） |
-| `inference/perception/` | 分割（SAM3）、网格对齐、多相机位姿融合 |
-| `inference/grasp_target/` | 新物体上线后的抓取目标生成（Dexonomy + IsaacLab，离线/上位机） |
-| `inference/zmq_io/` | **策略 PC ↔ 底层 PC 的 ZeroMQ 链路**（取代 ROS 2 `policy_node`；见其 README）|
-| `inference/ros2/src/` | ROS 2 包：`bringup`、`inference_msgs`、`l515_camera`、`perception_nodes`、`policy_node` |
-| `inference/tools/` | 与 IsaacLab 对拍、导出 `ROBOT_SETTINGS.md` 的工具（需要 Isaac Sim） |
-| `inference/ROBOT_SETTINGS.md`, `robot_settings.yaml` | 低层 IPC 需要对齐的增益、限位、节拍等（从检查点导出，勿手改） |
-| `manipulation/` | 运行时复用的训练代码（仅 `.py` 和小 JSON；**已去掉 `data/` 下 2.2 GB 的训练缓存**） |
-| `assets/` | URDF / 碰撞凸包 / 关键点 / 限位表；`sharpa_wave` 是 git 子模块（sharpa-urdf-usd-xml @ `6eea427`） |
-| `scripts/` | `build_point_token_table.py`（运行时按需 import）、`setup/install_pointnet2.py` |
-| `tests/inference/` | 推理部分的测试 |
-| `env/` | 推理环境（不装 Isaac Sim）、感知环境（WSL：L515 + FoundationPose-TensorRT）的安装与检查 |
-
-未包含：训练脚本、`tactile/`、`third_party/`、`docs/`、训练数据缓存。
-
-## 环境
-
-**独立环境（不装 Isaac Sim）：见 [`env/README.md`](env/README.md)，`bash env/setup_env.sh` 一键建好，`python env/check_env.py` 检查。**
-以下是原仓库的完整训练环境说明，仅供参考。
-
-策略节点运行在**训练代码的 Python 环境**里（`policy_node` 用 PATH 上第一个 `python3`）：
-torch、tensordict、warp-lang、rsl-rl-lib、`isaaclab`（用到 `isaaclab.utils.math`）、`isaaclab_rl`，见 `requirements*.txt`
-（IsaacLab 固定提交 `2e44ddb2e19536579140496023b5ccb060bc4152`，先应用 `patches/isaaclab-coverage.patch`）。
-PointNet++ CUDA 扩展可选（`set_abstraction.py` 有纯 torch 回退）：`python scripts/setup/install_pointnet2.py`。
-
-**感知（WSL，无 ROS）：见 [`env/PERCEPTION.md`](env/PERCEPTION.md)**：L515 + FoundationPose-TensorRT + 卡尔曼融合 → ZMQ，含实测效率。
-原仓库的感知方案（ROS 2 + Isaac ROS FoundationPose 4.x）仍保留在 `inference/ros2/`；SAM3 权重另需；
-抓取目标生成需 Dexonomy 环境、CoACD、ACVD（见 `inference/grasp_target/README.md`）。
-
-## 模型文件
-
-策略检查点和冻结形状编码器都从私有 HF 仓库按固定 revision 自动下载（`env/README.md`）；形状表不需要。
-
-## 配置
-
-`inference/ros2/src/bringup/config/inference.yaml` 中标 `# set` 的项需按现场填写：相机序列号与外参标定文件、
-FoundationPose 模型/engine 路径、SAM3 权重目录、物体识别/重建服务类、抓取目标生成的各环境路径。
-低层 PC 的话题与关节名在 `robot:` 段。
-
-## 运行（ZeroMQ，策略 PC 不需要 ROS 2）
+## Quick start
 
 ```bash
+git clone --recursive git@github.com:jiaxuan0lin0/inference.git   # assets/sharpa_wave is a submodule
+cd inference
+
+# Policy environment: .venv (Python 3.12, torch 2.11 cu128, IsaacLab source packages without Isaac Sim)
+bash env/setup_env.sh
 source .venv/bin/activate
-python -m inference.zmq_io.policy_server                       # 策略 PC
-python -m inference.perception.fp_live --l515 --mesh OBJ.obj --calibration CAM.yaml --policy-host <IP>  # 感知（.venv-fp）
-python -m inference.zmq_io.run_grasp --host <IP> pick --targets DIR/targets.npz --label 3
+hf auth login                              # the model repository is private
+python env/check_env.py --runtime          # packages, imports, assets, shape encoder, InferenceRuntime from the checkpoint
+python -m pytest tests/inference/zmq       # the ZeroMQ link against a simulated robot
 ```
 
-底层 PC 的接口和职责：`inference/zmq_io/README.md`。原 ROS 2 方式（`ros2 launch bringup ...`）仍保留在 `inference/ros2/`。
+Perception environment (`.venv-fp`, Python 3.10, CUDA 12.4 / TensorRT 10.9 installed locally, no sudo) and the
+one-time Windows / WSL setup (usbipd for the L515, clock synchronization):
+[`env/PERCEPTION.md`](env/PERCEPTION.md).
+
+```bash
+bash env/setup_fp_env.sh    # FoundationPose-TensorRT + FP16 engines (~12 GB of downloads, ~30 min)
+bash env/setup_l515.sh      # librealsense 2.54.2 (the last release supporting the L515) + pyrealsense2
+```
+
+## Running
+
+```bash
+# Policy server (binds all ports)
+source .venv/bin/activate
+python -m inference.zmq_io.policy_server                 # the policy
+python -m inference.zmq_io.policy_server --hold          # link test: holds the episode's start pose, no policy
+
+# Without the robot: a simulated low-level PC (arm/hand states at 1 kHz, object pose at 30 Hz)
+python -m inference.zmq_io.robot_client --fake --policy-host 127.0.0.1
+
+# Perception (in .venv-fp): draw a box around the object on the first frame to register it
+source .venv-fp/bin/activate
+python -m inference.perception.fp_live --l515 --mesh OBJECT.obj --calibration camera_0.yaml --policy-host 127.0.0.1
+python -m inference.perception.fp_live --replay data/fp_demo/mustard0 \
+    --mesh data/fp_demo/mustard0/mesh/textured_simple.obj --no-publish   # replay FoundationPose's mustard0 demo (not in git)
+
+# Operator
+python -m inference.zmq_io.run_grasp --host <policy PC> status
+python -m inference.zmq_io.run_grasp --host <policy PC> pick --targets DIR/targets.npz --label 3 --lift-height-m 0.30
+python -m inference.zmq_io.run_grasp --host <policy PC> cancel
+```
+
+## Model files
+
+Downloaded on first use from the private Hugging Face repository `GayunLam/functional-grasping-checkpoints` at
+pinned commits (configured in [`inference/zmq_io/config.yaml`](inference/zmq_io/config.yaml); set `checkpoint_path` /
+`shape_encoder_path` to use local copies):
+
+| File | Commit | Use |
+|---|---|---|
+| `aot_fr3_T5_nt/model_7800.pt` (180 MB) | `d2cc6c81` | the policy |
+| `shape_encoder/frozen_shape_encoder_v2_local.pt` (1.58 GB) | `10a162a4` | encodes a new object's mesh into the policy's `object_shape` input |
+
+The training's shape table is not needed: a new object's mesh (metres, closed, origin at its bounding-box centre) is
+encoded when an episode starts.
+
+## Measured performance
+
+RTX 4070 Laptop (8 GB), Windows + WSL2 (Ubuntu 24.04), 2026-12-08:
+
+| | Result |
+|---|---|
+| Policy step on the CPU (batch 1) | 10–11 ms median, 14 ms p99; no skipped steps at 60 Hz (CUDA: 15 ms, some skipped) |
+| L515 via usbipd (color 960×540 + depth 640×480) | 30 Hz, 1 of 418 frames dropped; capture to host 34–49 ms |
+| FoundationPose registration (252 hypotheses) | about 2 s (7–9 s on the first call: JIT and warm-up) |
+| FoundationPose tracking, 1 refine iteration | 17–24 ms; vs. 3 iterations 0.2 mm / 0.26° median, 2.2 mm / 1.0° p95 |
+| Kalman fusion (`PoseFusion.add`) | 1 ms |
+| Perception at 30 Hz, tracking + fusion | 29–30 Hz, pose 19–25 ms old at publication (median) |
+| Perception and policy server together | neither slows down: 900 policy steps, none skipped |
+
+The object pose is about 55–75 ms old when the policy reads it (camera 30–50 ms + tracking and fusion 20–25 ms); the
+policy was trained with delays up to 150 ms. Keep BLAS / OpenMP single-threaded in the perception process (set by
+`fp_live` and `.venv-fp/bin/activate`): spinning OpenBLAS threads doubled the tracking time.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `inference/runtime/` | `InferenceRuntime`: reads the checkpoint, builds the observations, outputs FR3 joint targets and Sharpa MIT commands |
+| `inference/zmq_io/` | ZeroMQ protocol, policy server, low-level PC reference client (`RobotLink`) and simulator (`FakeRobot`), operator CLI |
+| `inference/perception/` | `fp_live.py` (L515 → FoundationPose → fusion → ZeroMQ), `pose_fusion.py`, `mesh_alignment.py`, `segmentation.py` (SAM 3) |
+| `inference/grasp_target/` | Grasp target generation for a new object (Dexonomy, CoACD, ACVD; separate environments) |
+| `inference/ros2/src/` | The original ROS 2 packages (`bringup`, `policy_node`, `l515_camera`, `perception_nodes`, `inference_msgs`) |
+| `inference/ROBOT_SETTINGS.md`, `robot_settings.yaml` | Gains, limits and timing the low-level PC must match (exported from the checkpoint; do not edit) |
+| `manipulation/` | The training code the runtime imports (`.py` and small JSON only; training data caches removed) |
+| `assets/` | URDFs, collision hulls, keypoints, joint-limit tables; `sharpa_wave` is a submodule (sharpa-urdf-usd-xml at `6eea427`) |
+| `env/` | Environment setup and checks: policy (`setup_env.sh`), perception (`setup_fp_env.sh`, `setup_l515.sh`), `PERCEPTION.md` |
+| `tests/inference/` | Tests of the inference code (`tests/inference/zmq`: the ZeroMQ link) |
+
+The layout follows the original repository, so imports are unchanged; the repository root must be on `PYTHONPATH`
+(`.venv/bin/activate` sets it).
+
+## Status
+
+Done and tested on this laptop: the policy environment, the ZeroMQ policy server against a simulated robot, the L515
+in WSL, FoundationPose timing on a recorded sequence. Still to do:
+
+- the low-level PC side of the ZeroMQ protocol (FR3 + Sharpa), then `--hold` and policy runs on the robot;
+- network access from the low-level PC into WSL (mirrored networking) and clock synchronization between the PCs;
+- object onboarding without ROS: SAM 3D mesh, mesh alignment, SAM 3 registration mask, re-registration on tracking
+  loss, camera extrinsic calibration;
+- grasp target generation (`inference/grasp_target`).
+
+## Provenance
+
+Extracted from `jiaxuan0lin0/functional_grasping`: branch `feat/real-inference-t5nt-20261208` at `f4b5c53d3` plus the
+deployment work of branch `deploy/wsl-zmq-perception` (`52ee553`). Not included: training scripts and data caches,
+`tactile/`, `docs/`.
