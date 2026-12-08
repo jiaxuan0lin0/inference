@@ -88,11 +88,11 @@ robot:
   hand_command_topic: /sharpa/mit_command
 
 policy:
-  # The deployed policy: aot_fr3_T5_nt model_7800, SAPG block 1 (the RSS evaluation's RL entry); the original
+  # The deployed policy: aot_fr3_T5_nt model_7000, SAPG block 1 (the RSS evaluation's RL entry); the original
   # checkpoint in the private model repository (huggingface-cli login once on the robot PC).
   checkpoint_repo_id: GayunLam/functional-grasping-checkpoints
-  checkpoint_file: aot_fr3_T5_nt/model_7800.pt
-  checkpoint_revision: d2cc6c8173364657200a2585c135acd07b899f92   # the repository commit that added model_7800.pt
+  checkpoint_file: aot_fr3_T5_nt/model_7000.pt
+  checkpoint_revision: 917985135bc2544a3a7619ae80628d7dade6b7df   # the repository commit that added model_7000.pt
   checkpoint_path: ""                              # a local file instead (non-empty: used)
   # The frozen v2 shape encoder the training's shape table was built with (set_object encodes the object with it); the
   # original file in the same repository.

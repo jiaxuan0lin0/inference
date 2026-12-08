@@ -36,7 +36,7 @@ python env/check_env.py --runtime     # 再从部署的检查点实际构建 Inf
 
 | 文件 | revision | 用途 |
 |---|---|---|
-| `aot_fr3_T5_nt/model_7800.pt`（180 MB） | `d2cc6c81` | 策略检查点（`config.yaml` / `inference.yaml`） |
+| `aot_fr3_T5_nt/model_7000.pt`（180 MB） | `91798513` | 策略检查点（`config.yaml` / `inference.yaml`） |
 | `shape_encoder/frozen_shape_encoder_v2_local.pt`（1.58 GB） | `10a162a4` | 冻结形状编码器：新物体（SAM3D 网格）现场编码成 `object_shape` 输入（配置 `shape_encoder_*`） |
 
 形状表不需要。要用本地文件：配置里设 `checkpoint_path` / `shape_encoder_path`。

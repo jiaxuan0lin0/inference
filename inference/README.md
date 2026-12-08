@@ -14,7 +14,7 @@ The trained AdjustOnTable policy on the real FR3 + Sharpa Wave. Two machines are
 | The low-level PC's settings | `ROBOT_SETTINGS.md`, `robot_settings.yaml` | Exported from the checkpoint by `tools/export_robot_settings.py`. |
 | Checks against Isaac Lab | `tools/capture_isaaclab.py`, `tools/compare_isaaclab.py` | Cluster only. |
 
-The deployed policy is aot_fr3_T5_nt model_7800, SAPG block 1.
+The deployed policy is aot_fr3_T5_nt model_7000, SAPG block 1.
 
 ## Files the robot PC needs
 
@@ -32,7 +32,7 @@ The other code paths read only files from this repository or the paths set in `i
 |---|---|---|---|
 | This repository: `inference/`, `manipulation/`, `scripts/functional_grasping/` and the tracked `assets/` (adapter, collision hulls, hand keypoints, `sharpa_floating/*.usda`) | Every node; the policy imports the training code | git | Clone this branch. The nodes need the repository root on `PYTHONPATH`. |
 | `assets/sharpa_wave`: the Sharpa URDF, USD and meshes | The policy (hand URDF); `contact_measure` (hand USD) | Git submodule `github.com/sharpa-robotics/sharpa-urdf-usd-xml` at `6eea427` | `git submodule update --init assets/sharpa_wave` |
-| The policy checkpoint: aot_fr3_T5_nt `model_7800.pt` (the original file) | `policy_node` | Hugging Face `GayunLam/functional-grasping-checkpoints`, `aot_fr3_T5_nt/model_7800.pt`, revision `d2cc6c8` | Downloaded at the node's start (`hf_hub_download`, the hub cache). Run `huggingface-cli login` once on the robot PC: the repository is private. |
+| The policy checkpoint: aot_fr3_T5_nt `model_7000.pt` (the original file) | `policy_node` | Hugging Face `GayunLam/functional-grasping-checkpoints`, `aot_fr3_T5_nt/model_7000.pt`, revision `9179851` | Downloaded at the node's start (`hf_hub_download`, the hub cache). Run `huggingface-cli login` once on the robot PC: the repository is private. |
 | The frozen v2 shape encoder (`set_object` encodes the object with it) | `policy_node` | Hugging Face, same repository, `shape_encoder/frozen_shape_encoder_v2_local.pt` (1.58 GB), revision `10a162a` | Downloaded at the node's start, like the checkpoint. |
 | The training code's Python environment: Isaac Lab's source packages (`isaaclab`, `isaaclab_physx`, `isaaclab_rl`; the policy imports no Isaac Sim module), `rsl_rl`, PyTorch 2.11.0+cu128, `warp-lang`, `tensordict`, `trimesh`, `scipy`, `huggingface_hub` | `policy_node`; `contact_measure` | Setup: the repository README, sections 2 and 3 | Install as for training. The policy node runs the `python3` first on `PATH`. |
 | Isaac Sim 6.0.1 (the Kit app) | `contact_measure` in the grasp-target generation | NVIDIA (pip) | The repository README, section 2. |
