@@ -26,7 +26,8 @@ Per lane, per camera (``rig``: one or two L515 on a fixed rig around ``LOOK_AT``
   registration compute; default the inference repository's measurement, env/PERCEPTION.md: 1.9-2.0 s). The fusion is
   the deployed one, ``inference.perception.pose_fusion.PoseFusion`` (the SE(3) constant-velocity Kalman filter, its
   chi-square gate, re-registration requests and the multi-camera start / dispute rules), fed in arrival order with each
-  estimate's capture stamp; its re-registration requests make the camera register at its next capture.
+  estimate's capture stamp; its re-registration requests make the camera register at its next capture. A camera takes
+  requests while it tracks, from its registration's arrival on (the deployed selector's rule).
 * Fusion -> policy: at a control step the policy reads the fusion's delivered pose (its posterior at the newest fused
   capture time) and the age now - that capture time, clipped to [0, OBJECT_POSE_AGE_MAX_S], as the deployed runtime
   computes it (inference/runtime/runtime.py ``InferenceRuntime.step``).
@@ -271,9 +272,12 @@ class FoundationPoseTier(PerceptionTier):
             update = ln.fusion.add(estimate)
             ln.stats["rejected"] += int(not update.accepted)
             asked = update.reregister_camera
-            if asked is not None and ln.cameras[asked].mode == "track":
-                ln.cameras[asked].mode = "register"
-                ln.stats["reregister_requests"] += 1
+            if asked is not None:
+                camera = ln.cameras[asked]
+                # The deployed selector tracks again (and takes requests) once its registration has arrived.
+                if camera.mode == "track" or (camera.mode == "busy" and ln.tick >= camera.busy_until):
+                    camera.mode = "register"
+                    ln.stats["reregister_requests"] += 1
         self.seconds["fusion"] += time.perf_counter() - started
 
     def _delay(self, ln: _Lane) -> int:
