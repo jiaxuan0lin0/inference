@@ -2,7 +2,7 @@
 
     python env/check_env.py                       # packages, imports, files
     python env/check_env.py --runtime             # + build InferenceRuntime from the deployed checkpoint (bringup config)
-    python env/check_env.py --runtime --checkpoint /path/model_7800.pt --mesh /path/object.obj --device cuda
+    python env/check_env.py --runtime --checkpoint /path/model_7000.pt --mesh /path/object.obj --device cuda
 
 Every check prints PASS / FAIL / SKIP; the exit status is 1 when any check failed.
 """

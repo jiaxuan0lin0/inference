@@ -25,8 +25,9 @@ class RobotLink:
     one thread, or guard them)."""
 
     def __init__(self, policy_host: str, context: zmq.Context | None = None, *, state_port: int = p.STATE_PORT,
-                 arm_port: int = p.ARM_PORT, hand_port: int = p.HAND_PORT):
+                 arm_port: int = p.ARM_PORT, hand_port: int = p.HAND_PORT, hardware_enabled: bool = False):
         self.context = context or zmq.Context.instance()
+        self.hardware_enabled = hardware_enabled
         self.state = self.context.socket(zmq.PUB)
         self.state.setsockopt(zmq.LINGER, 0)
         self.state.setsockopt(zmq.SNDHWM, 100)
@@ -43,11 +44,13 @@ class RobotLink:
 
     def publish_arm_state(self, q: np.ndarray, dq: np.ndarray, stamp: float | None = None) -> None:
         self.state.send_multipart(p.message(p.ARM_STATE, {"stamp": time.time() if stamp is None else stamp,
-                                                          "q": np.asarray(q), "dq": np.asarray(dq)}))
+                                                          "q": np.asarray(q), "dq": np.asarray(dq),
+                                                          "hardware_enabled": self.hardware_enabled}))
 
     def publish_hand_state(self, q: np.ndarray, dq: np.ndarray, stamp: float | None = None) -> None:
         self.state.send_multipart(p.message(p.HAND_STATE, {"stamp": time.time() if stamp is None else stamp,
-                                                           "q": np.asarray(q), "dq": np.asarray(dq)}))
+                                                           "q": np.asarray(q), "dq": np.asarray(dq),
+                                                           "hardware_enabled": self.hardware_enabled}))
 
     @staticmethod
     def _newest(socket: zmq.Socket) -> dict | None:
@@ -58,6 +61,16 @@ class RobotLink:
             except zmq.Again:
                 return None if newest is None else p.unpack(newest)
             newest = payload
+
+    def pending_targets(self):
+        """Yield every queued component for consumers that match arm and hand by policy step."""
+        for topic, socket in ((p.ARM_TARGET, self.arm), (p.HAND_COMMAND, self.hand)):
+            while True:
+                try:
+                    _, payload = socket.recv_multipart(zmq.NOBLOCK)
+                except zmq.Again:
+                    break
+                yield topic, p.unpack(payload)
 
     def take_arm_target(self) -> dict | None:
         """The newest ``arm_target`` since the last call (None if none): ``stamp``, ``seq``, ``q_target``."""
@@ -84,7 +97,7 @@ class FakeRobot:
         self.link = RobotLink(policy_host, context)
         self.state_hz = state_hz
         self.pose_latency_s = pose_latency_s
-        self.object_pose = np.asarray(object_pose, dtype=np.float64)
+        self.object_pose = None if object_pose is None else np.asarray(object_pose, dtype=np.float64)
         self.arm_q = self.FR3_HOME.copy()
         self.hand_q = np.zeros(p.HAND_JOINTS)
         self.arm_target = self.arm_q.copy()
@@ -112,7 +125,7 @@ class FakeRobot:
             self.hand_q += hand_dq * period
             self.link.publish_arm_state(self.arm_q, arm_dq)
             self.link.publish_hand_state(self.hand_q, hand_dq)
-            if now >= next_pose:
+            if self.object_pose is not None and now >= next_pose:
                 self.link.state.send_multipart(p.message(p.OBJECT_POSE, {
                     "stamp": time.time() - self.pose_latency_s, "pose": self.object_pose}))
                 next_pose += 1.0 / 30.0
@@ -138,12 +151,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--policy-host", default="127.0.0.1")
     parser.add_argument("--fake", action="store_true", help="run the simulated low-level PC")
+    parser.add_argument("--live-object-pose", action="store_true", help="let the camera supply the object pose")
     parser.add_argument("--state-hz", type=float, default=1000.0)
     args = parser.parse_args()
     if not args.fake:
         parser.error("only --fake runs here; RobotLink is the library for the low-level PC")
-    robot = FakeRobot(args.policy_host, state_hz=args.state_hz)
-    print(f"fake robot: states at {args.state_hz:.0f} Hz, object pose at 30 Hz -> {args.policy_host}")
+    kwargs = {"object_pose": None} if args.live_object_pose else {}
+    robot = FakeRobot(args.policy_host, state_hz=args.state_hz, **kwargs)
+    pose_source = "camera supplies object pose" if args.live_object_pose else "object pose at 30 Hz"
+    print(f"fake robot: states at {args.state_hz:.0f} Hz -> {args.policy_host} | {pose_source}", flush=True)
     try:
         robot.run()
     except KeyboardInterrupt:

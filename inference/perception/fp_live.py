@@ -87,13 +87,22 @@ class ReplaySource:
 
 
 class L515Source:
-    """One L515 (pyrealsense2 with L515 support): color 960x540 rgb8 + depth 640x480 aligned to the color, librealsense
-    global time (the host clock) as the capture stamp, as inference/ros2/src/l515_camera does."""
+    """Rectified color plus aligned metric depth and a matching pinhole K from one L515."""
 
-    def __init__(self, serial: str = "", fps: int = 30, color_size=(960, 540), depth_size=(640, 480)):
+    def __init__(
+        self, serial: str = "", fps: int = 30, color_size=(960, 540), depth_size=(640, 480),
+        *, depth_preset: str | None = None, require_capture_time: bool = False,
+    ):
+        import cv2
         import pyrealsense2 as rs
 
+        preset = None if depth_preset is None else {
+            "short-range": rs.l500_visual_preset.short_range,
+            "max-range": rs.l500_visual_preset.max_range,
+        }[depth_preset]
+        self.cv2 = cv2
         self.rs = rs
+        self.require_capture_time = require_capture_time
         config = rs.config()
         if serial:
             config.enable_device(serial)
@@ -101,32 +110,62 @@ class L515Source:
         config.enable_stream(rs.stream.depth, *depth_size, rs.format.z16, fps)
         self.pipeline = rs.pipeline()
         profile = self.pipeline.start(config)
-        for sensor in profile.get_device().query_sensors():
-            if sensor.supports(rs.option.global_time_enabled):
-                sensor.set_option(rs.option.global_time_enabled, 1)
-        self.depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
-        intrinsics = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
-        self.K = np.array([[intrinsics.fx, 0, intrinsics.ppx], [0, intrinsics.fy, intrinsics.ppy], [0, 0, 1]])
-        self.align = rs.align(rs.stream.color)
-        self.index = 0
+        try:
+            device = profile.get_device()
+            depth_sensor = device.first_depth_sensor()
+            if preset is not None:
+                # The L515 stores depth settings per resolution. Apply them to the active stream.
+                depth_sensor.set_option(rs.option.visual_preset, float(preset))
+                minimum_mm = depth_sensor.get_option(rs.option.min_distance)
+                print(f"L515 {depth_preset} preset | firmware minimum depth {minimum_mm:g} mm", flush=True)
+            for sensor in device.query_sensors():
+                if sensor.supports(rs.option.global_time_enabled):
+                    sensor.set_option(rs.option.global_time_enabled, 1)
+            self.depth_scale = depth_sensor.get_depth_scale()
+            intrinsics = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+            self.K = np.array([[intrinsics.fx, 0, intrinsics.ppx], [0, intrinsics.fy, intrinsics.ppy], [0, 0, 1]])
+            self.maps = cv2.initUndistortRectifyMap(
+                self.K, np.asarray(intrinsics.coeffs), None, self.K, color_size, cv2.CV_32FC1,
+            )
+            self.align = rs.align(rs.stream.color)
+        except Exception:
+            self.pipeline.stop()
+            raise
         self.domain_checked = False
+        self.last_stamp = float("-inf")
 
     def newest(self) -> Frame:
-        frames = self.pipeline.wait_for_frames()
-        while True:  # drain to the newest
-            more = self.pipeline.poll_for_frames()
-            if not more:
+        sync_deadline = time.monotonic() + 5.0
+        while True:
+            frames = self.pipeline.wait_for_frames()
+            while more := self.pipeline.poll_for_frames():
+                frames = more
+            received_at = time.time()
+            color_frame = frames.get_color_frame()
+            if not color_frame:
+                raise RuntimeError("RealSense did not return a color frame")
+            global_time = color_frame.get_frame_timestamp_domain() == self.rs.timestamp_domain.global_time
+            stamp = color_frame.get_timestamp() * 1e-3 if global_time else received_at
+            if not self.require_capture_time or (
+                global_time and 0.0 <= received_at - stamp <= 1.0 and stamp > self.last_stamp
+            ):
                 break
-            frames = more
+            # Librealsense's hardware clock fit can briefly put capture times in the future at startup.
+            if time.monotonic() >= sync_deadline:
+                raise RuntimeError("L515 did not produce valid global-time capture stamps")
         if not self.domain_checked:
-            if frames.get_frame_timestamp_domain() != self.rs.timestamp_domain.global_time:
-                print("WARNING: frames are not in librealsense global time; stamps are approximate", flush=True)
+            if not global_time:
+                print("WARNING: frame timestamps use host receipt time", flush=True)
             self.domain_checked = True
         aligned = self.align.process(frames)
-        color = np.asanyarray(aligned.get_color_frame().get_data()).copy()
-        depth = np.asanyarray(aligned.get_depth_frame().get_data()).astype(np.float32) * self.depth_scale
-        self.index += 1
-        return Frame(color, depth, frames.get_timestamp() * 1e-3, self.index)
+        color_frame, depth_frame = aligned.get_color_frame(), aligned.get_depth_frame()
+        if not color_frame or not depth_frame:
+            raise RuntimeError("RealSense did not return aligned color and depth")
+        color = self.cv2.remap(np.asanyarray(color_frame.get_data()), *self.maps, self.cv2.INTER_LINEAR)
+        depth = self.cv2.remap(np.asanyarray(depth_frame.get_data()), *self.maps, self.cv2.INTER_NEAREST)
+        depth = depth.astype(np.float32) * self.depth_scale
+        self.last_stamp = stamp
+        return Frame(color, depth, stamp, color_frame.get_frame_number())
 
     def box_mask(self, frame: Frame) -> np.ndarray:
         """A registration mask from a box drawn on the frame (OpenCV window; WSLg shows it)."""

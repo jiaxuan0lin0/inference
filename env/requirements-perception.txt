@@ -1,0 +1,8 @@
+# ROS-free object onboarding and mesh alignment (Python 3.10+).
+numpy
+scipy
+trimesh>=4.11,<5
+pillow
+requests
+PyYAML
+fast-simplification

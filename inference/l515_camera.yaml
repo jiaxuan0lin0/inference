@@ -1,0 +1,17 @@
+# Row-major transform from the L515 color optical frame
+# (+X right, +Y down, +Z forward) to the FR3 base (fr3_link0). Translation is in meters.
+# The rotation is the nearest proper rotation to the supplied calibration matrix.
+T_base_camera:
+  - [-0.023392900945, 0.388173776829, -0.921289254886, 1.13106933]
+  - [0.999356332645, 0.034149924779, -0.010986493508, -0.033129]
+  - [0.027197290075, -0.920953257022, -0.388722787848, 0.39709888]
+  - [0.0, 0.0, 0.0, 1.0]
+
+# Optional rectified color intrinsics at the matching stream resolution.
+# color_intrinsics:
+#   width: 960
+#   height: 540
+#   fx: null
+#   fy: null
+#   cx: null
+#   cy: null

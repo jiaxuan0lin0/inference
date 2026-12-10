@@ -214,6 +214,16 @@ class PoseFusion:
         """The pose the policy reads now (:attr:`FusionUpdate.delivered`), None before the stream starts."""
         return self._delivered
 
+    def predict_at(self, stamp_s: float) -> np.ndarray | None:
+        """Provide a seed for a camera's refinement at its next capture time."""
+        if not self._anchored or not self._fused:
+            return None
+        state = self._fused[-1].state
+        if not 0.0 <= stamp_s - state.stamp_s <= self.config.prediction_gap_max_s:
+            return None
+        prediction = self._predicted(state, stamp_s)
+        return np.r_[prediction.position, prediction.rotation.as_quat()]
+
     def add(self, estimate: PoseEstimate) -> FusionUpdate:
         """Adds one camera's estimate (in any arrival order).
 

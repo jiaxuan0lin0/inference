@@ -101,7 +101,8 @@ def view_direction(object_position_base: np.ndarray, azimuth_deg: float, elevati
     return math.cos(e) * turned + np.array([0.0, 0.0, math.sin(e)])
 
 
-def render(targets: Path, dexonomy: Path) -> tuple[Path, list[dict]]:
+def render(targets: Path, dexonomy: Path, *, selected_rows: list[int] | None = None,
+           pose_file: Path | None = None, output: Path | None = None, exact_count: bool = False) -> tuple[Path, list[dict]]:
     os.environ["MUJOCO_GL"] = "egl"
     import mujoco
     import trimesh
@@ -110,10 +111,15 @@ def render(targets: Path, dexonomy: Path) -> tuple[Path, list[dict]]:
     with np.load(targets) as data:
         rows = {key: data[key] for key in ("grasp_type", "palm_position_object_m", "palm_quaternion_object_xyzw",
                                            "hand_qpos_grasp_rad", "normalisation_length_m", "mesh_path")}
-    measured = json.loads((Path(str(rows["mesh_path"])).parent / "object_pose.json").read_text())
+    measured = json.loads((pose_file or Path(str(rows["mesh_path"])).parent / "object_pose.json").read_text())
     object_pose = np.array([*measured["position_m"], *measured["quaternion_xyzw"]], dtype=float)
-    chosen = candidates.select(rows["grasp_type"], rows["palm_position_object_m"],
-                               rows["palm_quaternion_object_xyzw"], float(rows["normalisation_length_m"]))
+    chosen = selected_rows
+    if chosen is None:
+        chosen = candidates.select(rows["grasp_type"], rows["palm_position_object_m"],
+                                   rows["palm_quaternion_object_xyzw"], float(rows["normalisation_length_m"]),
+                                   fill=exact_count)
+    if exact_count and len(chosen) != candidates.COUNT:
+        raise ValueError(f"need {candidates.COUNT} grasp candidates, found {len(chosen)}")
     mesh = trimesh.load(str(rows["mesh_path"]), force="mesh", process=False)
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     model = scene_model(dexonomy, vertices, np.asarray(mesh.faces), object_pose)
@@ -159,9 +165,10 @@ def render(targets: Path, dexonomy: Path) -> tuple[Path, list[dict]]:
                              math.ceil(len(tiles) / columns) * (VIEW_PX + LABEL_PX + 6) - 6), "gray")
     for index, tile in enumerate(tiles):
         grid.paste(tile, ((index % columns) * (2 * VIEW_PX + 6), (index // columns) * (VIEW_PX + LABEL_PX + 6)))
-    image = targets.parent / "candidates.png"
+    output = output or targets.parent
+    image = output / "candidates.png"
     grid.save(image)
-    (targets.parent / "candidates.json").write_text(json.dumps(
+    (output / "candidates.json").write_text(json.dumps(
         {"targets": str(targets), "image": str(image), "object_pose_base": object_pose.tolist(), "candidates": table},
         indent=1))
     return image, table
@@ -171,8 +178,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--targets", type=Path, required=True)
     parser.add_argument("--dexonomy", type=Path, required=True)
+    parser.add_argument("--pose-file", type=Path, help="object pose JSON in the robot base frame")
+    parser.add_argument("--output", type=Path, help="directory for candidates.png and candidates.json")
+    parser.add_argument("--exact-count", action="store_true", help="select ten distinct rows or fail")
     args = parser.parse_args()
-    image, table = render(args.targets.resolve(), args.dexonomy.resolve())
+    image, table = render(args.targets.resolve(), args.dexonomy.resolve(), pose_file=args.pose_file,
+                          output=args.output, exact_count=args.exact_count)
     print(json.dumps({"image": str(image), "candidates": table}), flush=True)
 
 

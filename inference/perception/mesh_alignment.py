@@ -198,6 +198,8 @@ def align_mesh(
     tree = cKDTree(samples)
 
     points = observed_points(views, config)
+    if len(points) < 3:
+        raise ValueError("Too few valid masked depth points for mesh alignment")
     point_normals = _normals(points, config.normal_neighbours)
     if len(points) > config.max_points:
         kept = rng.choice(len(points), config.max_points, replace=False)
@@ -241,7 +243,7 @@ def observed_points(views: list[RGBDView], config: AlignmentConfig) -> np.ndarra
     surroundings = []
     for view in views:
         depth = np.asarray(view.depth_m, dtype=np.float64)
-        valid = depth > 0.0
+        valid = np.isfinite(depth) & (depth > 0.0)
         high = maximum_filter(np.where(valid, depth, 0.0), size=3)
         span = high - minimum_filter(np.where(valid, depth, np.inf), size=3)
         # binary_erosion repeats until nothing changes for iterations < 1.
@@ -286,6 +288,8 @@ def _support_plane(points: np.ndarray, config: AlignmentConfig) -> tuple[np.ndar
     normals = np.cross(triples[:, 1] - triples[:, 0], triples[:, 2] - triples[:, 0])
     lengths = np.linalg.norm(normals, axis=1)
     usable = lengths > 1e-9
+    if not usable.any():
+        return None
     normals = normals[usable] / lengths[usable, None]
     offsets = -np.einsum("ij,ij->i", normals, triples[usable, 0])
     inliers = np.abs(points @ normals.T + offsets) < config.support_inlier_m

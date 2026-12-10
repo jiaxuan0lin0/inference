@@ -41,6 +41,19 @@ def test_fewer_templates_are_all_shown():
     assert [str(grasp_type[row]) for row in rows] == ["y", "x", "z"]
 
 
+def test_exact_preview_fills_from_distinct_grasps_when_templates_are_few():
+    grasp_type, position, quaternion = _grasps({"x": 5, "y": 9}, np.random.default_rng(2))
+    rows = candidates.select(grasp_type, position, quaternion, 0.1, fill=True)
+    assert len(set(rows)) == 10
+    assert list(grasp_type[rows[:2]]) == ["y", "x"]
+
+    for count in (1, 4, 14, 15):
+        resized = candidates.select(grasp_type, position, quaternion, 0.1, fill=True, count=count)
+        assert len(set(resized)) == min(count, len(grasp_type))
+        common = min(count, len(rows))
+        assert resized[:common] == rows[:common]
+
+
 def test_a_grasp_moves_with_the_object_pose():
     rng = np.random.default_rng(2)
     object_rotation = Rotation.random(random_state=rng)

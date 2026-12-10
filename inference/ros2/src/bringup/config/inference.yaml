@@ -47,10 +47,16 @@ segmentation:
 
 # The lab's services ('module:Class' implementing inference.perception.services; keyword arguments as a mapping).
 onboarding:
-  recognizer: "module:ObjectRecognizer"            # set
-  recognizer_arguments: {}
-  reconstructor: "module:MeshReconstructor"        # set
-  reconstructor_arguments: {}
+  recognizer: "inference.perception.recognition:OWLv2Recognizer"
+  recognizer_arguments:
+    url: http://localhost:4000/owl_detect           # set
+    text_queries: [mug, bottle]                     # set
+    # sam_url: http://localhost:4000/sam_mask_by_bbox  # optional; otherwise use the local SAM 3 node
+  reconstructor: "inference.perception.sam3d:SAM3DReconstructor"
+  reconstructor_arguments:
+    url: http://localhost:4021/sam3d_query          # set
+    output_directory: /path/to/objects/reconstructions  # set
+    # foundationpose_url: http://localhost:4052/fp_registration_query  # optional alignment seed
   output_directory: /path/to/objects               # set
   capture_timeout_s: 2.0
 
@@ -88,11 +94,10 @@ robot:
   hand_command_topic: /sharpa/mit_command
 
 policy:
-  # The deployed policy: aot_fr3_T5_nt model_7800, SAPG block 1 (the RSS evaluation's RL entry); the original
-  # checkpoint in the private model repository (huggingface-cli login once on the robot PC).
+  # The deployed policy is aot_fr3_T5_nt model_7000, SAPG block 1.
   checkpoint_repo_id: GayunLam/functional-grasping-checkpoints
-  checkpoint_file: aot_fr3_T5_nt/model_7800.pt
-  checkpoint_revision: d2cc6c8173364657200a2585c135acd07b899f92   # the repository commit that added model_7800.pt
+  checkpoint_file: aot_fr3_T5_nt/model_7000.pt
+  checkpoint_revision: 42489578f5b854fa228118d51ba463443c690f8a
   checkpoint_path: ""                              # a local file instead (non-empty: used)
   # The frozen v2 shape encoder the training's shape table was built with (set_object encodes the object with it); the
   # original file in the same repository.

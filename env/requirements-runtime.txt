@@ -29,6 +29,8 @@ trimesh==4.11.1
 PyYAML==6.0.3
 pillow==12.2.0
 opencv-python-headless==4.13.0.90
+requests
+fast-simplification
 
 # tests
 pytest==9.1.1

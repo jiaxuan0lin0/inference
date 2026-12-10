@@ -22,6 +22,7 @@ import importlib
 import json
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -107,7 +108,15 @@ class OnboardNode(Node):
 
     def execute(self, goal_handle) -> OnboardObject.Result:
         result = OnboardObject.Result()
+        try:
+            return self.onboard(goal_handle, result)
+        except Exception as exc:
+            goal_handle.abort()
+            result.message = f"Onboarding failed: {exc}"
+            self.get_logger().error(result.message)
+            return result
 
+    def onboard(self, goal_handle, result: OnboardObject.Result) -> OnboardObject.Result:
         def stage(value: int) -> None:
             goal_handle.publish_feedback(OnboardObject.Feedback(stage=value))
 
@@ -148,7 +157,10 @@ class OnboardNode(Node):
         capture = frames[views[0].camera_id][0].header.stamp
         label = re.sub(r"[^A-Za-z0-9_-]+", "_", name)
         directory = self.output_directory / f"{label}_{capture.sec}_{capture.nanosec:09d}"
-        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            directory.mkdir(parents=True)
+        except FileExistsError:
+            directory = Path(tempfile.mkdtemp(prefix=f"{directory.name}_", dir=self.output_directory))
         aligned = align_mesh(
             reconstruction.mesh_path, views, str(directory / "object.obj"), initial_pose_base=reconstruction.pose_base
         )
@@ -224,6 +236,8 @@ class OnboardNode(Node):
         """The detection's own mask, else the segmentation service's mask of its box."""
         if detection.mask is not None:
             return detection.mask
+        if not self.segment.wait_for_service(timeout_sec=self.capture_timeout_s):
+            raise RuntimeError("The local segmentation service is unavailable")
         response = self.segment.call(Segment.Request(image=image, box_xyxy=[float(v) for v in detection.box_xyxy]))
         return image_array(response.mask) > 0
 

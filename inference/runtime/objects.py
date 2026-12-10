@@ -63,11 +63,43 @@ class ObjectRows:
 
 def load_mesh(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
     """(vertices (V, 3) float64 [m], faces (F, 3) int32) of a mesh file, vertices at equal positions merged (a file's
-    texture seams split them)."""
+    texture seams split them). Remove coincident back-to-back triangles attached to a non-manifold edge before
+    sampling a reconstructed mesh. Split distinct surface fans welded at the same edge."""
     import trimesh
 
     loaded = trimesh.load(Path(path), force="mesh")
     mesh = trimesh.Trimesh(vertices=np.asarray(loaded.vertices), faces=np.asarray(loaded.faces), process=True)
+    pairs = trimesh.grouping.group_rows(np.sort(mesh.faces, axis=1), require_count=2)
+    if len(pairs) and not mesh.is_watertight:
+        # A decimated SAM3D surface can retain a zero-volume flap: the same triangle in both directions.
+        # Dropping only one copy leaves a boundary. Preserve the order and coordinates of the solid surface.
+        left, right = pairs.T
+        opposed = np.einsum("ij,ij->i", mesh.face_normals[left], mesh.face_normals[right]) < 0
+        if opposed.any():
+            keep = np.ones(len(mesh.faces), dtype=bool)
+            keep[pairs[opposed]] = False
+            mesh.update_faces(keep)
+            mesh.remove_unreferenced_vertices()
+    # A reconstruction can also have two closed sheets touching along an edge. Texture-seam welding
+    # gives both sheets the same vertex indices. Separate their fans without moving any triangle.
+    overused = np.bincount(mesh.edges_unique_inverse) > 2
+    if overused.any():
+        faces = mesh.faces.copy()
+        extra_vertices = []
+        for vertex in np.unique(mesh.edges_unique[overused]):
+            incident = np.flatnonzero(np.any(mesh.faces == vertex, axis=1))
+            neighbors = mesh.face_adjacency[np.any(mesh.face_adjacency_edges == vertex, axis=1)]
+            fans = trimesh.graph.connected_components(neighbors, nodes=incident, min_len=1)
+            for fan in fans[1:]:
+                rows, cols = np.where(mesh.faces[fan] == vertex)
+                faces[fan[rows], cols] = len(mesh.vertices) + len(extra_vertices)
+                extra_vertices.append(mesh.vertices[vertex])
+        if extra_vertices:
+            mesh = trimesh.Trimesh(np.vstack([mesh.vertices, extra_vertices]), faces, process=False)
+    if len(pairs) or overused.any():
+        from scripts.functional_grasping.build_point_token_table import check_mesh
+
+        check_mesh(mesh.vertices, mesh.faces, Path(path).stem)
     return np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int32)
 
 

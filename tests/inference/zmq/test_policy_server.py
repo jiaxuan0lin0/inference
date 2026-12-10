@@ -36,10 +36,13 @@ def mesh(tmp_path):
     return str(path)
 
 
-def start_server(runtime, episode_length_s=1.0, input_timeout_s=0.1):
+def start_server(runtime, episode_length_s=1.0, input_timeout_s=0.1, *, require_hardware=False, preview_session=None,
+                 continuous=False):
     context = zmq.Context()
     server = PolicyServer(runtime, ServerConfig(bind_host="127.0.0.1", episode_length_s=episode_length_s,
-                                                input_timeout_s=input_timeout_s), context, log=lambda _: None)
+                                                input_timeout_s=input_timeout_s, require_hardware=require_hardware,
+                                                preview_session=preview_session, continuous=continuous),
+                          context, log=lambda _: None)
     stop = threading.Event()
     thread = threading.Thread(target=server.serve, args=(stop,), daemon=True)
     thread.start()
@@ -78,6 +81,7 @@ def test_rejects_until_inputs_arrive(mesh):
         assert not reply["ok"] and "no input yet" in reply["error"]
         status = client(context).status()
         assert status["inputs"] == {topic: None for topic in p.INPUT_TOPICS}
+        assert status["robot_state"] is None
     finally:
         close()
 
@@ -90,6 +94,9 @@ def test_episode_timing_and_commands(mesh):
         operator = client(context)
         status = operator.status()
         assert all(age is not None and age < 0.1 for age in status["inputs"].values()), status
+        state = status["robot_state"]
+        np.testing.assert_allclose(state["arm_q"], FakeRobot.FR3_HOME, atol=1e-3)
+        assert len(state["hand_q"]) == p.HAND_JOINTS
         assert operator.run_grasp(mesh, **TASK) == {"ok": True}
         assert operator.run_grasp(mesh, **TASK)["error"] == "an episode is running"
         result = operator.wait(poll_s=0.1)
@@ -127,6 +134,87 @@ def test_cancel(mesh):
         close_robot()
         close_server()
     assert result["end_reason"] == END_CANCELED and result["duration_s"] < 1.0, result
+
+
+def test_hardware_mode_requires_live_telemetry_and_reviewed_pose(mesh):
+    server, close_server, context = start_server(HoldRuntime(), episode_length_s=2.0, require_hardware=True)
+    robot, close_robot = start_robot(context)
+    try:
+        operator = client(context)
+        status = operator.status()
+        assert not status["hardware_enabled"] and status["object_pose"] is not None
+        reply = operator.run_grasp(mesh, **TASK)
+        assert not reply["ok"] and "hardware bridge" in reply["error"]
+
+        robot.link.hardware_enabled = True  # Emulate the bridge's telemetry, with no hardware connected.
+        deadline = time.monotonic() + 1.0
+        while not operator.status()["hardware_enabled"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        outdated = robot.object_pose.copy()
+        outdated[0] += 0.03
+        reply = operator.run_grasp(mesh, **TASK, preview_pose=outdated)
+        assert not reply["ok"] and "object moved" in reply["error"]
+        assert operator.run_grasp(mesh, **TASK, preview_pose=robot.object_pose) == {"ok": True}
+        robot.object_pose = None
+        result = operator.wait(0.05)
+        assert result["end_reason"] == END_STALE_INPUT and result["stale_topics"] == [p.OBJECT_POSE]
+    finally:
+        close_robot()
+        close_server()
+
+
+def test_preview_session_rejects_other_pick_requests(mesh):
+    server, close_server, context = start_server(HoldRuntime(), require_hardware=True, preview_session="live")
+    robot, close_robot = start_robot(context)
+    try:
+        operator = client(context)
+        assert operator.status()["preview_session"] == "live"
+        reply = operator.run_grasp(mesh, **TASK, preview_pose=robot.object_pose, preview_session="old")
+        assert not reply["ok"] and "this session's live preview" in reply["error"]
+        reply = operator.run_grasp(mesh, **TASK, preview_session="live")
+        assert not reply["ok"] and "this session's live preview" in reply["error"]
+        robot.link.hardware_enabled = True  # Emulate the execution-enabled bridge on loopback.
+        deadline = time.monotonic() + 1.0
+        while not operator.status()["hardware_enabled"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert operator.run_grasp(mesh, **TASK, preview_pose=robot.object_pose, preview_session="live") == {"ok": True}
+        operator.cancel()
+        assert operator.wait(0.05)["end_reason"] == END_CANCELED
+    finally:
+        close_robot()
+        close_server()
+
+
+def test_continuous_run_survives_horizon_motion_and_camera_gap(mesh):
+    runtime = HoldRuntime()
+    _, close_server, context = start_server(runtime, episode_length_s=0.15, require_hardware=True, continuous=True)
+    robot, close_robot = start_robot(context)
+    try:
+        robot.link.hardware_enabled = True
+        operator = client(context)
+        deadline = time.monotonic() + 1.0
+        while not operator.status()["hardware_enabled"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        pose = robot.object_pose.copy()
+        assert operator.run_grasp(mesh, **TASK, preview_pose=pose)["ok"]
+        robot.object_pose = None
+        time.sleep(0.35)
+        status = operator.status()
+        assert status["running"] and status["object_pose"] is None
+        count = len(robot.arm_targets)
+        time.sleep(0.1)
+        assert len(robot.arm_targets) == count
+        pose[0] += 0.05
+        robot.object_pose = pose
+        deadline = time.monotonic() + 1.0
+        while len(robot.arm_targets) <= count + 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(robot.arm_targets) > count + 3 and runtime.objects == [mesh]
+        assert operator.cancel()["running"]
+        assert operator.wait(0.02)["end_reason"] == END_CANCELED
+    finally:
+        close_robot()
+        close_server()
 
 
 def test_stale_input_ends_the_episode(mesh):

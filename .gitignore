@@ -15,8 +15,12 @@ logs/
 # Real-robot deployment (env/): local environments, third-party checkouts and data
 /.venv/
 /.venv-fp/
+/.venv-perception/
+/.venv-point2pose/
 /third_party/IsaacLab/
 /third_party/FoundationPose-TensorRT/
+/third_party/point-to-pose/
+/third_party/mujoco_menagerie/
 /third_party/librealsense/
 /data/
 /env/site.env

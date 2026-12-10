@@ -21,19 +21,34 @@ def palm_normals(palm_quaternion_xyzw: np.ndarray) -> np.ndarray:
 
 
 def select(grasp_type: np.ndarray, palm_position_m: np.ndarray, palm_quaternion_xyzw: np.ndarray,
-           length_m: float) -> list[int]:
+           length_m: float, *, fill: bool = False, count: int = COUNT) -> list[int]:
     """The candidates' rows (module docstring), in the templates' order (most grasps first)."""
     grasp_type = np.asarray(grasp_type).astype(str)
+    if count <= 0 or not len(grasp_type):
+        return []
     templates, counts = np.unique(grasp_type, return_counts=True)
-    order = sorted(range(len(templates)), key=lambda index: (-counts[index], templates[index]))[:COUNT]
+    order = sorted(range(len(templates)), key=lambda index: (-counts[index], templates[index]))[:count]
     normals = palm_normals(palm_quaternion_xyzw)
+    positions = np.asarray(palm_position_m, dtype=np.float64)
     rows = []
     for index in order:
         members = np.flatnonzero(grasp_type == templates[index])
-        position = np.asarray(palm_position_m, dtype=np.float64)[members]
+        position = positions[members]
         distance = np.linalg.norm(position[:, None] - position[None], axis=-1) / length_m
         distance += np.arccos(np.clip(normals[members] @ normals[members].T, -1.0, 1.0))
         rows.append(int(members[np.argmin(distance.mean(axis=1))]))
+    if fill and len(rows) < min(count, len(positions)):
+        def distance_to(row):
+            distance = np.linalg.norm(positions - positions[row], axis=-1) / length_m
+            return distance + np.arccos(np.clip(normals @ normals[row], -1.0, 1.0))
+
+        nearest = np.minimum.reduce([distance_to(row) for row in rows])
+        nearest[rows] = -np.inf
+        while len(rows) < min(count, len(positions)):
+            row = int(np.argmax(nearest))
+            rows.append(row)
+            np.minimum(nearest, distance_to(row), out=nearest)
+            nearest[row] = -np.inf
     return rows
 
 

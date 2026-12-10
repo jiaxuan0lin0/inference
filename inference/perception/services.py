@@ -1,7 +1,6 @@
 """Interfaces of the lab's self-hosted object recognition and SAM 3D reconstruction services.
 
-The lab connects its own services to these protocols; this package ships no client. The docstrings state everything the
-rest of the pipeline relies on, so an adapter only has to meet them:
+The built-in OWLv2 and SAM3D clients implement these protocols. Other adapters can use the same contracts:
 
 * Images: ``rgb`` (H, W, 3) uint8 in RGB channel order; ``depth_m`` (H, W) float [m], aligned to ``rgb`` pixel by pixel,
   0 where the camera has no reading; ``K`` (3, 3) the intrinsics [px] of the ``rgb`` image (pinhole, no distortion).

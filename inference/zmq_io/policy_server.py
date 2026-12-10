@@ -29,6 +29,7 @@ import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import count
 from pathlib import Path
 
 import numpy as np
@@ -61,6 +62,9 @@ class ServerConfig:
     object_age_training_max_s: float = 0.17
     input_timeout_s: float = 0.1
     """End the episode when no arm or hand state arrived for this long [s] (0: never)."""
+    require_hardware: bool = False
+    preview_session: str | None = None
+    continuous: bool = False
 
     def address(self, port: int) -> str:
         return f"tcp://{self.bind_host}:{port}"
@@ -287,43 +291,85 @@ class PolicyServer:
             if not idle:
                 self.control.send(p.pack({"ok": False, "error": "an episode is running"}))
                 return None
+            if self.config.preview_session is not None and (
+                    request.get("preview_session") != self.config.preview_session or "preview_pose" not in request):
+                self.control.send(p.pack({"ok": False, "error": "select a candidate from this session's live preview"}))
+                return None
             if not self.inbox.ready():
                 missing = [topic for topic in p.INPUT_TOPICS if self.inbox.take(topic) is None]
                 self.control.send(p.pack({"ok": False, "error": f"no input yet: {', '.join(missing)}"}))
                 return None
             try:
                 task, mesh_path = task_from_request(request)
-            except ValueError as error:
+                preview_pose = (p.ObjectPose.decode({"stamp": 0, "pose": request["preview_pose"]}).pose
+                                if "preview_pose" in request else None)
+            except (ValueError, TypeError, OverflowError) as error:
                 self.control.send(p.pack({"ok": False, "error": str(error)}))
                 return None
-            return task, mesh_path
+            return task, mesh_path, preview_pose
         else:
             self.control.send(p.pack({"ok": False, "error": f"unknown cmd {command!r}"}))
         return None
+
+    def hardware_inputs_missing(self) -> list[str]:
+        now = time.time()
+        missing = []
+        for topic in (p.ARM_STATE, p.HAND_STATE):
+            state = self.inbox.take(topic)
+            if (state is None or not state.hardware_enabled
+                    or not -0.01 <= now - state.stamp <= (self.config.input_timeout_s or 0.1)):
+                missing.append(topic)
+        return missing
+
+    def pose_is_fresh(self, pose: p.ObjectPose | None) -> bool:
+        return pose is not None and -0.01 <= time.time() - pose.stamp <= self.config.object_age_training_max_s
 
     def status(self) -> dict:
         inputs = {topic: (None if self.inbox.take(topic) is None else round(self.inbox.silence(topic), 4))
                   for topic in p.INPUT_TOPICS}
         last = None if self.last_result is None else vars(self.last_result)
+        pose = self.inbox.take(p.OBJECT_POSE)
+        arm, hand = (self.inbox.take(topic) for topic in (p.ARM_STATE, p.HAND_STATE))
+        robot_state = None
+        if arm is not None and hand is not None:
+            now = time.time()
+            timeout = self.config.input_timeout_s or 0.1
+            if all(-0.01 <= now - state.stamp <= timeout for state in (arm, hand)):
+                robot_state = {"stamp": min(arm.stamp, hand.stamp), "arm_q": arm.q.tolist(), "hand_q": hand.q.tolist()}
         return {"ok": True, "running": self.running, "inputs": inputs, "invalid_messages": self.inbox.invalid,
-                "last_result": last}
+                "last_result": last, "hardware_enabled": not self.hardware_inputs_missing(),
+                "preview_session": self.config.preview_session, "robot_state": robot_state,
+                "object_pose": {"stamp": pose.stamp, "pose": pose.pose.tolist()} if self.pose_is_fresh(pose) else None}
 
     # Episodes -----------------------------------------------------------------------------------------------------
 
-    def run_episode(self, task: TaskSpec, mesh_path: str) -> EpisodeResult:
+    def run_episode(self, task: TaskSpec, mesh_path: str, preview_pose: np.ndarray | None = None) -> EpisodeResult:
         """Encodes the object, starts the step thread, replies to the run_grasp request, runs the episode."""
         self.running, self.cancel_requested = True, False
+        worker = None
         try:
+            if self.config.require_hardware:
+                self.check_hardware_start()
             self.runtime.set_object(mesh_path)
             self.inbox.drain()
+            if self.config.require_hardware:
+                self.check_hardware_start()
             worker = StepWorker(self.runtime, task, self.reading()[0], self.arm)
+            if self.config.require_hardware:
+                self.inbox.drain()
+                self.check_hardware_start()
+                if preview_pose is not None and p.pose_moved(preview_pose, self.inbox.take(p.OBJECT_POSE).pose):
+                    raise ValueError("object moved since the grasp preview")
         except Exception as error:  # noqa: BLE001 - the request's reply
+            if worker is not None:
+                worker.stop()
             self.running = False
             traceback.print_exc()
             self.control.send(p.pack({"ok": False, "error": f"{type(error).__name__}: {error}"}))
             return EpisodeResult(end_reason=END_ERROR, error=str(error))
         self.control.send(p.pack({"ok": True}))
         self.diagnostics.send_multipart(p.message(p.EPISODE, {"event": "start", "mesh_path": mesh_path,
+                                                                "continuous": self.config.continuous,
                                                                 "stamp": time.time()}))
         self.log(f"episode started: {mesh_path}")
         result = EpisodeResult()
@@ -342,6 +388,12 @@ class PolicyServer:
                  f"{self.config.object_age_training_max_s * 1e3:.0f} ms" + (f", {result.error}" if result.error else ""))
         return result
 
+    def check_hardware_start(self) -> None:
+        if self.hardware_inputs_missing():
+            raise ValueError("fresh arm and hand state from an execution-enabled hardware bridge is required")
+        if not self.pose_is_fresh(self.inbox.take(p.OBJECT_POSE)):
+            raise ValueError("fresh calibrated object tracking is required")
+
     def episode(self, worker: StepWorker, result: EpisodeResult) -> None:
         tick_s = 1.0 / (CONTROL_HZ * HAND_TICKS_PER_STEP)
         timeout = self.config.input_timeout_s
@@ -350,7 +402,8 @@ class PolicyServer:
         tick_delay_max = 0.0
         hand = None
         sent = start
-        for tick in range(self.episode_steps * HAND_TICKS_PER_STEP):
+        ticks = count() if self.config.continuous else range(self.episode_steps * HAND_TICKS_PER_STEP)
+        for tick in ticks:
             scheduled = start + tick * tick_s
             wait = scheduled - time.monotonic()
             if wait > 0.0:
@@ -372,11 +425,21 @@ class PolicyServer:
                 result.end_reason = END_CANCELED
                 break
             self.inbox.drain()
-            if timeout > 0.0:
-                stale = [topic for topic in (p.ARM_STATE, p.HAND_STATE) if self.inbox.silence(topic) > timeout]
-                if stale:
-                    result.end_reason, result.stale_topics = END_STALE_INPUT, stale
-                    break
+            if self.config.require_hardware:
+                stale = self.hardware_inputs_missing()
+                if not self.pose_is_fresh(self.inbox.take(p.OBJECT_POSE)):
+                    if self.config.continuous and not stale:
+                        # Keep the reviewed task and actor memory. Resume stepping on the next fresh capture.
+                        hand = None
+                        previous_reading = time.monotonic()
+                        continue
+                    stale.append(p.OBJECT_POSE)
+            else:
+                stale = [topic for topic in (p.ARM_STATE, p.HAND_STATE)
+                         if timeout > 0.0 and self.inbox.silence(topic) > timeout]
+            if stale:
+                result.end_reason, result.stale_topics = END_STALE_INPUT, stale
+                break
             reading, now, arm_age, hand_age = self.reading()
             read = time.monotonic()
             worker.submit(Step(seq=tick // HAND_TICKS_PER_STEP, scheduled=scheduled, read=read,
@@ -451,8 +514,20 @@ def main() -> None:
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("config.yaml"))
     parser.add_argument("--hold", action="store_true",
                         help="no policy: every step commands the episode's start pose (a link and timing test)")
+    parser.add_argument("--require-hardware", action="store_true",
+                        help="require an execution-enabled hardware bridge and fresh camera tracking")
+    parser.add_argument("--preview-session", help="session ID required on grasp requests from the preview command")
+    parser.add_argument("--continuous", action="store_true",
+                        help="run the selected hardware grasp until canceled, holding during camera gaps")
     args = parser.parse_args()
+    if args.preview_session and not args.require_hardware:
+        parser.error("--preview-session requires --require-hardware")
     server_config, policy = load_config(args.config)
+    server_config.require_hardware = args.require_hardware
+    if args.continuous and not args.require_hardware:
+        parser.error("--continuous requires --require-hardware")
+    server_config.continuous = args.continuous
+    server_config.preview_session = args.preview_session
     if not args.hold:
         import torch
 

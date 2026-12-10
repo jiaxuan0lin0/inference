@@ -30,6 +30,7 @@ Messages (payload fields):
     ``stamp`` measurement time, ``q`` (7) [rad], ``dq`` (7) [rad/s]
 ``hand_state``    low-level -> policy, at its own rate (>= 240 Hz)
     ``stamp``, ``q`` (22) [rad], ``dq`` (22) [rad/s]
+    Both joint-state messages may include ``hardware_enabled: true`` from the execution-enabled hardware bridge.
 ``object_pose``   perception -> policy, per fused estimate (30 Hz cameras)
     ``stamp`` the image's capture time, ``pose`` (7) xyz + xyzw (the aligned mesh's frame in the base frame),
     optional ``camera_id``, ``score``
@@ -47,8 +48,11 @@ Control (REQ -> REP, one reply per request):
 ``{"cmd": "run_grasp", "mesh_path", "palm_position_object" (3), "palm_quaternion_object" (4, xyzw),
    "hand_q_target" (22), "lift_height_m"}`` -> ``{"ok": true}`` once the episode starts (after the object is encoded),
    ``{"ok": false, "error"}`` when rejected (an episode runs, an input has not arrived, a bad field)
+   In hardware mode, the optional ``preview_pose`` (7) allows the server to recheck the operator's preview pose before moving.
+   A server started with ``--preview-session`` requires that session ID in ``preview_session`` and a ``preview_pose``.
 ``{"cmd": "cancel"}`` -> ``{"ok": true, "running": bool}``: the running episode ends at its next policy step
 ``{"cmd": "status"}`` -> ``{"ok": true, "running", "inputs": {topic: age [s] or null}, "last_result"}``
+   ``robot_state`` contains the latest measured ``arm_q`` (7), ``hand_q`` (22), and their oldest ``stamp`` when both are fresh.
 
 After an episode ends (length, cancel, stale input or error) the policy stops publishing: the low-level PC holds the
 last targets. The e-stop is the safety.
@@ -128,10 +132,12 @@ class JointState:
     stamp: float
     q: np.ndarray
     dq: np.ndarray
+    hardware_enabled: bool = False
 
     @classmethod
     def decode(cls, payload: dict, joints: int) -> JointState:
-        return cls(number(payload, "stamp"), vector(payload, "q", joints), vector(payload, "dq", joints))
+        return cls(number(payload, "stamp"), vector(payload, "q", joints), vector(payload, "dq", joints),
+                   payload.get("hardware_enabled") is True)
 
 
 @dataclass
@@ -145,6 +151,14 @@ class ObjectPose:
         if not 0.5 < np.linalg.norm(pose[3:]) < 1.5:
             raise ValueError("'pose' quaternion is not near unit length")
         return cls(number(payload, "stamp"), pose)
+
+
+def pose_moved(reference: np.ndarray, current: np.ndarray) -> bool:
+    """Whether the tracked object moved more than 2 cm or 10 degrees since the preview."""
+    if np.linalg.norm(reference[:3] - current[:3]) > 0.02:
+        return True
+    a, b = reference[3:], current[3:]
+    return abs(np.dot(a, b)) < math.cos(math.radians(5)) * np.linalg.norm(a) * np.linalg.norm(b)
 
 
 DECODERS = {
