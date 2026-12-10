@@ -2,7 +2,7 @@
 
 由 `inference/tools/export_robot_settings.py` 从检查点生成，请勿手改；机器可读版本是同目录的 `robot_settings.yaml`（低层 IPC 读取，键名和单位与本文相同）。
 
-- 检查点：`/home/scc/pb24261876/ws/functional_grasping_lstm_sapg_coupled_20261107/logs/coupled_20261107/aot_fr3_T5_nt/runs/aot/2026-12-01_15-45-44_aot/model_7800.pt`（stage adjustontable，schema 151）
+- 检查点：`/home/scc/pb24261876/ws/functional_grasping_lstm_sapg_coupled_20261107/logs/coupled_20261107/aot_fr3_T5_nt/runs/aot/2026-12-01_15-45-44_aot/model_7000.pt`（stage adjustontable，schema 151）
 - 训练版本：`13fe085ba`（检查点 provenance 的最后一条）。下文代码来源文件与训练版本相比：有差异：`manipulation/robots/fr3_sharpa_cfg.py`, `manipulation/robots/fr3_sharpa_geometry.py`
 - 取值规则：检查点合同有记录的一律取合同（`contract:` 键路径）；合同没有的取训练版本代码或资产文本（`code:` 文件:行）；厂商值（`vendor:`）和部署要求（`deployment:`）另行注明。每个值的来源见第 5 节。
 

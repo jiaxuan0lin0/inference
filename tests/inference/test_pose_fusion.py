@@ -159,7 +159,7 @@ def test_a_single_camera_starts_on_its_first_registration():
     np.testing.assert_allclose(delivered.pose_base, registration.pose_base)
 
 
-@pytest.mark.parametrize("referee_x, outcome", [(0.5, "kept"), (0.7, "re-anchored"), (0.9, "paused")])
+@pytest.mark.parametrize("referee_x, outcome", [(0.5, "kept"), (0.7, "restarted from both"), (0.9, "restarted from it")])
 def test_a_registration_against_a_corroborated_stream_is_refereed(referee_x, outcome):
     fusion, last = _tracking(2)
     held = fusion.latest()
@@ -168,18 +168,46 @@ def test_a_registration_against_a_corroborated_stream_is_refereed(referee_x, out
     assert not update.accepted and update.delivered is held and update.reregister_camera == 1
     referee = _estimate(1, last + 0.02, x=referee_x, mode="register")
     update = fusion.add(referee)
-    if outcome == "kept":
-        assert update.accepted and update.delivered.stamp_s == referee.stamp_s
-        assert update.delivered.pose_base[0] == pytest.approx(0.5)
-        assert not fusion.add(_estimate(0, last + 0.03, x=0.7)).accepted
-    elif outcome == "re-anchored":
-        assert update.accepted and update.delivered.stamp_s == referee.stamp_s
-        assert update.delivered.pose_base[0] == pytest.approx(0.7)
-        assert fusion.add(_estimate(0, last + 0.03, x=0.7)).accepted
-    else:
-        assert not update.accepted and update.delivered is held
-        update = fusion.add(_estimate(0, last + 0.03, x=0.9))  # both cameras agree again: restarted
-        assert update.accepted and update.delivered.pose_base[0] == pytest.approx(0.9)
+    assert update.accepted and update.delivered.stamp_s == referee.stamp_s
+    assert update.delivered.pose_base[0] == pytest.approx(referee_x)
+    # Camera 0's view is fused again only where it agrees with the stream the referee left.
+    assert fusion.add(_estimate(0, last + 0.03, x=0.7)).accepted == (outcome == "restarted from both")
+
+
+def test_a_referee_registration_one_registration_after_the_challenge_restarts_the_moving_stream():
+    """The stall logged in the MuJoCo FoundationPose test (Teapot, 2 cameras): the stream followed camera 1's drifting
+    tracking; camera 0's accurate registration was held as a challenge, camera 1 refereed with an accurate registration
+    captured 2.09 s later (a registration takes 2 s), the hand having moved the object 244 mm / 86 deg in between. The two
+    registrations could not agree, the stream paused, and the age the policy read stayed at its 3 s cap for the rest of
+    the trial. The referee's registration restarts the stream instead."""
+    fusion, last = _tracking(2)
+    challenge = _estimate(0, last - 0.01, x=0.7, mode="register")
+    assert fusion.add(challenge).reregister_camera == 1
+    referee = _estimate(1, challenge.stamp_s + 2.09, x=0.7 + 0.244, yaw_deg=86.0, mode="register")
+    assert not fusion._agree(challenge, referee)[1]
+    update = fusion.add(referee)
+    assert update.accepted and update.delivered.stamp_s == referee.stamp_s
+    np.testing.assert_allclose(update.delivered.pose_base, referee.pose_base)
+    # The referee tracks the moving object on (0.12 m/s, 40 deg/s): fused, the delivered stamp follows the captures.
+    for k in range(1, 31):
+        stamp = referee.stamp_s + k / 30.0
+        update = fusion.add(_estimate(1, stamp, x=0.944 + 0.12 * k / 30.0, yaw_deg=86.0 + 40.0 * k / 30.0))
+        assert update.accepted and update.delivered.stamp_s == stamp
+
+
+def test_a_registration_that_took_longer_than_two_seconds_is_judged_at_its_capture_time():
+    """Logged: a registration arrives 2.02-2.15 s after its capture (2 s plus the frame delay); with 2 s of history
+    kept, one captured before camera 1's kept estimates was ignored while camera 1 kept the stream fused."""
+    fusion, last = _tracking(2)
+    stamps = last + np.arange(1, 70) / 30.0
+    for stamp in stamps:
+        assert fusion.add(_estimate(1, stamp)).accepted
+    late = _estimate(0, last + 0.01, x=0.501, mode="register")
+    assert stamps[-1] - late.stamp_s > 2.2
+    update = fusion.add(late)
+    assert update.accepted and update.delivered.stamp_s == stamps[-1]
+    late = _estimate(0, last + 0.02, x=0.7, mode="register")  # disputed at its capture time: camera 1 referees
+    assert fusion.add(late).reregister_camera == 1
 
 
 @pytest.mark.parametrize("cameras", [1, 2])

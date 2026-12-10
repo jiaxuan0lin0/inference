@@ -47,3 +47,64 @@ The other code paths read only files from this repository or the paths set in `i
 | Dexonomy's environment, the CoACD fork, ACVD | Grasp-target generation | pip, `github.com/JYChen18/CoACD` at `80c4465`, `github.com/valette/ACVD` at `1b464b2` | `grasp_target/setup_top_pc.sh` |
 | Object meshes, onboarding outputs, grasp targets | Tracking, `policy_node` (`set_object`), `run_grasp` | Made at run time by the onboarding | `onboarding.output_directory` |
 | `robot_settings.yaml` | The low-level PC | git | Copy it from this branch. |
+
+## The MuJoCo test (`evalbench/`)
+
+Our policy, aot_fr3_T5_nt `model_7000.pt`, SAPG block 1, on frozen benchmark episodes in CPU MuJoCo 4.0 (FR3 + Sharpa
+Wave, the training's domain randomization), judged by the benchmark's endpoint judge (the formal
+success; the native ladder judge alongside). The command path (action delays and misses) is the training's in every
+run; the observation tier (`--perception`) sets what the policy reads:
+
+| Tier | What the policy reads |
+|---|---|
+| `gt` | The live state: joints and object pose, no delay, no noise. |
+| `gt_noise` | The training's sensor model: proprioception delay, hand joint reading noise; the object pose in 30 Hz frames with delay and jitter, bias, fit residual, 2.5 % dropout. |
+| `fp_oracle_mask` | `gt_noise`, except the object pose and its age: one or two simulated L515 (640 x 360, 0.6 m, elevation 20 deg) -> FoundationPose (registration on the object's mask, then tracking with 1 refiner iteration) -> `perception/pose_fusion.py`. The age is now minus the fused capture stamp, as `runtime/runtime.py` computes it. |
+
+How `fp_oracle_mask` differs from the robot:
+
+- FoundationPose is NVlabs' PyTorch implementation with its published weights; the robot runs Isaac ROS / TensorRT.
+- The registration mask is the renderer's object mask (an oracle); the robot uses SAM 3.
+- The object is rendered, and given to FoundationPose, untextured in one colour, so a symmetric object's equivalent
+  poses cannot be told apart.
+- An estimate reaches the fusion after the training's object pose delay; a registration also takes 2.0 s
+  (`env/PERCEPTION.md`). A camera re-registers when the fusion asks, as the ROS 2 selector does.
+- The episode starts once the fused stream has started on the static start scene.
+- The camera placements are fixed (two cameras at azimuth 0 and 150 deg, one camera at 60 deg, around the table
+  centre), not chosen for the FR3 scene.
+
+### What it needs
+
+| Item | Source |
+|---|---|
+| This repository: `evalbench/`, `manipulation/`, `inference/perception/pose_fusion.py`, `assets/` with the `sharpa_wave` submodule | git (`git submodule update --init assets/sharpa_wave`) |
+| The data bundle `mujoco_test/` (1.82 GB, 303 files): the T50 manifest and a 6-episode subset (`ids/gate6.ids.jsonl`), the scene exports, the TargetSets with their objects' USD and geometry files, the per-target judge tables, the training's shape and point-token tables. Layout: `evalbench/assets/bundle.py` of the functional_grasping repository; sizes and sha256 in `mujoco_test/FILES.json` | Hugging Face `GayunLam/functional-grasping-checkpoints`, `mujoco_test/`, revision `141298bbd2c8e0e6654aad2ddb6aab375619fe0e` |
+| The checkpoint `aot_fr3_T5_nt/model_7000.pt` (sha256 `e7b38e6a...319f`) | Same repository, revision `917985135bc2544a3a7619ae80628d7dade6b7df` |
+| Python: the runtime environment (`env/requirements-runtime.txt`, Isaac Lab's source packages) and `mujoco==4.0.0`; EGL for the renders | pip |
+| For `fp_oracle_mask`: a checkout of `github.com/NVlabs/FoundationPose` with its two weight folders in `weights/` (the official download in its README; not hosted here) and its Python dependencies (nvdiffrast, kornia, open3d, trimesh, omegaconf, opencv); a CUDA GPU | NVlabs |
+
+The checks below ran with torch 2.11.0+cu128, warp-lang 1.19.0, numpy 2.3.5, scipy 1.18.1, mujoco 4.0.0 on one
+RTX 5090; other versions, GPUs or lane counts can change the results numerically.
+
+### Run
+
+```bash
+hf download GayunLam/functional-grasping-checkpoints --revision 141298bbd2c8e0e6654aad2ddb6aab375619fe0e --include "mujoco_test/*" --local-dir DATA
+hf download GayunLam/functional-grasping-checkpoints aot_fr3_T5_nt/model_7000.pt \
+    --revision 917985135bc2544a3a7619ae80628d7dade6b7df --local-dir DATA
+export EVALBENCH_DATA=DATA/mujoco_test
+bash evalbench/mujoco_test.sh DATA/aot_fr3_T5_nt/model_7000.pt gt_noise runs/gt_noise
+FOUNDATIONPOSE=/path/to/FoundationPose CAMERAS=2 bash evalbench/mujoco_test.sh DATA/aot_fr3_T5_nt/model_7000.pt \
+    fp_oracle_mask runs/fp2
+```
+
+`IDS=all` runs the whole T50 manifest (1,322 targets); `LANES` sets the lanes of the one process. Each episode's
+result is a line of `<out>/results.jsonl`; under `fp_oracle_mask` its `compute.notes.perception` holds the pose error
+the policy read, the age, the registrations, rejected estimates and the FoundationPose time.
+
+### Checks (2026-12-09)
+
+`gt_noise` on `ids/gate6.ids.jsonl` (6 lanes, one process, model_7000 block 1) from this repository and the bundle
+reproduced the functional_grasping branch `exp/eval-fp-observation-20261209` (the benchmark's own tree and data)
+bitwise in every result field, and read no file outside this repository, the bundle, the checkpoint and the Python
+environment. `fp_oracle_mask` ran with two cameras (2 episodes) and one camera (1 episode).

@@ -12,9 +12,10 @@ Filter: the position is a [p, v] state driven by white acceleration (``accelerat
 error state [dtheta, omega] around a nominal rotation (base-frame rotation vectors, ``angular_acceleration_density``).
 An estimate measures [p, R] with its camera's noise (``cameras``: FoundationPose's per-frame error and the camera's
 calibration error). Every accepted estimate of every camera updates the one filter at its capture time. An estimate
-captured before the newest fused one (a slower camera, a registration that took a second) is inserted at its capture
+captured before the newest fused one (a slower camera, a registration that took seconds) is inserted at its capture
 time and the estimates fused after it are fused again from there; the fused estimates of the last ``history_s`` are
-kept, and one captured before them is ignored.
+kept, and one captured before them is ignored. ``history_s`` is longer than the slowest registration, so a registration
+is judged at its capture time also while another camera keeps the stream fused.
 
 The defaults smooth lightly. Measured with one camera at 30 Hz / two cameras interleaved, both with Gaussian noise of
 the configured size; tests/inference/test_pose_fusion.py checks the bounds:
@@ -48,14 +49,16 @@ Rules:
     (re-anchor), since no other camera vouches for the old pose (all lost it, or only this camera sees the object);
   - the stream is corroborated by another camera: two views disagree and the registration is held as a challenge while
     the corroborating camera re-registers (the referee). The referee's registration agreeing with the stream keeps the
-    stream; agreeing with the challenge restarts the filter from both; agreeing with neither stops trusting the stream:
-    delivery pauses (the last delivered pose stays) until all cameras agree again, as at the start.
+    stream. Disagreeing, it withdraws the corroboration (the referee's own tracking vouched for the stream) and the
+    filter restarts from it, with the challenge when the two agree. It need not agree with the challenge: it is captured
+    once the challenge has arrived, at least one registration later, and while the hand moves the object the two
+    describe different poses.
 
   With one camera no other camera corroborates, so its disagreeing registration always re-anchors. A re-anchor
   delivers the registration's posterior with its own capture stamp, which can be older than the last delivered one.
 
-Training had no tracking loss (ages up to the 150 ms delay plus a frame): when rejections or a paused stream let the age
-grow beyond that, the policy is outside its training conditions and the runtime decides.
+Training had no tracking loss (ages up to the 150 ms delay plus a frame): when rejections or a registration under
+dispute let the age grow beyond that, the policy is outside its training conditions and the runtime decides.
 
 Symmetric objects: FoundationPose's registration clusters its pose hypotheses modulo the symmetry transforms it is given
 and otherwise has to break the symmetry from the texture; tracking refines from the last pose and stays on its branch.
@@ -161,8 +164,10 @@ class PoseFusionConfig:
     """A camera corroborates the stream when its last accepted estimate is at most this much older [s] than a
     registration under dispute and it has no rejection since."""
 
-    history_s: float = 2.0
-    """Fused estimates kept for fusing late arrivals at their capture time [s of capture time]."""
+    history_s: float = 6.0
+    """Fused estimates kept for fusing late arrivals at their capture time [s of capture time]: longer than the slowest
+    registration (capture to arrival 1.9-2.0 s measured, 3-6 s on a hot GPU, env/PERCEPTION.md; the deployed selector
+    gives up on an estimation after 5 s). Fusing a late estimate costs in proportion to how late it is, not to this."""
 
     symmetry_transforms: np.ndarray = field(default_factory=lambda: np.eye(4)[None])
     """Equivalent poses of the object frame (M, 4, 4), a group (the identity included): the pose T and T @ S_k describe
@@ -286,15 +291,9 @@ class PoseFusion:
                 self._challenge = (estimate, referee)
                 return self._update(False, None)
             if camera == referee:
-                self._challenge = None
                 challenge_mapped, agrees = self._agree(challenge, mapped)
-                if agrees:
-                    self._anchor([mapped, challenge_mapped])
-                    return self._update(True, None)
-                self._anchored = False
-                self._fused = []
-                weakest = min((camera, challenge.camera_id), key=lambda c: self._branch_score.get(c, -math.inf))
-                return self._update(False, self._request(weakest, estimate.stamp_s))
+                self._anchor([mapped, challenge_mapped] if agrees else [mapped])
+                return self._update(True, None)
         corroborating = [
             other
             for other, stamp in self._last_accepted.items()

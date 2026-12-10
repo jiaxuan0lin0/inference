@@ -55,7 +55,11 @@ python -m inference.zmq_io.run_grasp --host <策略 PC IP> cancel
 1. 以 ≥240 Hz（kHz 也行）发布 `arm_state`、`hand_state`：`stamp`（Unix 时间）、`q`、`dq`，关节顺序见 protocol.py。
 2. 收 `arm_target`（60 Hz）：在一个控制周期（1/60 s）内线性插值到 `q_target`，关节 PD + 重力补偿跟踪
    （增益和负载见 `inference/ROBOT_SETTINGS.md`）。
-3. 收 `hand_command`（240 Hz）：`set_mit_control(q, qd=0, tau_ff)`；MIT 增益回合前设一次，回合中不调设置接口。
+3. 收 `hand_command`（240 Hz）：每收到一条就立即 `set_mit_control(q, qd=0, tau_ff)`，不插值、不平滑、不限速——
+   同一条指令每 60 Hz 步换一次、其间以 240 Hz 重发，固件两包之间保持（零阶保持），与训练一致。
+   控制模式和 MIT 增益只在初始化时设一次；任何设置调用都会触发固件的自动插值（时间常数约 39 ms），所以设置完成后
+   先以 240 Hz 发送当前姿态的保持指令（`q` = 当前读数，`tau_ff` = 0）至少 0.2 s 再开始第一个回合；回合中、回合之间
+   都不再调用任何设置接口。
 4. 回合结束、超时或断线：保持最后的目标。急停是安全兜底。
 5. 与策略 PC 时钟同步（PTP / chrony）：物体位姿的 age 是策略 PC 时钟减相机采集时间戳。
 

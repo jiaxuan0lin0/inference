@@ -25,3 +25,6 @@ logs/
 /data/
 /env/site.env
 .pytest_cache/
+/third_party/franka_description/
+# The MuJoCo test's link to the bundled training target set (evalbench/mujoco_test.sh)
+/manipulation/tasks/functional_grasping/data/

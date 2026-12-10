@@ -1,0 +1,42 @@
+{
+ "families": {
+  "ac8be1f62dba39a1": {
+   "name": "adjustontable-d2-layoutT-ipd-notie",
+   "reference_commit": "13fe085ba",
+   "sections": {
+    "shared.control": "ebebd7fe65053a7d",
+    "shared.action": "c25a80d0d14036a8",
+    "shared.exploration": "54c567327722da12",
+    "shared.hand_actuation": "0b3a1b9b9e0b704b",
+    "shared.base_actuation": "4737219c2cee1c9b",
+    "shared.command_filter": "e1b736df19f1d825",
+    "shared.sensor_model": "cd5d12b02880074c",
+    "shared.object_mass": "2d7404bef8cb4a90",
+    "shared.friction": "e3293d495492ce04",
+    "shared.pd_gains": "ac111f967574de79",
+    "shared.arm_friction": "20d8bc390e92c3e3",
+    "shared.hand_control_costs": "c0b1c96bc70fe4bb",
+    "shared.contact_surfaces": "26677f7af7da377f",
+    "shared.table_rules": "93d6a993638ca6ad",
+    "shared.objects": "0e54029f2fbaf5ea",
+    "shared.object_shape": "dd20a45922dd88ea",
+    "shared.hand_object_geometry": "dae6fe72ba09ec8b",
+    "shared.targets": "b5b1be7e355f1c84",
+    "shared.potential_discount": "d969710f3aa73eee",
+    "shared.episode_endings": "585e679f446a3f7e",
+    "shared.model_inputs.actor": "623b7382c9fb5120",
+    "shared.model_inputs.encodings.lift_command": "064a3459577c5349",
+    "training.sapg": "1d8967122c3cce6e",
+    "stage": "36a439ea1cf970b3"
+   },
+   "gated": {
+    "13fe085ba": {
+     "checkpoint": "aot_fr3_T5_nt model_100.pt",
+     "gate": "200 steps x 64 lanes (cuda:0): observation max 5.11e-06, actions bitwise 200 / 200",
+     "contract_digest": "7f7a6c6875ffa4b3",
+     "report": "the functional_grasping repository's evalbench gate obs_cuda_t5.json"
+    }
+   }
+  }
+ }
+}
