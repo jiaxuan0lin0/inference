@@ -19,6 +19,7 @@ from .distributed_normalization import (
     synchronize_batch_norm_buffers,
 )
 from .model.action_mapping import ACTION_LAYOUTS, action_layout_of_width
+from .model.model import LOG_STD_CAP
 from .sapg import preserved_buffers
 from .sequence_storage import TruncatedRolloutStorage
 from .value_normalization import ValueNormalization
@@ -35,6 +36,11 @@ UPDATE_TIME_NAMES = ("compute_returns", "curriculum_sync", "before_update", "ppo
 SCALE_FEATURES_KEY = "critic_scale_features"
 # Lanes per sequence forward when the saved rollout sequences are re-evaluated.
 SEQUENCE_LANE_CHUNK = 2048
+# The KL-adaptive rule of the actor's learning rate (agent.algorithm.kl_schedule, 12-10): rsl_rl's before every
+# minibatch's step, or rl_games' AdaptiveScheduler (schedule_type "standard", as SimToolReal uses it) once per epoch on
+# the epoch's mean minibatch KL averaged over the ranks, the rate held within the epoch (11-05 4f6fe8cbf, removed in
+# 4a252b770, ported back).
+KL_SCHEDULES = ("minibatch", "epoch_mean")
 
 
 def kl_group_split(old_params, new_params, controlled: torch.Tensor | None = None,
@@ -196,6 +202,163 @@ class _NoiseScaleRecorder:
             self._add(1, "rollout_count", (keep & (flat >= 1.0)).sum())
 
 
+class _BoundsLoss:
+    """The bounds loss on the FR3 D2 policy mean (agent.algorithm.bounds_loss_*; 12-11, with the clipped action map),
+    hand and arm alike. Per sample of a sequence minibatch, with mu the 29 mean latents (7 arm, 22 hand net drives):
+
+    * global: ``coef * sum_dims relu(|mu| - soft_bound)^2`` over all 29 (rl_games' a2c_continuous bound loss);
+    * state: ``state_coef * sum_channels relu(discard - allowance)^2`` over the arm's 7 and the hand's 2 x 22 channels,
+      the discard [full steps] the executable chain would cut for the clipped mean in the sample's stored state
+      (core/control/command_chain.chain_discards: the D2 split with the stored load estimates and split state, the
+      hand's command filter, feed-forward clip and range clamp, the arm's filter, acceleration
+      limiter, windup and joint-limit clamps from the command_chain group). Differentiable in mu inside the clip.
+
+    PPO's loss takes its minibatch mean through the entropy term (entropy_coef 1, SAPG): one backward. Its readouts stay
+    on the device and ride the KL's reduction and transfer (rank_means, then metrics on the host): per group (arm,
+    hand) the share of mean latents beyond the soft bound, the share of samples with a channel's discard beyond the
+    allowance, the mean discard per channel, both terms, the at-bound lead (pressing-at-bound force share: over the
+    joints the chain cuts - the arm's windup / joint-limit clamp, the hand's range clamp or feed-forward clip - the
+    arm's |q*' - q| / windup bound with q the simulated joints, the hand's static drive |p' + f'| / f_max after the
+    step) and, on the update's first minibatch, the norms of the loss's and of the surrogate's gradient on mu."""
+
+    GROUPS = ("arm", "hand")
+    # Per group, in this order (rank_means); the lead's sum and count become one share (metrics).
+    MINIBATCH_FIELDS = ("mu_outside_share", "discard_share", "discard_mean_per_channel", "global_loss", "state_loss",
+                        "lead_sum", "lead_count")
+
+    def __init__(self, coef: float, soft_bound: float, state_coef: float, allowance: float, base_dim: int) -> None:
+        self.coef, self.soft_bound, self.state_coef, self.allowance = coef, soft_bound, state_coef, allowance
+        self.base_dim = base_dim
+        self.chain = None
+        self.minibatches: list[torch.Tensor] = []
+        self._gradient_norms: torch.Tensor | None = None
+        self._probe = True
+        self._obs = self._masks = self._actions = None
+
+    def bind(self, arm, hand_weight: float) -> None:
+        """The environment's chain constants: the arm term's (command_chain.ArmChainConstants) and the hand command
+        filter's weight."""
+        self.chain = (arm, float(hand_weight))
+
+    def begin_update(self) -> None:
+        self._probe = True
+
+    def observe(self, obs, masks) -> None:
+        self._obs, self._masks = obs, masks
+
+    def observe_actions(self, actions: torch.Tensor) -> None:
+        self._actions = actions
+
+    def minibatch(self, mean: torch.Tensor) -> torch.Tensor:
+        """The per-sample bound term of this minibatch's mean latents (steps, lanes, 29) in its stored states."""
+        from ..control.command_chain import COMMAND_CHAIN_KEY, chain_discards
+        from .model.d2 import SPLIT_GROUP
+        from .sequence_storage import unpad
+
+        if self.chain is None or self._masks is None or self._actions is None:
+            raise RuntimeError("The bounds loss needs its chain constants and the minibatch's observations and actions.")
+        arm, hand_weight = self.chain
+        # The unpadded output's (steps, lanes) samples are the mask's valid entries: their count is known, so the index
+        # needs no host synchronization (nonzero_static; masks.T.nonzero's order).
+        length = len(self._masks)
+        valid = torch.nonzero_static(self._masks.T, size=mean.shape[0] * mean.shape[1])
+        steps = (valid[:, 0], valid[:, 1])
+        dim = mean.shape[-1]
+        flat = mean.reshape(-1, dim)
+        split = unpad(self._obs[SPLIT_GROUP], steps, length).reshape(flat.shape[0], -1).to(flat)
+        chain = unpad(self._obs[COMMAND_CHAIN_KEY], steps, length).reshape(flat.shape[0], -1).to(flat)
+        load = self._actions.reshape(flat.shape[0], -1)[:, dim:].to(flat)
+        self._obs = self._masks = self._actions = None
+        discards = chain_discards(flat, load, split, chain, arm, hand_weight)
+        base = self.base_dim
+        excess = torch.relu(flat.abs() - self.soft_bound)
+        # Per group: the mean latents' excess, the channels' discards, the joints' lead and which joints the chain cuts.
+        groups = ((excess[:, :base], discards.arm, discards.arm_lead, discards.arm > 0.0),
+                  (excess[:, base:], torch.cat((discards.hand_position, discards.hand_feedforward), dim=-1),
+                   discards.hand_drive, (discards.hand_position > 0.0) | (discards.hand_feedforward > 0.0)))
+        terms, readouts = [], []
+        for group_excess, discard, lead, at_bound in groups:
+            global_term = self.coef * group_excess.square().sum(dim=-1)
+            state_term = self.state_coef * torch.relu(discard - self.allowance).square().sum(dim=-1)
+            terms.append(global_term + state_term)
+            with torch.no_grad():
+                lead = lead.detach()
+                readouts.append(torch.stack((
+                    (group_excess > 0.0).float().mean(), (discard > self.allowance).any(dim=-1).float().mean(),
+                    discard.mean(), global_term.mean(), state_term.mean(),
+                    torch.where(at_bound, lead, torch.zeros_like(lead)).sum(), at_bound.sum().to(lead.dtype))))
+        per_sample = terms[0] + terms[1]
+        self.minibatches.append(torch.cat(readouts))
+        if self._probe and mean.requires_grad:
+            self._probe = False
+            self._probe_gradients(mean, per_sample)
+        return per_sample.reshape(mean.shape[:-1])
+
+    def _probe_gradients(self, mean: torch.Tensor, per_sample: torch.Tensor) -> None:
+        """The loss's gradient on mu now (its own small graph, kept for PPO's backward); PPO's whole gradient on mu
+        at its backward (a hook): the surrogate's is the difference (no other actor-loss term reads the mean)."""
+        (bounds,) = torch.autograd.grad(per_sample.mean(), mean, retain_graph=True)
+        base = self.base_dim
+
+        def norms(total: torch.Tensor) -> None:
+            surrogate = total - bounds
+            self._gradient_norms = torch.stack((
+                bounds[..., :base].norm(), surrogate[..., :base].norm(),
+                bounds[..., base:].norm(), surrogate[..., base:].norm())).detach().to(torch.float64)
+
+        mean.register_hook(norms)
+
+    def rank_means(self) -> torch.Tensor:
+        """This rank's means over the update's minibatches then the gradient norms (float64; cleared for the next)."""
+        values = torch.stack(self.minibatches).to(torch.float64).mean(dim=0)
+        self.minibatches = []
+        norms = self._gradient_norms
+        self._gradient_norms = None
+        if norms is None:
+            norms = values.new_zeros(4)
+        return torch.cat((values, norms))
+
+    def metrics(self, values: list[float]) -> dict[str, float]:
+        """The logged readouts of rank_means' reduced values; ``bounds_loss`` the whole term."""
+        fields = len(self.MINIBATCH_FIELDS)
+        out, total = {}, 0.0
+        for index, group in enumerate(self.GROUPS):
+            row = dict(zip(self.MINIBATCH_FIELDS, values[index * fields:(index + 1) * fields]))
+            bounds_norm, surrogate_norm = values[2 * fields + 2 * index:2 * fields + 2 * index + 2]
+            total += row["global_loss"] + row["state_loss"]
+            out.update({f"bounds/{group}_{name}": row[name] for name in self.MINIBATCH_FIELDS[:5]})
+            out[f"bounds/{group}_at_bound_lead_share"] = (row["lead_sum"] / row["lead_count"] if row["lead_count"] > 0
+                                                         else math.nan)
+            out[f"bounds/{group}_grad_norm_ratio"] = (bounds_norm / surrogate_norm if surrogate_norm > 0 else math.nan)
+        out["bounds_loss"] = total
+        return out
+
+
+class _BoundsLossActor:
+    """Subtracts the bound term from the per-sample entropy PPO's loss reads (loss = ... - entropy.mean()); keeps the
+    minibatch's observations, masks and stored actions for it."""
+
+    def __init__(self, actor, bounds: _BoundsLoss) -> None:
+        self._actor = actor
+        self._bounds = bounds
+
+    def __getattr__(self, name):
+        return getattr(self._actor, name)
+
+    def __call__(self, obs, *args, **kwargs):
+        self._bounds.observe(obs, kwargs.get("masks"))
+        return self._actor(obs, *args, **kwargs)
+
+    def get_output_log_prob(self, actions):
+        self._bounds.observe_actions(actions)
+        return self._actor.get_output_log_prob(actions)
+
+    @property
+    def output_entropy(self):
+        entropy = self._actor.output_entropy
+        return entropy - self._bounds.minibatch(self._actor.output_distribution_params[0]).reshape(entropy.shape)
+
+
 class _NoiseRatioActor:
 
     def __init__(self, actor, recorder: _NoiseScaleRecorder, control) -> None:
@@ -276,14 +439,23 @@ class _ConditionalStdActor:
     def __call__(self, *args, **kwargs):
         return self._actor(*args, **kwargs)
 
-    @property
-    def output_entropy(self):
+    def _measure(self) -> None:
         # Latent Gaussian units, before the bounded action map.
         std = self._actor.distribution.std
         base_dim = action_layout_of_width(std.shape[-1]).base_dim
         self._measurements.append(torch.stack((std.detach()[..., :base_dim].mean(),
                                                std.detach()[..., base_dim:].mean())))
+
+    @property
+    def output_entropy(self):
+        self._measure()
         return self._actor.output_entropy
+
+    @property
+    def output_entropy_per_group(self):
+        # SAPG's per-channel coefficients read the per-group entropy (core/rl/sapg.py), the same measurement.
+        self._measure()
+        return self._actor.output_entropy_per_group
 
 
 class AdvantageWeighting(Protocol):
@@ -407,9 +579,40 @@ class FunctionalGraspingPPO(PPO):
     # sign-consistent parameter by about its rate per step, so a std at the actor's rate moved as fast as the mean's KL
     # allowed - faster on more GPUs (logs/analysis/kl_collapse_20261111).
     OPTIMIZER_GROUPS = ("actor", "critic", "std")
+    # agent.actor_lstm_weight_decay / critic_lstm_weight_decay (configure_lstm_weight_decay, 12-10): a role with a decay
+    # > 0 has its LSTM matrices in its own group actor_lstm / critic_lstm, appended after these three.
+    lstm_weight_decay = {"actor": 0.0, "critic": 0.0}  # noqa: RUF012 - replaced, never mutated
 
     def __init__(self, *args, learning_rate_ceiling: float | None = None, std_learning_rate: float = 3e-4,
-                 use_clipped_value_loss: bool = False, **kwargs) -> None:
+                 use_clipped_value_loss: bool = False, kl_schedule: str = "minibatch", epoch_kl_threshold: float = 0.016,
+                 epoch_start_learning_rate: float = 1e-4, epoch_min_learning_rate: float = 1e-6,
+                 epoch_max_learning_rate: float = 1e-2, bounds_loss_coef: float = 0.0, bounds_loss_soft_bound: float = 1.1,
+                 bounds_loss_state_coef: float = 0.0, bounds_loss_state_allowance: float = 0.1, **kwargs) -> None:
+        for name, value, low in (("bounds_loss_coef", bounds_loss_coef, 0.0), ("bounds_loss_soft_bound", bounds_loss_soft_bound, None),
+                                 ("bounds_loss_state_coef", bounds_loss_state_coef, 0.0),
+                                 ("bounds_loss_state_allowance", bounds_loss_state_allowance, 0.0)):
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                    or (value < 0 if low == 0.0 else value <= 0)):
+                raise ValueError(f"{name} must be a finite number ({'>= 0' if low == 0.0 else '> 0'}); got {value!r}")
+        self.bounds_loss_coef, self.bounds_loss_soft_bound = float(bounds_loss_coef), float(bounds_loss_soft_bound)
+        self.bounds_loss_state_coef = float(bounds_loss_state_coef)
+        self.bounds_loss_state_allowance = float(bounds_loss_state_allowance)
+        self._bounds_loss: _BoundsLoss | None = None
+        if kl_schedule not in KL_SCHEDULES:
+            raise ValueError(f"kl_schedule must be one of {KL_SCHEDULES}; got {kl_schedule!r}")
+        epoch = {"kl_threshold": epoch_kl_threshold, "start_learning_rate": epoch_start_learning_rate,
+                 "min_learning_rate": epoch_min_learning_rate, "max_learning_rate": epoch_max_learning_rate}
+        for name, value in epoch.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"epoch_{name} must be a positive finite number; got {value!r}")
+        if epoch_min_learning_rate > epoch_max_learning_rate:
+            raise ValueError("epoch_min_learning_rate must not exceed epoch_max_learning_rate")
+        self.kl_schedule = kl_schedule
+        # rl_games' settings, used by "epoch_mean" only.
+        self.epoch_schedule = {name: float(value) for name, value in epoch.items()}
+        # While set (an epoch_mean update), upstream's per-minibatch assignments of the rate are ignored.
+        self._learning_rate_frozen = False
+        self._epoch_kls: list[float] = []
         if use_clipped_value_loss:
             # The value loss compares the critic's normalized output with normalized returns (ValueNormalization);
             # upstream's clipped loss would mix them with the stored reward-unit values.
@@ -427,6 +630,22 @@ class FunctionalGraspingPPO(PPO):
         super().__init__(*args, use_clipped_value_loss=False, **kwargs)
         if self.actor.is_recurrent != self.critic.is_recurrent:
             raise ValueError("The actor and the critic must both be recurrent or both feed-forward")
+        if self.bounds_loss_coef or self.bounds_loss_state_coef:
+            # The FR3 D2 actor: 7 arm latents, then the hand's 22 net-drive latents (core/rl/model/d2.py).
+            layout = getattr(getattr(self.actor, "distribution", None), "layout", None)
+            if (layout is None or layout.vector_groups or getattr(self.actor, "split_group", None) is None
+                    or not self.actor.is_recurrent or self.entropy_coef != 1.0 or self.schedule != "adaptive"
+                    or self.desired_kl is None):
+                # Its readout rides the KL's (adaptive schedule); its term enters through the entropy's (coefficient 1).
+                raise ValueError("bounds_loss_coef / bounds_loss_state_coef need the recurrent FR3 D2 actor, "
+                                 "entropy_coef 1 (SAPG) and the adaptive schedule")
+            self._bounds_loss = _BoundsLoss(self.bounds_loss_coef, self.bounds_loss_soft_bound,
+                                            self.bounds_loss_state_coef, self.bounds_loss_state_allowance,
+                                            layout.base_dim)
+        if self.kl_schedule == "epoch_mean" and not (self.actor.is_recurrent and self.schedule == "adaptive"
+                                                      and self.desired_kl is not None):
+            # Recorded in the recurrent PPO contract; it reads the KL upstream measures for its adaptive schedule.
+            raise ValueError("kl_schedule='epoch_mean' needs a recurrent actor and schedule='adaptive' with a desired_kl")
         if self.actor.is_recurrent:
             # Explicit 16-step sequences and their saved starting memory (core/rl/sequence_storage.py).
             if self.actor.recurrent_sequence_length != TruncatedRolloutStorage.sequence_length:
@@ -454,8 +673,14 @@ class FunctionalGraspingPPO(PPO):
         group["params"], group["name"] = [param for param in actor if id(param) not in excluded], "actor"
         self.optimizer.add_param_group({"params": critic, "lr": self.critic_learning_rate, "name": "critic"})
         self.optimizer.add_param_group({"params": std, "lr": self.std_learning_rate, "name": "std"})
+        if self.kl_schedule == "epoch_mean":
+            # rl_games' start rate is the actor's; agent.algorithm.learning_rate stays the critic's fixed rate.
+            self.learning_rate = self.epoch_schedule["start_learning_rate"]
+            group["lr"] = self.learning_rate
         # Upstream's schedule writes its rate into every group before each step.
         self.optimizer.register_step_pre_hook(self._hold_fixed_learning_rates)
+        # The std cap (user 12-11): every step ends with the std group projected onto log std <= LOG_STD_CAP.
+        self.optimizer.register_step_post_hook(self._project_exploration_std)
         # rl_games' value normalization (core/rl/value_normalization.py), every stage: the critic's forward returns reward
         # units (a hook on its output, whatever the critic's class), the PPO loss regresses normalized returns. Its
         # statistics are float64 buffers of the critic (no parameters: the optimizer's groups are unchanged).
@@ -482,24 +707,155 @@ class FunctionalGraspingPPO(PPO):
         # The KL-adaptive schedule, a resume and the constructor all assign here. The LSTM runs cap the schedule at
         # 1e-3 instead of rsl_rl's 1e-2 (LSTM line, user 11-01: 1e-2 destroyed MLP and LSTM alike; the LSTM's weak KL
         # response let the schedule push it there).
+        if getattr(self, "_learning_rate_frozen", False):
+            return
         value = float(value)
         ceiling = self.learning_rate_ceiling
         self._learning_rate = value if ceiling is None else min(value, ceiling)
 
+    def configure_lstm_weight_decay(self, *, actor, critic) -> None:
+        """agent.actor_lstm_weight_decay / agent.critic_lstm_weight_decay (12-10): decoupled (AdamW) weight decay lambda of
+        a role's LSTM matrices (lstm.weight_ih_l<k>, lstm.weight_hh_l<k>) and of nothing else. A role with lambda > 0 has
+        them in its own group, actor_lstm (the actor's KL-adaptive rate, its ceiling included) or critic_lstm (the
+        critic's fixed rate); each Adam step is W <- W - lr * lambda * W - lr * adam_step with the group's current lr
+        (torch Adam, decoupled_weight_decay). The LSTM biases, the norms, the attention, the MLPs, the std, the split head
+        and the advantage scale keep weight decay 0; a role with 0 keeps its group exactly as it is. Setup only, on the
+        fresh three-group optimizer."""
+        decay = {"actor": actor, "critic": critic}
+        for role, value in decay.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{role}_lstm_weight_decay must be a finite number >= 0; got {value!r}")
+        if not any(decay.values()):
+            return
+        if self.optimizer.state or [group["name"] for group in self.optimizer.param_groups] != list(type(self).OPTIMIZER_GROUPS):
+            raise RuntimeError("The LSTM weight decay is configured once, on the fresh three-group optimizer")
+        groups = {group["name"]: group for group in self.optimizer.param_groups}
+        added = []
+        for role, model in (("actor", self.actor), ("critic", self.critic)):
+            if not decay[role]:
+                continue
+            lstm = getattr(model, "lstm", None)
+            if not isinstance(lstm, torch.nn.LSTM):
+                raise ValueError(f"{role}_lstm_weight_decay needs a recurrent {role} (an nn.LSTM named lstm)")
+            matrices = [getattr(lstm, f"weight_{kind}_l{layer}") for layer in range(lstm.num_layers)
+                        for kind in ("ih", "hh")]
+            decayed = {id(matrix) for matrix in matrices}
+            group = groups[role]
+            if not decayed <= {id(param) for param in group["params"]}:
+                raise RuntimeError(f"The {role}'s LSTM matrices are not in its optimizer group")
+            group["params"] = [param for param in group["params"] if id(param) not in decayed]
+            self.optimizer.add_param_group({"params": matrices, "lr": group["lr"], "name": f"{role}_lstm",
+                                            "weight_decay": float(decay[role]), "decoupled_weight_decay": True})
+            added.append(f"{role}_lstm")
+        self.OPTIMIZER_GROUPS = (*type(self).OPTIMIZER_GROUPS, *added)
+        self.lstm_weight_decay = {role: float(value) for role, value in decay.items()}
+
+    def _schedule_epoch(self, kls: list[torch.Tensor]) -> None:
+        """rl_games' AdaptiveScheduler after one epoch: the epoch's minibatch KL means (this rank's), averaged, then over
+        the ranks; x1.5 below half the threshold, /1.5 above twice it, within [min, max] (then the ceiling); every group
+        takes it (the fixed groups are reset by the pre-step hook). One host read per epoch."""
+        value = torch.stack(kls).to(torch.float64).mean()
+        if self.is_multi_gpu:
+            torch.distributed.all_reduce(value, op=torch.distributed.ReduceOp.SUM)
+            value = value / self.gpu_world_size
+        kl = float(value)
+        settings, rate = self.epoch_schedule, self._learning_rate
+        if kl > 2.0 * settings["kl_threshold"]:
+            rate = max(rate / 1.5, settings["min_learning_rate"])
+        elif kl < 0.5 * settings["kl_threshold"]:
+            rate = min(rate * 1.5, settings["max_learning_rate"])
+        frozen, self._learning_rate_frozen = self._learning_rate_frozen, False
+        try:
+            self.learning_rate = rate
+        finally:
+            self._learning_rate_frozen = frozen
+        for group in self.optimizer.param_groups:
+            group["lr"] = self.learning_rate
+        self._epoch_kls.append(kl)
+
+    def _epoch_scheduled(self, generator, kl_means: list[torch.Tensor]):
+        """``generator``'s minibatches; the epoch rule runs after every num_mini_batches of them (their KLs are recorded
+        by then), the last time when the generator is exhausted (the rate of the next update's first epoch)."""
+        size, done = self.num_mini_batches, 0
+        for batch in generator:
+            if done and done % size == 0:
+                self._schedule_epoch(kl_means[done - size:done])
+            yield batch
+            done += 1
+        if done:
+            self._schedule_epoch(kl_means[done - size:done])
+
+    def kl_schedule_contract(self) -> dict:
+        if self.kl_schedule == "minibatch":
+            return {"kind": "minibatch"}
+        return {"kind": "epoch_mean", **self.epoch_schedule,
+                "form": "rl_games_adaptive_scheduler_standard_once_per_epoch_on_the_rank_mean_epoch_kl_held_within_it"}
+
+    def bind_bounds_loss(self, task_env) -> None:
+        """Bind the bounds loss to the environment's command chain (its arm term's constants, the hand command filter's
+        weight); the environment must record the command_chain group."""
+        if self._bounds_loss is None:
+            return
+        from ..control.command_chain import COMMAND_CHAIN_KEY, ArmChainConstants
+
+        if COMMAND_CHAIN_KEY not in task_env.observation_manager.active_terms:
+            raise ValueError(f"The bounds loss reads the {COMMAND_CHAIN_KEY!r} observation group.")
+        actions = task_env.action_manager
+        self._bounds_loss.bind(ArmChainConstants.of(actions.get_term("arm")),
+                               actions.get_term("hand").command_filter.weight)
+
+    def bounds_loss_contract(self) -> dict:
+        bounds = self._bounds_loss
+        if bounds is None:
+            return {"coef": 0.0, "state_coef": 0.0}
+        return {"coef": self.bounds_loss_coef, "soft_bound": self.bounds_loss_soft_bound,
+                "state_coef": self.bounds_loss_state_coef, "state_allowance": self.bounds_loss_state_allowance,
+                "dims": "the_7_arm_and_22_hand_net_drive_latents_of_the_policy_mean",
+                "state_channels": "arm_7_windup_and_joint_limit_discards_hand_22_range_and_22_feedforward_discards",
+                "state_discard": "full_steps_the_executable_chain_cuts_for_the_clipped_mean_in_the_stored_state",
+                "chain": None if bounds.chain is None else {"arm": bounds.chain[0].contract(),
+                                                            "hand_filter_weight": bounds.chain[1]},
+                "form": "coef_x_sum_relu_abs_mu_minus_soft_bound_sq_plus_state_coef_x_sum_relu_discard_minus_allowance_sq_"
+                        "batch_mean_in_the_actor_loss"}
+
+    def lstm_weight_decay_contract(self) -> dict:
+        contract = {"actor": self.lstm_weight_decay["actor"], "critic": self.lstm_weight_decay["critic"]}
+        if any(contract.values()):
+            contract.update(form="decoupled_adamw_w_minus_lr_lambda_w_at_the_group_rate",
+                            parameters="lstm.weight_ih_l*_and_weight_hh_l*_of_each_role_with_lambda_above_0",
+                            groups={"actor_lstm": "actor_adaptive_rate", "critic_lstm": "critic_fixed_rate"})
+        return contract
+
     def learning_rate_summary(self) -> str:
-        """The three groups' rates, for the runner's start-up line."""
+        """The groups' rates, for the runner's start-up line."""
+        decay = "".join(f"; {role}_lstm: the {role}'s rate, decoupled weight decay {value:.6g}"
+                        for role, value in self.lstm_weight_decay.items() if value)
+        rule = (f"kl_schedule=epoch_mean {self.epoch_schedule}" if self.kl_schedule == "epoch_mean"
+                else f"kl_schedule=minibatch, desired_kl={self.desired_kl}")
         return (f"Adam groups {list(self.OPTIMIZER_GROUPS)}: "
-                f"actor learning_rate={self.learning_rate:.6g} (schedule={self.schedule}, desired_kl={self.desired_kl}, "
+                f"actor learning_rate={self.learning_rate:.6g} (schedule={self.schedule}, {rule}, "
                 f"ceiling={self.learning_rate_ceiling}); critic learning_rate={self.critic_learning_rate:.6g} "
-                f"(configured, fixed); std learning_rate={self.std_learning_rate:.6g} (configured, fixed)")
+                f"(configured, fixed); std learning_rate={self.std_learning_rate:.6g} (configured, fixed){decay}")
 
     def _hold_fixed_learning_rates(self, optimizer, args, kwargs) -> None:
         # The critic and the std keep their configured rates. Every rank's configuration gives the same values, so these
         # groups agree across ranks without a broadcast; only the actor's adaptive rate is broadcast (upstream, rank 0).
-        fixed = {"critic": self.critic_learning_rate, "std": self.std_learning_rate}
+        fixed = {"critic": self.critic_learning_rate, "critic_lstm": self.critic_learning_rate,
+                 "std": self.std_learning_rate}
         for group in optimizer.param_groups:
             if group["name"] in fixed:
                 group["lr"] = fixed[group["name"]]
+
+    @staticmethod
+    @torch.no_grad()
+    def _project_exploration_std(optimizer, args, kwargs) -> None:
+        """The std cap (user 12-11; core/rl/model/model.py LOG_STD_CAP): after every optimizer step the log std table
+        (the 'std' group) is clamped in place to log std <= LOG_STD_CAP - a projection of the parameter, not a clamp in
+        the forward; its gradient and Adam moments are untouched. One kernel per step, no host read."""
+        for group in optimizer.param_groups:
+            if group["name"] == "std":
+                for parameter in group["params"]:
+                    parameter.clamp_(max=LOG_STD_CAP)
 
     def act(self, obs):
         lanes = self.smoothness_lanes
@@ -898,6 +1254,19 @@ class FunctionalGraspingPPO(PPO):
 
                 setattr(self.storage, name, noise_batches)
 
+        self._epoch_kls = []
+        if self.kl_schedule == "epoch_mean":
+            # Outermost: the epoch boundaries of the minibatches upstream actually consumes.
+            for name in ("mini_batch_generator", "recurrent_mini_batch_generator"):
+                original = getattr(self.storage, name)
+                generator_overrides.append((name, name in vars(self.storage), vars(self.storage).get(name)))
+
+                def epoch_batches(*args, _original=original, **kwargs):
+                    yield from self._epoch_scheduled(_original(*args, **kwargs), kl_means)
+
+                setattr(self.storage, name, epoch_batches)
+            self._learning_rate_frozen = True
+
         def record_kl(*args, **kwargs):
             kl = original_kl(*args, **kwargs)
             if sapg is not None:
@@ -921,6 +1290,10 @@ class FunctionalGraspingPPO(PPO):
         if sapg is not None:
             # Per-sample entropy coefficients by block label (PPO's entropy_coef is 1).
             self.actor = sapg.actor_view(self.actor)
+        if self._bounds_loss is not None:
+            # Inside the control mask (its weights apply to the bound term too), outside SAPG's block coefficients.
+            self._bounds_loss.begin_update()
+            self.actor = _BoundsLossActor(self.actor, self._bounds_loss)
         if control is not None:
             # Outermost: each minibatch forward reads its weights; the entropy bonus is weighted by them.
             self.actor = _ControlMaskedActor(self.actor, control)
@@ -959,6 +1332,7 @@ class FunctionalGraspingPPO(PPO):
                 losses = super().update()
             times["ppo"] = time.perf_counter() - start
         finally:
+            self._learning_rate_frozen = False
             self.storage.returns = raw_returns
             if highpass is not None or teacher is not None:
                 del self.optimizer.zero_grad
@@ -1039,22 +1413,37 @@ class FunctionalGraspingPPO(PPO):
             # Do not publish a misleading zero in that case.
             return losses
 
+        if self._epoch_kls:
+            # Already global (all-reduced in _schedule_epoch).
+            losses["kl_epoch_first"], losses["kl_epoch_last"] = self._epoch_kls[0], self._epoch_kls[-1]
+        threshold = self.desired_kl if self.kl_schedule == "minibatch" else self.epoch_schedule["kl_threshold"]
         with torch.no_grad():
             values = torch.stack(kl_means)
+            # The bound term's rank means ride the KL's reduction and transfer (no collective or host read of their own).
+            bounds = None if self._bounds_loss is None else self._bounds_loss.rank_means()
+            if bounds is not None:
+                values = torch.cat((values.to(torch.float64), bounds))
             if self.is_multi_gpu:
                 # Match the scheduler's globally averaged minibatch KL.
                 torch.distributed.all_reduce(values, op=torch.distributed.ReduceOp.SUM)
                 values /= self.gpu_world_size
+            if bounds is not None:
+                values, bounds = values[:-bounds.numel()], values[-bounds.numel():]
             metrics = torch.stack(
                 (
                     values.mean(),
                     values.max(),
-                    (values > 2.0 * self.desired_kl).float().mean(),
-                    ((values > 0.0) & (values < 0.5 * self.desired_kl)).float().mean(),
+                    (values > 2.0 * threshold).float().mean(),
+                    ((values > 0.0) & (values < 0.5 * threshold)).float().mean(),
+                    *(() if bounds is None else bounds.to(values.dtype)),
                 )
             ).cpu().tolist()
         losses.update(zip(("kl", "kl_max", "kl_high_fraction", "kl_low_fraction"), metrics))
-        losses["desired_kl"] = float(self.desired_kl)
+        if bounds is not None:
+            losses.update(self._bounds_loss.metrics(metrics[4:]))
+            # Upstream's logged entropy is the term the loss read (bound term subtracted); report the entropy itself.
+            losses["entropy"] += losses["bounds_loss"]
+        losses["desired_kl"] = float(threshold)
         return losses
 
     def save(self) -> dict:
@@ -1080,7 +1469,8 @@ class FunctionalGraspingPPO(PPO):
             self._hold_fixed_learning_rates(self.optimizer, (), {})
             print(
                 f"[INFO] PPO restored the actor's learning_rate={self.learning_rate:.6g}; "
-                f"schedule={self.schedule}, desired_kl={self.desired_kl} from the current configuration; "
+                f"schedule={self.schedule}, desired_kl={self.desired_kl}, kl_schedule={self.kl_schedule_contract()} "
+                f"from the current configuration; "
                 f"critic learning_rate={self.critic_learning_rate:.6g} (configured, fixed); "
                 f"std learning_rate={self.std_learning_rate:.6g} (configured, fixed)."
             )

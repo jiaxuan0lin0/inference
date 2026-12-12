@@ -4,6 +4,8 @@ its snapshot, amendments and synchronization)."""
 
 from __future__ import annotations
 import copy
+import json
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 import torch
@@ -17,7 +19,8 @@ from .continuation_pool.runtime import ContinuationPool
 from .continuation_pool.state_codec import ERROR_COLUMNS
 from .best_progress import ResetSlackLog, best_progress_of
 from .ladder import LadderEpisodeLog
-from .advantage_scale import AdvantageScale, AdvantageScaleConfig
+from .lift import LiftEventLog
+from .advantage_scale import AdvantageScale, advantage_scale_config
 
 
 def _say(message):
@@ -39,6 +42,24 @@ def _file_identity(path):
     return stat.st_ino, stat.st_mtime_ns
 
 
+HAND_BUDGET_PATH = "training.hand_command_smoothness.hand_budget_input"
+
+
+def _net_drive_budget(value: str) -> str:
+    if value != "d2_net_drive":
+        raise ValueError("hand_smoothness accepts only 'd2_net_drive'")
+    return value
+
+
+def _contract_value(contract, path: str):
+    """The JSON value at ``path`` of a (read-only) contract; None where it is absent."""
+    for key in path.split("."):
+        if not isinstance(contract, Mapping) or key not in contract:
+            return None
+        contract = contract[key]
+    return json.loads(json.dumps(contract, default=dict))
+
+
 class AdjustOnTableRunner(StageRunner):
     """The model file holds the run's shared sections (the weights, the smoothness and SAPG states, the advantage scale)
     and, in place of the target sampler's state, the reference to every rank's checkpoint shard (rank_local.py): each
@@ -47,6 +68,7 @@ class AdjustOnTableRunner(StageRunner):
     STAGE_ID = "adjustontable"
     TASK_LOGGER = True
     STATE_SECTIONS = ("advantage_scale",)
+    RESUME_AMENDMENTS = {"hand_smoothness": _net_drive_budget}
     # The shard references of the current save point (iteration, every rank's {rank, file, sha256}); rank 0 writes them
     # into the model file.
     _shard_refs = None
@@ -88,9 +110,11 @@ class AdjustOnTableRunner(StageRunner):
         # endings' causes (out_of_bounds.OutOfBoundsLog: Metrics/out_of_bounds/*).
         from .out_of_bounds import OutOfBoundsLog
 
+        # The episodes' charged RETURNs / DROPs by phase (lift.LiftEventLog: Metrics/lift_events/*; the user 12-07).
+        tracker.lift_event_log = LiftEventLog(tracker.lift, tracker.ladder)
         self.logger.episode_total_accumulators = (tracker.ladder_log, ledger.slack_log, tracker.arm_contacts,
                                                   tracker.start_window, tracker.safety, tracker.table_force_excess,
-                                                  OutOfBoundsLog(self._task_env))
+                                                  OutOfBoundsLog(self._task_env), tracker.lift_event_log)
         from . import metrics
 
         self.logger.console = metrics.log_console
@@ -122,12 +146,13 @@ class AdjustOnTableRunner(StageRunner):
         )
         self.alg.rollout_observers = (self._continuation_pool,)
         # The same initial predictor on every rank by construction (its fixed seed; the setup agreement compares its
-        # digest, LocalLadderTaskState.plan).
-        self._advantage_scale = AdvantageScale(
-            self.alg.critic, AdvantageScaleConfig(**train_cfg["advantage_scale"]), self.device,
-            distributed=self.is_distributed)
+        # digest, LocalLadderTaskState.plan); none with agent.advantage_scale.enabled False.
+        scale_config = advantage_scale_config(train_cfg["advantage_scale"])
+        self._advantage_scale = (None if scale_config is None else AdvantageScale(
+            self.alg.critic, scale_config, self.device, distributed=self.is_distributed))
         self.alg.advantage_weighting = self._advantage_scale
-        self._initial_scale_state = copy.deepcopy(self._advantage_scale.state_dict())
+        self._initial_scale_state = (None if self._advantage_scale is None
+                                     else copy.deepcopy(self._advantage_scale.state_dict()))
         self.alg.rollout_lane_kind = lambda: self._continuation_pool.kind
         # The pool's per-update metric part is padded to the run's largest local target count (the log's fixed block).
         self._continuation_pool.max_local_targets = int(self.rank_layout["max_local_targets"])
@@ -172,13 +197,13 @@ class AdjustOnTableRunner(StageRunner):
 
     def print_lanes(self):
         sapg = self.alg.sapg
-        leader = "every lane" if sapg is None else (
-            f"{int(sapg.layout.leader.sum())} lanes of the leader block {sapg.config.leader} "
-            f"(blocks {sapg.layout.sizes})")
+        blocks = "" if sapg is None else (f" (SAPG blocks {sapg.layout.sizes}, smoothness lanes per block "
+                                          f"{sapg.layout.lane_sizes})")
         print(
             f"[LADDER] {self.alg.storage.num_envs} of {self._task_env.num_envs} environments per GPU are PPO training "
-            f"lanes; the target sampler and the balanced tail read the stochastic hover-start episodes of {leader}; "
-            f"the hand mean high-pass replays the {len(self.alg.hand_command_smoothness.lane_ids)} smoothness lanes only."
+            f"lanes{blocks}; the target sampler pools every block's stochastic hover-start episodes, the balanced tail "
+            f"keeps each block's own; the hand mean high-pass replays the "
+            f"{len(self.alg.hand_command_smoothness.lane_ids)} smoothness lanes only."
         )
 
     @classmethod
@@ -462,8 +487,9 @@ class AdjustOnTableRunner(StageRunner):
         state.update(target_sampler=dict(schema="adjustontable_rank_shards", world_size=int(layout["world_size"]),
                                          max_local_targets=int(layout["max_local_targets"]),
                                          max_local_grasps=int(layout["max_local_grasps"]), iteration=iteration,
-                                         shards=copy.deepcopy(shards)),
-                     advantage_scale=self._advantage_scale.state_dict())
+                                         shards=copy.deepcopy(shards)))
+        if self._advantage_scale is not None:
+            state.update(advantage_scale=self._advantage_scale.state_dict())
         return state
 
     def load(self, path, load_cfg=None, strict=True, map_location=None):
@@ -644,6 +670,11 @@ class AdjustOnTableRunner(StageRunner):
         return self._rows["pool"] if self._rows and reference["count"] else None
 
     def validate_state(self, state, amendments):
+        if "hand_smoothness" in amendments:
+            saved = self._loading_contract["training"]["hand_command_smoothness"]
+            if "hand_budget_input" in saved or _contract_value(self._contract, HAND_BUDGET_PATH) != amendments["hand_smoothness"]:
+                raise ValueError("The hand_smoothness amendment requires an original actuator-channel checkpoint "
+                                 "and a configured D2 net-drive budget")
         expected = self._state_sections()
         if not isinstance(state, dict) or set(state) != expected:
             raise ValueError(f"Checkpoint state sections differ: expected {sorted(expected)}, got "
@@ -669,7 +700,8 @@ class AdjustOnTableRunner(StageRunner):
             raise ValueError(f"Continuation-pool ladder layout differs: saved {saved.get('ladder')}, this run "
                              f"{pool.ladder_identity}")
         pool.state_codec.validate_state_dict(saved["simulator"])
-        self._advantage_scale.validate_state_dict(state["advantage_scale"])
+        if self._advantage_scale is not None:
+            self._advantage_scale.validate_state_dict(state["advantage_scale"])
         # Checked where the rows file holds the rows (no device copy of the full pool).
         self._rows = None
         trial = self._shard_rows(shard)
@@ -697,14 +729,26 @@ class AdjustOnTableRunner(StageRunner):
         if saved["yield_total"].shape != pool._yield_total.shape:
             raise ValueError("Continuation-pool yield shape differs")
 
+    def resume_contract_skip(self):
+        return (HAND_BUDGET_PATH,) if "hand_smoothness" in self._amendments else ()
+
+    def _state_sections(self) -> set[str]:
+        # Without the scale (agent.advantage_scale.enabled False) the checkpoint has no advantage_scale section.
+        sections = super()._state_sections()
+        return sections if self._advantage_scale is not None else sections - {"advantage_scale"}
+
     def load_state(self, state, amendments):
         from .rank_local import restore_rng
 
+        if "hand_smoothness" in amendments:
+            self._amendment_details["hand_smoothness"] = {
+                "from": {HAND_BUDGET_PATH: "actuator_channels"}, "to": {HAND_BUDGET_PATH: amendments["hand_smoothness"]}}
         shard = self._read_shard(state)
         try:
             self._reset_sampler.load_state_dict(shard["target_sampler"])
             self._continuation_pool.load_state_dict(shard["continuation_pool"], rows=self._shard_rows(shard))
-            self._advantage_scale.load_state_dict(state["advantage_scale"])
+            if self._advantage_scale is not None:
+                self._advantage_scale.load_state_dict(state["advantage_scale"])
             restore_rng(shard["rng"], self.device)
             self._rng_origin_seed = int(shard["seed"])
         except Exception as error:
@@ -717,7 +761,8 @@ class AdjustOnTableRunner(StageRunner):
 
     def fresh_state(self):
         state = super().fresh_state()
-        state.update(advantage_scale=copy.deepcopy(self._initial_scale_state))
+        if self._advantage_scale is not None:
+            state.update(advantage_scale=copy.deepcopy(self._initial_scale_state))
         return state
 
     @classmethod
@@ -741,10 +786,13 @@ class AdjustOnTableRunner(StageRunner):
             f"[INFO] Playback AdjustOnTable: shaping arm {tracker.cfg.shaping_arm} (support rule "
             f"{'on' if tracker.support_rule else 'off'}); every episode climbs layout {layout.name}'s ladder of "
             f"{layout.K} rows from the "
-            "row after its start's geometric top (the rows up to it passed unpaid at the reset; row 0 reference S2 held "
-            "0.2 s, then the reference-reachable row): the nested hold rows of a segment held 12 full control "
-            "intervals in parallel and paid at once up to the final-hold row, then C0 -> C at row 11 and the lift rows "
-            "11 ... 11.8 and 12 one after the other, each a 0.2 s window with the hand off the table (the object may "
-            "rest on it) within its height tolerance (5.0 ... 2.2 cm; row 12 1.5 cm at the final band, the success); a "
-            "put-back returns to row 11; 15 s episodes."
+            "row after its start's scanned top (the rows up to it passed unpaid at the reset; A0 the thumb pad and another "
+            "pad held 0.2 s, its confirmation passing the depth rows it meets unpaid; A1 .. A9 and the switch A10 on the "
+            "effective reference depth, the switch passing B0 and the B rows it meets unpaid): the nested hold rows of a "
+            "segment held 12 full control "
+            "intervals in parallel and paid at once up to the final-hold row, whose confirmation starts the lift rows "
+            "11 ... 11.8 and 12 one after the other, each 12 qualifying control intervals counted over the episode (a "
+            "break keeps the count) with the hand off the table (the object may rest on it) within its height "
+            "tolerance (5.0 ... 2.2 cm; row 12 1.5 cm at the final band, the success) and the object centre steady; "
+            "15 s episodes."
         )

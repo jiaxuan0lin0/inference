@@ -1094,11 +1094,9 @@ class TaskStateTracker(ActionTerm):
                 torch.full((count,), float(self.cfg.final_position_tolerance_m), device=device))
 
     def reference_contact_endpoint_scope(self, ids: torch.Tensor):
-        """(kept, certified) of these episodes for the reference-contact guidance's kept endpoint K
-        (core/mdp/reference_contact.py, K11): the episodes whose recall K replaces, and those whose value C has fixed.
-        Contact: none."""
-        none = torch.zeros(len(ids), dtype=torch.bool, device=self.episode_goal_index.device)
-        return none, none.clone()
+        """(N,) bool the episodes whose recall the reference-contact guidance's kept endpoint K replaces
+        (core/mdp/reference_contact.py, K11; until 12-02 also those whose value C had fixed). Contact: none."""
+        return torch.zeros(len(ids), dtype=torch.bool, device=self.episode_goal_index.device)
 
     def goal_pose_error_at(self, object_pose_w: torch.Tensor, palm_pose_w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """:meth:`goal_pose_error` of given object and palm world poses (N, 7) each - the actor's measured reading

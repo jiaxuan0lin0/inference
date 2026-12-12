@@ -59,15 +59,14 @@ class DistributedEmpiricalNormalization(EmpiricalNormalization):
 
 
 class GoalErrorAwareNormalization(DistributedEmpiricalNormalization):
-    """Running normalization whose goal error magnitude and goal progress columns keep their own counts. The columns are
-    ``segment_widths`` consecutive segments (one by default), each ending with its magnitude and progress columns: the
-    critic's simulated policy group and its copies of the actor's measured one (model.normalized_selections) share the
+    """Running normalization whose goal error magnitude columns keep their own count. The columns are
+    ``segment_widths`` consecutive segments (one by default), each ending with its magnitude columns: the critic's
+    simulated policy group and its copies of the actor's measured one (model.normalized_selections) share the
     statistics' layout and counts, every column its own mean and variance. The last ``plain_dim`` columns follow the
     segments (model.normalized_columns) and belong to the general statistics: the general count, their own mean and
-    variance."""
+    variance. (Until 12-08 the policy group ended with two goal progress columns of their own count.)"""
 
-    def __init__(self, shape: int, goal_error_magnitude_dim: int, *, goal_progress_dim: int = 0,
-                 tolerance_statistics_enabled: bool = True, segment_widths=None, plain_dim: int = 0,
+    def __init__(self, shape: int, goal_error_magnitude_dim: int, *, segment_widths=None, plain_dim: int = 0,
                  **kwargs) -> None:
         super().__init__(shape, **kwargs)
         plain = int(plain_dim)
@@ -75,22 +74,16 @@ class GoalErrorAwareNormalization(DistributedEmpiricalNormalization):
         if plain < 0 or sum(widths) + plain != int(shape) or any(width < goal_error_magnitude_dim for width in widths):
             raise ValueError("The normalization segments and plain columns must cover its width, each segment ending "
                              "with the magnitude columns.")
-        general, magnitude, progress, start = [], [], [], 0
+        general, magnitude, start = [], [], 0
         for width in widths:
             end = start + width
             general.append(slice(start, end - goal_error_magnitude_dim))
-            magnitude.append(slice(end - goal_error_magnitude_dim, end - goal_progress_dim))
-            progress.append(slice(end - goal_progress_dim, end))
+            magnitude.append(slice(end - goal_error_magnitude_dim, end))
             start = end
         if plain:
             general.append(slice(start, start + plain))
-        self._segment_columns = (general, magnitude, progress)
-        self.tolerance_statistics_enabled = bool(tolerance_statistics_enabled)
+        self._segment_columns = (general, magnitude)
         self.register_buffer("goal_error_magnitude_count", torch.tensor(0, dtype=torch.long))
-        # The tolerance columns' own count exists with tolerance columns only (a checkpoint buffer).
-        self._tolerance_columns = bool(goal_progress_dim)
-        if self._tolerance_columns:
-            self.register_buffer("goal_progress_count", torch.tensor(0, dtype=torch.long))
 
     @torch.jit.unused
     @torch.no_grad()
@@ -106,11 +99,8 @@ class GoalErrorAwareNormalization(DistributedEmpiricalNormalization):
             batch_count = x.shape[0]
             mean = x.mean(dim=0, keepdim=True)
             variance = x.var(dim=0, unbiased=False, keepdim=True)
-        general, magnitude, progress = self._segment_columns
-        groups = [(general, self.count), (magnitude, self.goal_error_magnitude_count)]
-        if self._tolerance_columns and self.tolerance_statistics_enabled:
-            groups.append((progress, self.goal_progress_count))
-        for segments, count in groups:
+        general, magnitude = self._segment_columns
+        for segments, count in ((general, self.count), (magnitude, self.goal_error_magnitude_count)):
             if self.until is not None and count >= self.until:
                 continue
             if distributed:

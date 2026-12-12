@@ -20,7 +20,6 @@ from manipulation.tasks.functional_grasping.core.mdp.rewards import (
     termination_event_reward,
     any_termination_event_reward,
     TableContactCost,
-    HAND_JOINT_LOAD_COST_WEIGHT_PER_S,
     HandJointLoadCost,
     FeedforwardFightCost,
     hand_command_over_limit_cost,
@@ -29,6 +28,15 @@ from manipulation.tasks.functional_grasping.core.mdp.rewards import (
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
     from isaaclab.managers import RewardTermCfg
+
+
+# AdjustOnTable's weight of HandJointLoadCost [1/s] (the user 12-02: "0.22改成0.01吧"; the other stages keep
+# core/mdp/rewards.HAND_JOINT_LOAD_COST_WEIGHT_PER_S, -0.22). The cost charges every hand joint's (tau / tau_limit)^2,
+# the load of holding the object included, against the user's rule that the support force is never penalized; the
+# lift-gap analysis of T5_nt (logs/analysis/t5nt_lift_gap_20261202) found the losses after B10 mostly contact losses:
+# reference S2 lost in 78 % of the failed C0 windows and 33-40 % of the broken B10 holds, and 38 % of the scripted
+# straight lifts from B10 slipping out of the hand.
+ADJUSTONTABLE_HAND_JOINT_LOAD_COST_WEIGHT_PER_S = -0.01
 
 
 _QUALITY_RECORD_STATE_NAMES = {
@@ -104,11 +112,13 @@ LADDER_MILESTONE_WEIGHT = ROW_PAYMENT
 def ladder_milestone(env: ManagerBasedRLEnv) -> torch.Tensor:
     """The payment units u of this control boundary (task_state.ladder_step's event, formed in the success termination;
     ladder.LadderState.step_payment: a hold-row completion pays the units of every row it confirms (LadderRow.units: a
-    table row 0.5, the final hold 50 / 15), every lift row (11 ... 11.8) 1, row 12 100 / 15 in all spread over its hold
-    window best-so-far
-    (LadderState.pay_strict_hold, the user 11-27: 100 / 12 per new hold step) - the confirmations by the rows' own counts or windows, not the rows a start
-    passed unpaid nor a restore's donor rows), as the rate the reward manager multiplies by the control step - with
-    the weight 15 a table row pays 7.5 (a weight times 1 / dt would pay 7.5 / 60; Codex round 1). A failure step pays none, a time-out step pays what it confirmed (and takes the
+    table row 0.5, the final hold 50 / 15), every lift row (11 ... 11.8) 1, row 12 100 / 15 - each spread over its
+    row's hold steps best-so-far (LadderState.pay_holds; row 12's since 11-27, 100 / 12 per new hold step, every paid
+    row's since 12-07: a table row 7.5 / 12, the final hold 50 / 12, a lift row 15 / 12 per new hold step, the
+    confirmation the rest; a lift row's steps its cumulative count of qualifying intervals since 12-11) - the rows' own
+    counts and their confirmations, not the rows a start passed
+    unpaid, a restore's donor rows, B0 implied by a deeper B row nor A0 held from the start), as the rate the reward
+    manager multiplies by the control step - with the weight 15 a table row pays 7.5 (a weight times 1 / dt would pay 7.5 / 60; Codex round 1). A failure step pays none, a time-out step pays what it confirmed (and takes the
     time-out cost). Paid rows stay paid on every ending (a clawback would put the whole climb at risk on every attempt;
     the failure keeps its own price: -5 and the balanced tail). The event happens whatever this term's weight (it is
     no reward state)."""
@@ -126,6 +136,16 @@ def table_force_excess_cost(env: ManagerBasedRLEnv) -> torch.Tensor:
     tracker = get_task_state(env)
     tracker.sync_latest()
     return tracker.table_force_excess.step_excess
+
+
+def lift_return_drop_cost(env: ManagerBasedRLEnv) -> torch.Tensor:
+    """The return / drop charge of the control step (lift.py; the user 12-07): 1 per charged RETURN (the lifted object
+    back on the table for 50 ms) and 1 per DROP (the lifted object off the table without robot contact for 50 ms, once
+    per lift), in either phase, as the rate the reward manager multiplies by the control step (weight -1: 1 money per
+    event)."""
+    tracker = get_task_state(env)
+    tracker.sync_latest()
+    return transition_value_to_rate(env, tracker.lift.step_charge)
 
 
 class HandObjectForceCost(ManagerTermBase):
@@ -166,7 +186,7 @@ class FallClawback(ManagerTermBase):
     max(S, 0) - a fall never adds money when the costs dominate - and sets the step's fixed charge to the arm's
     ``fall_price`` whatever ending prices fired (FALL_CLAWBACK_PRICES: an out-of-bounds ending on the time limit's step,
     or with an overload, pays one price): the episode nets min(S, 0) - fall_price (+ the balanced tail, <= 0). A
-    time-out alone, a success or a put-back never claws back. S is also the critic's signed balance
+    time-out alone or a success never claws back. S is also the critic's signed balance
     (tracker.fall_clawback_balance, the fall_clawback_context group). The last reward term (it reads the earlier terms'
     values of this step), weight 1, returns the step's value / dt. In an arm without the claw-back it returns 0 and keeps
     nothing. Batched over the environments, no host synchronisation."""
@@ -234,11 +254,14 @@ class AdjustOnTableRewardsCfg:
     success_hold_record: RewTerm | None = RewTerm(func=ContactRecordReward, weight=2.0, params={'milestone': 'success_hold'})
     table_contact_cost: RewTerm | None = RewTerm(func=TableContactCost, weight=-1.0)
     table_force_excess_cost: RewTerm | None = RewTerm(func=table_force_excess_cost, weight=-TABLE_FORCE_EXCESS_COST_RATE)
-    hand_joint_load_cost: RewTerm | None = RewTerm(func=HandJointLoadCost, weight=HAND_JOINT_LOAD_COST_WEIGHT_PER_S)
+    hand_joint_load_cost: RewTerm | None = RewTerm(func=HandJointLoadCost,
+                                                   weight=ADJUSTONTABLE_HAND_JOINT_LOAD_COST_WEIGHT_PER_S)
     hand_command_over_limit_cost: RewTerm | None = RewTerm(func=hand_command_over_limit_cost, weight=-0.15)
     overload: RewTerm | None = RewTerm(func=any_termination_event_reward, weight=-5.0, params={'term_names': ('hand_table_overload', 'hand_object_overload')})
     # The per-body hand/object soft cost (object_safety.py; the user 11-27).
     hand_object_force_cost: RewTerm = RewTerm(func=HandObjectForceCost, weight=-1.0)
+    # The return / drop charge (lift.py; the user 12-07): 1 per RETURN after a lift and 1 per DROP, both phases.
+    lift_return_drop_cost: RewTerm = RewTerm(func=lift_return_drop_cost, weight=-1.0)
     # The ladder's milestone: 15 per payment unit (every confirmed row its flat units; ladder.py).
     ladder_milestone: RewTerm = RewTerm(func=ladder_milestone, weight=LADDER_MILESTONE_WEIGHT)
     time_out: RewTerm | None = RewTerm(func=termination_event_reward, weight=-5.0, params={'term_name': 'time_out'})
@@ -256,23 +279,19 @@ class AdjustOnTableRewardsCfg:
     reference_recall_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0,
                                                  params={"term": "reference_recall_progress"})
     finger_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "finger_progress"})
-    seated_depth_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0,
-                                             params={"term": "seated_depth_progress"})
+    # The approach excess beyond 90 deg, a two-way level at 20 / rad like the contact hold (the user 12-02).
     approach_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "approach_progress"})
+    # The reference hand's live depth below the table top, a two-way level at 80 / m, open off the table (the user 12-03).
+    depth_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "depth_progress"})
     contact_hold_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0,
                                              params={"term": "contact_hold_progress"})
-    # The reachability duration (the user 11-30): the run of intervals with D_s <= 0 and the object supported, on the
-    # table, before 8.1 is confirmed.
-    reach_duration_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0,
-                                               params={"term": "reach_duration_progress"})
-    # The reference hold duration (the user 11-29): the run of intervals that qualify row 8.1, before it is confirmed.
-    reference_hold_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0,
-                                               params={"term": "reference_hold_progress"})
+    # Until 12-02 also the reachability guidance (the seated depth, the reachability duration and the switch hold),
+    # removed with the depth rows and the switch by the user.
     # The lift (the user 11-30, experiment 2's height guidance normalised; best_progress.py): the best-so-far height
-    # error |z - T| / dH at 15 per full rise from C through rows 11 .. 12 (cleared by a 2.5 cm regress or a put-back),
-    # and the first C's certificate (7.5 once). No table-return cost (the user 11-30: "主流工作都没有这一项").
+    # error |z - T| / dH at 15 per full rise from B10's confirmation through rows 11 .. 12 (cleared by a 2.5 cm regress;
+    # until 12-11 also by a put-back with any regress). No table-return cost (the user 11-30: "主流工作都没有这一项"). Until 12-02 also the first C's
+    # certificate (7.5 once), removed with C by the user.
     height_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "height_progress"})
-    lift_certificate: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "lift_certificate"})
     kept_progress: RewTerm = RewTerm(func=BestProgressReward, weight=1.0, params={"term": "kept_progress"})
     # The table region level (the user 11-30; best_progress.TABLE_REGION_RATE at the region's centre): the object kept
     # in the table's working region during the table phase.
@@ -281,7 +300,9 @@ class AdjustOnTableRewardsCfg:
     # user (LIFT_SUPPORT.md: both paid for leaving the table entirely).
     # The balanced failure settlement (core/mdp/balanced_failure.py) instead of arm D's fixed 2/s tail (user 11-06:
     # "adjustontable也可以带上平衡版奖励，然后之前那个提前失败结束扣的那项应该就没了吧"); last, after every *_cost term.
+    # delta 0.49/s (user 12-11, option C; until then the 60 Hz break-even 5 (1 - gamma) / (dt gamma) = 0.6012/s).
     balanced_failure_tail: RewTerm = RewTerm(func=BalancedFailureTail, weight=1.0,
-                                            params={"update_steps": 16, "initial_g": 0.0, "initial_cost_rate": 1.6})
+                                            params={"update_steps": 16, "initial_g": 0.0, "initial_cost_rate": 1.6,
+                                                    "delta": 0.49})
     # Arm B's claw-back (FallClawback; 0 in the other arms): the last term.
     fall_clawback: RewTerm = RewTerm(func=FallClawback, weight=1.0)

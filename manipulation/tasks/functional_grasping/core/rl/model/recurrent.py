@@ -2,7 +2,9 @@
 experiments/aot_contact81_r1only_r16e2/recurrent_model.py, on the current model).
 
 The LSTM reads the fused observation (core/rl/model/model.py: the normalized policy columns and the raw tail groups,
-the frozen object shape and the actor's hand-object geometry among them). Its output h_t, then the bypass groups (inputs that skip the
+the frozen object shape and the actor's hand-object geometry among them). Its output h_t through a LayerNorm with an
+elementwise affine (recurrent_output_layer_norm; rl_games' recurrent ``layer_norm: True``, the DeXtreme / DexPBT / SAPG
+lineage; the carried memory h, c stays the LSTM's own), then the bypass groups (inputs that skip the
 recurrence: AdjustOnTable's critic-only contact memory) and, under SAPG (core/rl/sapg.py), the policy block embedding
 form the heads' input. The actor and the critic each append their own block table after the recurrence, so the encoder
 and the memory are shared by every block and depend on the observation history only: every lane carries one memory
@@ -27,7 +29,8 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
 
     def __init__(self, obs: TensorDict, obs_groups: dict[str, list[str]], obs_set: str, output_dim: int, *,
                  recurrent_hidden_size: int = 1024, recurrent_num_layers: int = 1,
-                 recurrent_sequence_length: int = SEQUENCE_LENGTH, recurrent_bypass_groups=(), **kwargs) -> None:
+                 recurrent_sequence_length: int = SEQUENCE_LENGTH, recurrent_bypass_groups=(),
+                 recurrent_output_layer_norm: bool = True, **kwargs) -> None:
         if type(recurrent_hidden_size) is not int or recurrent_hidden_size < 1:
             raise ValueError("recurrent_hidden_size must be a positive integer")
         if recurrent_num_layers != 1 or recurrent_sequence_length != SEQUENCE_LENGTH:
@@ -48,6 +51,7 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         self.recurrent_sequence_length = recurrent_sequence_length
         self.recurrent_bypass_groups = bypass
         self.recurrent_bypass_dim = sum(int(obs[group].shape[-1]) for group in bypass)
+        self.recurrent_output_layer_norm = recurrent_output_layer_norm
         # The base sees only the recurrence's inputs (and strips the block group itself).
         super().__init__(obs, {**obs_groups, obs_set: [group for group in groups if group not in bypass]}, obs_set,
                          output_dim, **kwargs)
@@ -59,9 +63,13 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
     # -- construction ------------------------------------------------------------------------------------------------
     def _build_trunk(self) -> None:
         self.lstm = nn.LSTM(self._fused_dim(), self.recurrent_hidden_size, self.recurrent_num_layers)
+        # The heads read LayerNorm(h_t) (12-09). Its construction draws no random numbers (weight 1, bias 0), so every
+        # other parameter's draw is the same with and without it.
+        self.recurrent_output_norm = (nn.LayerNorm(self.recurrent_hidden_size) if self.recurrent_output_layer_norm
+                                      else None)
 
     def _fused_input_weight(self) -> Tensor:
-        # Contact starts the inactive goal-progress columns neutral; with recurrence they belong to the LSTM input.
+        # Contact starts the inactive context columns neutral; with recurrence they belong to the LSTM input.
         return self.lstm.weight_ih_l0
 
     def _get_latent_dim(self) -> int:
@@ -75,7 +83,8 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         contract = {"kind": RECURRENT_KIND, "hidden_size": self.recurrent_hidden_size,
                     "layers": self.recurrent_num_layers, "tbptt_steps": self.recurrent_sequence_length,
                     "bypass_groups": list(self.recurrent_bypass_groups),
-                    "std": "none_state_independent_block_vector" if self.conditional_std_enabled else None}
+                    "std": "none_state_independent_block_vector" if self.conditional_std_enabled else None,
+                    "output_norm": None if self.recurrent_output_norm is None else "layer_norm_affine"}
         if self.policy_block_group is not None:
             contract["policy_block_embedding"] = "after_recurrence"
         return contract
@@ -148,6 +157,11 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         finally:
             self.lstm.training = training
 
+    def _recurrent_output(self, out: Tensor) -> Tensor:
+        """The heads' view of the LSTM output h_t: LayerNorm(h_t), or h_t itself without the norm. The memory carried to
+        the next step (h, c) is never normalized."""
+        return out if self.recurrent_output_norm is None else self.recurrent_output_norm(out)
+
     def _head_latent(self, hidden: Tensor, obs: TensorDict) -> Tensor:
         parts = [hidden]
         parts += [obs[group].detach().to(hidden) for group in self.recurrent_bypass_groups]
@@ -178,7 +192,7 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         fused = valid.new_zeros(*masks.shape, valid.shape[-1])
         fused[index] = valid
         out, _ = self._run_lstm(fused, tuple(value.detach() for value in hidden_state))
-        return out
+        return self._recurrent_output(out)
 
     def get_latent(self, obs: TensorDict, masks: Tensor | None = None, hidden_state=None) -> Tensor:
         if masks is not None:
@@ -195,7 +209,7 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         out, next_state = self._run_lstm(self._features(obs).unsqueeze(0), state)
         if hidden_state is None:
             self._memory = next_state
-        return self._head_latent(out.squeeze(0), obs)
+        return self._head_latent(self._recurrent_output(out.squeeze(0)), obs)
 
     def forward(self, obs: TensorDict, masks: Tensor | None = None, hidden_state=None,
                 stochastic_output: bool = False) -> Tensor:
@@ -229,7 +243,7 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         """One step of the policy mean from the memory ``state`` (the smoothness lanes' own, independent of the training
         lanes'): the deterministic action and the next memory; never advances the rollout memory."""
         out, next_state = self._run_lstm(self._features(obs).unsqueeze(0), state)
-        mean = self.mean_output(self._head_latent(out.squeeze(0), obs), obs)
+        mean = self.mean_output(self._head_latent(self._recurrent_output(out.squeeze(0)), obs), obs)
         return self.distribution.deterministic_output(mean), next_state
 
     def policy_stats_sequence(self, obs: TensorDict, hidden_state, valid: Tensor | None = None):
@@ -255,8 +269,12 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
                     out, proposed = self._run_lstm(features[step:step + 1], state)
                     mask = valid[step].reshape(1, -1, 1)
                     state = tuple(torch.where(mask, new, old) for new, old in zip(proposed, state))
-                    outputs.append(torch.where(mask, out, 0.0))
-        return self._head_latent(torch.cat(outputs), obs)
+                    outputs.append(out)
+        # The output norm once over all steps; an invalid step's output is zero (after the norm, which maps zero to its bias).
+        out = self._recurrent_output(torch.cat(outputs))
+        if valid is not None:
+            out = torch.where(valid.reshape(len(features), -1, 1), out, 0.0)
+        return self._head_latent(out, obs)
 
 
 __all__ = ["RECURRENT_KIND", "RecurrentPointNetModel"]

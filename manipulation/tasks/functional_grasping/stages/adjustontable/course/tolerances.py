@@ -27,7 +27,7 @@ LIFT_FULL_RISE_M = 0.30
 COURSE_REFERENCE_POSITION_M = 0.2
 COURSE_REFERENCE_ROTATION_RAD = math.pi
 # The palm's final band (the task state's finals, AdjustOnTableTaskStateCfg; the final-hold, lift and strict rows' palm
-# limits, the hold rows geometric from them, C0 / P at the same band): 2 cm / 10 deg since 11-25 (the user, after arm R2
+# limits, the hold rows geometric from them; until 12-02 also C0 / P): 2 cm / 10 deg since 11-25 (the user, after arm R2
 # of the lift-fix line: the object-pose sensing - a per-episode bias up to 5 mm / 2-3 deg and about 1 cm / 5 deg of
 # jitter - takes 50-60 % of the 1 cm / 5 deg band the gates judge on the simulated truth; "手掌位置和旋转没问题", the pads
 # stay). Until 11-25 1 cm / 5 deg. The pose potential's own scales stay (potential.POSTLIFT_POTENTIAL_SCALES: 1 cm / 5 deg).
@@ -37,7 +37,7 @@ PALM_FINAL_ROTATION_RAD = math.radians(10.0)
 # reference above - band 1 0.02 x 10 ** 0.9 = 15.89 cm, band 10 this final.
 PAD_FINAL_POSITION_M = 0.02
 # The pads' final angle band [rad] (the pad link rotation in the object frame): 25 deg, the geometric band's final and THE
-# one place of it (CourseToleranceBounds.final_node_rotation_rad, the final-band and preparation gates,
+# one place of it (CourseToleranceBounds.final_node_rotation_rad, the final-band gates (until 12-02 also C0's),
 # FinalBandNodeProgress, the recorded strings). Until 11-25 (plan B) the per-band table 40 / 32 / 25 deg at bands 8 / 9 /
 # 10 and pi below; until 11-24 geometric 10 deg x 18 ** (1 - s / 10).
 PAD_FINAL_ROTATION_RAD = math.radians(25.0)
@@ -109,8 +109,8 @@ def band_size(final: float, reference: float, exponent: torch.Tensor) -> torch.T
 
 def final_stage_mask(curriculum_level: torch.Tensor) -> torch.Tensor:
     """The lift and strict rows (their regime level, ladder.LadderRow.level: FINAL_STAGE_TICK, FINAL_STRICT_TICK on the
-    old level grid): C0 with the direction and same-side conditions, then C and the canonical-final-grasp hold window
-    (lift.py; the strict row's at the episode's height)."""
+    old level grid): the canonical-final-grasp hold windows from B10's confirmation (lift.py; the strict row's at the
+    episode's height; until 12-02 C0 with the direction and same-side conditions, then C, first)."""
     return torch.isfinite(curriculum_level) & (curriculum_level * TICKS_PER_LEVEL >= FINAL_STAGE_TICK - 0.01)
 
 

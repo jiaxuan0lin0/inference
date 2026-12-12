@@ -362,7 +362,97 @@ from dataclasses import dataclass
 # per physics tick the measured table force's excess above 20 N at the most-pressing hand or arm / bracket body, the
 # control step's mean, 0.075 / (N s) (rewards.table_force_excess_cost); the 100 N EMA backstop unchanged. Fresh training
 # only.
-CHECKPOINT_SCHEMA_VERSION = 151
+# 152 (12-02, feat/reach-redesign-20261202 on main c71c5c6c9; the user 12-02: reference reachability redesigned from
+# scratch, step one): layout T without the depth rows A1 .. A9 and the switch A10 (K = 18: A0, B0, B1 .. B9, B10, the
+# lift rows and 12); A0's confirmation passes B0 and anchors the B rows its interval meets, unpaid, and installs ladder
+# B's guidance unpaid; the native start scan: reachable (D* <= 5 mm, valid, supported) the highest B row its palm and pad
+# bands meet, else A0 passed, otherwise A0; every reachability guidance removed (the seated depth, the approach excess,
+# the reachability duration and the switch hold, their clocks, critic columns and pool column; codec v32); the critic's
+# ladder_context without the depth progress; interval column 4 (D*) removed; COUNTING_POLICY v15. Fresh training only.
+# 153 (12-02, the same branch; the user 12-02): the FR3 start table v7 (approach <= 90 deg; near / hover by mode); no
+# lift permission C0 / C / P, no certificate term, no direction condition and no same-side rule R - B10's confirmation
+# starts the lift (the rise T - z_obj there, the height record unpaid there), the lift windows judge no contact, a
+# put-back returns to row 11 with nothing to re-earn; the critic's lift_context 10 -> 8 columns; the lift rows' palm
+# rotation 30 deg loose and airborne pad bands (3 cm / 50 deg loose); the record reset's worse rebase charged at the
+# entered row's rate; the approach excess back as a two-way level beyond 90 deg (its best-progress critic columns);
+# codec v33. Fresh training only.
+# 154 (12-03, the same branch; the user 12-03): the reference hand's live depth back as a two-way best-progress level
+# at 80 / m (its own term depth_progress, open off the table; its best-progress critic columns); the original FR3 start
+# table again (main's, no 90 deg approach rule; 153's v7 table reverted), the approach excess's 90 deg cone its own
+# constant. Fresh training only.
+# 155 (12-03, the same branch; the user 12-03): the finger quantities (finger_progress) settle as two-way levels,
+# uncoupled, at the B9 -> B10 frontier (step-start row the final hold), best-so-far records elsewhere; the palm unchanged.
+# Fresh training only.
+# 156 (12-07, feat/next-run-ladderA-20261207; the user 12-07): layout T's ladder A back (A0, the depth rows A1 .. A9,
+# the switch A10; K = 28), the finger guidance installed at the switch; the ladder context's depth progress column back;
+# the approach-excess cone 100 deg; every paid row's payment spread over its hold steps (the ladder milestone reward).
+# Fresh training only.
+# 157 (12-07, feat/next-run-depthbsf-20261207; the user 12-07): the live depth and the approach excess take T5's seated
+# depth / approach semantics - best-so-far records frozen off the table (the depth never reset, the approach rebased at
+# new highs and open only while the depth's record is above 0) - instead of two-way levels. Fresh training only.
+# 158 (12-08, feat/actor-drop-age-progress-20261208 on 157; the user 12-08: "这个不是给到critic吗，我从来没有同意给actor"):
+# the delivered object pose's age leaves every actor's policy group (FR3 194 columns, floating hand 175; an actor input
+# since 38 on Claude's proposal, never approved by the user); the critic reads it once, as the sensing context's column
+# object_pose_age_s (38 columns, before the hold mask). Fresh training only.
+# 159 (12-08, the same branch on 158; the user 12-08): the goal progress (2 columns) leaves every actor's policy
+# group (FR3 192 columns, floating hand 173): a fixed rescale of the goal error magnitude since 10-28. The critic reads
+# it once, of the simulated state, as its own group goal_progress (AdjustOnTable and Grasp; running-normalized as a
+# plain column); the policy normalizer has no goal progress segment or count (goal_progress_count). Fresh training
+# only.
+# 160 (12-08, the same branch on 159; the user 12-08): the D2 split head's network reads the detached actor latent and,
+# per hand joint, only the split state's p and f (2 x 22 = 44 columns, the hand_split group's leading feature blocks;
+# 110 until now). f_max is a per-joint constant, and p_lo / p_hi are the measured joint against its fixed command
+# bounds, already in the actor's proprioception. The hand_split group keeps its 110 columns: the analytic ownership
+# split still reads all five features. The D2 contract records the head input layout. Fresh training only.
+# 161 (exp/pair-20261209, the actorin B10-lag pair): the training contract records the parameters a fresh run started
+# from (training.initialization: agent.init_donor and its load, core/rl/init_donor.py); not a resume condition.
+# 162 (exp/lstm-ln-20261209, 12-09): the recurrent heads read LayerNorm(h_t) with an elementwise affine
+# (recurrent_output_layer_norm, model.recurrent.output_norm and the head layout's encoder record it; rl_games' recurrent
+# layer_norm); the carried LSTM memory is unchanged. A donor without the norm leaves it at weight 1, bias 0. Fresh
+# training only.
+# 163 (exp/lstm-wd-20261210, 12-10): agent.actor_lstm_weight_decay / critic_lstm_weight_decay - decoupled (AdamW) decay
+# of a role's LSTM matrices in its own optimizer group actor_lstm / critic_lstm (appended when > 0);
+# training.recurrent_ppo records lstm_weight_decay and the optimizer groups. Fresh training only.
+# 165 (exp/rlg-ln-wd-20261210, 12-10; 164 is the weight decay without the LayerNorm): agent.algorithm.kl_schedule -
+# "epoch_mean" moves the actor's rate once per epoch on the ranks' mean epoch KL (rl_games' AdaptiveScheduler,
+# SimToolReal: threshold, start rate, bounds as fields); training.recurrent_ppo.kl_schedule records it ("minibatch":
+# rsl_rl's rule, unchanged); agent.algorithm.bounds_loss_coef / bounds_loss_soft_bound - rl_games' bound loss on the
+# hand's mean latents, recorded as training.recurrent_ppo.bounds_loss. Fresh training only.
+# 165 also (exp/rootcause-advscale-20261210, 12-10; the 12-09 switch c52465295 on this line): agent.advantage_scale.enabled.
+# No bump: with the scale on, the checkpoint and its contract are unchanged; without it the contract's
+# training.advantage_scale is kind "none" and the state has no advantage_scale section, so either kind of run refuses
+# the other's checkpoint on the contract.
+# 166 (exp/clip-bounds-20261211, 12-11): the one-dimensional action map is a clip to [-1, 1] (the hand's 44 commands /
+# 22 D2 net drives and the FR3 arm's 7 requests; the sqrt map g before): PPO scores the unclipped latent with the plain
+# Gaussian density and entropy (distribution ids clipped_scalar_gaussian / d2_net_clipped_scalar_gaussian); the bounds
+# loss covers the arm and the hand (global term beyond 1.1, plus the state term on the chain's discards, the
+# command_chain observation group; agent.algorithm.bounds_loss_state_coef / _state_allowance); the hand over-limit cost
+# no longer charges its range and feed-forward range parts (metered only). A checkpoint of the sqrt map is not resumable.
+# 167 (exp/clip-bounds-20261211, the user 12-11): no force unloading - AdjustOnTable's hand and arm terms are the plain
+# SharpaMITAction / FR3JointDeltaAction (the fingers' feed-forward unloading above 25 N object / 20 N table force and the
+# arm's table retreat above 20 N removed, with their Metrics/ff_unload/* logs and the hand_unloading resume amendment);
+# the hand's feed-forward discard is the plain clip's; the command_chain group loses its unloading-finger and pressing
+# columns (88). The soft cost, the table force cost and every backstop / safety ending are unchanged.
+# 168 (exp/clip-bounds-20261211, the user 12-11): the exploration std starts at 0.6 on the arm and on the hand's net
+# drives in every block (an init donor's std table is not taken; shared.exploration.initial_std, training.initialization
+# configured entries) and is capped at 1 (log std <= 0 by an in-place projection after every optimizer step;
+# shared.exploration.log_std_bounds); SAPG's entropy ladder is one per channel (sapg.entropy_ladder_arm 7e-4 / 5.4e-4 /
+# 3.7e-4 / 2.6e-4, entropy_ladder_hand 4e-4 / 3.4e-4 / 2.5e-4 / 1.8e-4 by default, launch-overridable; per row the sum
+# over action groups of the block's channel coefficient times the group's entropy); the balanced failure surcharge starts
+# above delta 0.49/s in AdjustOnTable (the term's param delta, recorded; Contact keeps the 60 Hz break-even 0.6012/s).
+# 169 (exp/lift-cumulative-hold-20261211, the user 12-11): the lift rows 11 ... 11.8 and 12 count their qualifying
+# control intervals over the episode (every physics tick qualifying; a break keeps the count; 12 pass the row, each
+# paying its total / 12; counting policy v17), the palm's steadiness replaced by the object root's (a 49-tick ring within
+# 1 cm of its oldest, full and finite), the put-back (back to row 11) and its claw-back trigger removed (its detector
+# releases the slip's reference only); the critic's lift_context keeps 9 columns (the two row counts in place of the
+# window runs, the object drift in place of the put-back run) and ladder_context's count column reads the current lift
+# row's count on the lift rows. Fresh training only.
+# 170 (the same branch, the user 12-11 evening): the object root's steadiness anchored at the first tick of the current
+# run of ticks meeting the rest of the qualification (at most its last 48 and the current), the old windows' anchor, in
+# place of a trailing full 49-tick ring - a run's first interval counts. Fresh training only.
+# 171 (the same branch, the user 12-11 night): no steadiness condition at the lift rows 11 ... 12 (the object ring, its
+# drift and the critic's drift column removed): within the tolerances is the hold. Fresh training only.
+CHECKPOINT_SCHEMA_VERSION = 171
 INFOS_KEY = "functional_grasping"
 UPSTREAM_KEYS = ("actor_state_dict", "critic_state_dict", "optimizer_state_dict", "iter", "infos")
 CORE_STATE_SECTIONS = ("target_sampler", "hand_command_smoothness")

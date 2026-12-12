@@ -110,7 +110,8 @@ class ContinuationPool:
     # (layout, row names, palm_points) unchanged.
     # v20 (11-26, exp/fr3-pland-int-20261126: stage 2's v19 + PLAN_D): the ladder layouts with the reference-reachable
     # row and P (B 15 rows, A 24); a candidate is a boundary that paid (one frame
-    # however many rows it paid at once), donor_h at most the final hold, so a restore can start at P.
+    # however many rows it paid at once), donor_h at most the final hold, so a restore can start at P. 12-02 (codec v33,
+    # no C): no frame from B10's confirmation on, so donor_h lies below the final hold.
     VERSION = 20
     YIELDS = ('final_successes', 'candidates', 'milestone_candidates', 'staging_rejected', 'admitted')
     # A recurrent policy's burn-in history and replay (burn_in.BurnIn, _allocate_recorder); None for a feed-forward one.
@@ -308,9 +309,10 @@ class ContinuationPool:
     def _milestone(self, ids):
         """(k,) whether these lanes' latest control boundary paid a row up to the final-hold row without a failure (the
         ladder's step fields; plan C 4.5: a row the start passes or a restore inherits is no candidate; layout T: nor a
-        row passed unpaid - A0 held from the start, the anchors -, Codex round 5)."""
+        row passed unpaid - A0 held from the start, the anchors -, Codex round 5; the rows paid for the first time, since
+        12-07 the step payment also pays the hold steps before a confirmation)."""
         ladder = self.state_codec.tracker.ladder
-        return ((ladder.step_payment[ids] > 0) & (ladder.h[ids] <= self.final_hold_row)
+        return ((ladder.step_fresh_paid[ids] > 0) & (ladder.h[ids] <= self.final_hold_row)
                 & ~ladder.step_failed[ids])
 
     def _record_frames(self, ids, slots, active, milestone):
@@ -368,8 +370,8 @@ class ContinuationPool:
         self.source_steps += torch.stack((self.training - pool, pool)).float()
         rows = len(self.record_ids)
         slots = torch.arange(rows, device=self.device)
-        # No frame from C on (lift.py; band 11's prepared latch: the C -> P interval's state is no codec column), none
-        # after the episode's first lift-off (the carry: no stored state is airborne).
+        # No frame from B10's confirmation on (the lift's rise is bound there and is no codec column; until 12-02 from
+        # C on), none after the episode's first lift-off (the carry: no stored state is airborne) or while LIFTED.
         burn_in = self.burn_in
         if burn_in is not None:
             burn_in.begin_step(self.alg.transition.hidden_states, self.alg.storage.step == 0)
@@ -392,11 +394,14 @@ class ContinuationPool:
         self._candidate_audit[:, 2].index_add_(0, row, (milestone & tracker.lift.lifted_off[ids]).to(torch.float64))
 
     def _frame_allowed(self, ids):
-        """(k,) whether these episodes' current state may be recorded: before the episode's first C (T not stored: a
-        put-back revokes C but keeps T, so a resting post-C frame stays out; Codex review 3 #2), not after the first
-        lift-off."""
+        """(k,) whether these episodes' current state may be recorded: before B10's confirmation (h below the final-hold
+        row: the lift has not started - its rise is bound there, so a restore never starts in the lift; h never falls
+        back below a lift row, so a resting post-B10 frame stays out; until 12-02 before the episode's first C, Codex
+        review 3 #2), not after the first lift-off and not while the return / drop charge's LIFTED latch is set (the
+        lift state restarts at a restore: lift.py)."""
         tracker = self.state_codec.tracker
-        return ~tracker.lift.target_stored[ids] & ~tracker.lift.lifted_off[ids]
+        lift = tracker.lift
+        return (tracker.ladder.h[ids] < self.final_hold_row) & ~(lift.lifted_off[ids] | lift.lifted[ids])
 
     def _success(self, ids):
         """The ending episodes' final success (the strict row confirmed without a failure; the ladder's snapshot)."""
@@ -559,8 +564,9 @@ class ContinuationPool:
         self.env.scene.write_data_to_sim()
         self.env.sim.forward()
         # A new 15 s practice episode continuing the donor (plan C 3.3): h0 = the frame's donor_h - every row the donor
-        # passed stays passed and is not paid again; a final-hold donor restores at the lift row with C0 / C / P and the
-        # hold windows from its physics -, bound before the node terms and the best-so-far install below read the row.
+        # passed stays passed and is not paid again; a donor lies below B10's confirmation (_frame_allowed), so a
+        # restore never starts in the lift -, bound before the node terms and the best-so-far install below read the
+        # row.
         donor_h = self.pool.donor_h[rows]
         tracker.start_ladder(selected, START_SOURCE_POOL, donor_h=donor_h)
         tracker.refresh_target_cache()

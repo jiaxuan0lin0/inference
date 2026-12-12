@@ -30,22 +30,23 @@ composed asset's - and the mount of robots/fr3_sharpa_geometry), in two sets:
             hull of (the grasp's points + its placed shared points): the minimum of a linear function over the union is
             attained at one of that hull's vertices, so (shared + grasp) gives the whole hand's minimum exactly.
 
-The approach angle (the user 11-27): the reference hand's approach direction - FR3 link8's +z, ``approach_axis_palm``
-in the palm frame (the palm normal, C_MC +x) - placed by the target's reference palm pose (``approach`` (T, 3) in
-the object frame, a_obj = R_palm a_palm, at load) and turned by the object's live orientation: its angle from straight
-down arccos(-(R(q) a_obj)_z). A lift translates the object and keeps the angle; only a turn changes it. It feeds the
-best-so-far approach excess max(0, angle - APPROACH_CONE_RAD) (best_progress.py). Until 11-27 the reference-reachable
-row also required it within the cone (D inside the cone, +inf outside); no row judges it since.
+The approach angle (the user 11-27; 12-02 "可达引导的角度我想要留着，改成引导到90度"): the reference hand's approach
+direction - FR3 link8's +z in the palm frame (``approach_axis_palm``: the palm normal, C_MC +x) - placed by the
+target's reference palm pose (``approach`` (T, 3) in the object frame, a_obj = R_palm a_palm, at load) and turned by
+the object's live orientation: its angle from straight down arccos(-(R(q) a_obj)_z). A lift translates the object and
+keeps the angle; only a turn changes it. It feeds the approach excess max(0, angle - APPROACH_CONE_RAD), a two-way level
+(best_progress.py); a start whose reference approaches beyond the cone (100 deg; the user 12-07, T5's again; 12-02 ..
+12-07 90 deg) installs its excess unpaid, and turning toward the cone pays (the user 12-03: the original FR3 starts
+again, no start-table approach rule). Until 12-02 the excess was a best-so-far record gated by the seated depth; until
+11-27 the reference-reachable row also required the angle within the cone.
 
 Two depths read h. The LIVE depth D = max(0, -h) (``live_depth``; the user 11-30): the reference hand at the object's
-current pose below the table top - the reachability condition (ladder.reachable_interval: row 8.1 with its palm band 8,
-the two duration runs) and the start scan. A lift lowers it, so it is never guidance: the palm band 8 of row 8.1 puts
-the actual hand at the reference when it counts (a side pinch that lifts the object far from the reference does not),
-and an object held up by the hand at the reference grasp is reachable. The SEATED depth D_s = max(0, gap - h)
-(``seated_depth``; the user 11-27): the depth were the object set down as it is now - orientation-only (lift-, yaw- and
-translation-invariant), the best-so-far seated-depth guidance's quantity (best_progress.py; lifting earns nothing).
-From 11-27 to 11-30 the reachability row judged D_s (an object held up by the hand at the reference - a plate resting on
-the reference fingers - read as unreachable).
+current pose below the table top. The SEATED depth D_s = max(0, gap - h) (``seated_depth``; the user 11-27): the depth
+were the object set down as it is now - orientation-only (lift-, yaw- and translation-invariant). Both feed the
+effective depth D* (``effective_depth``): the native start scan's reachability (ladder.start_top) and the critic's reach
+closeness. Since 12-03 the live depth D is also a two-way best-progress level (best_progress.py, its own term
+depth_progress, open off the table; the user 12-03); no row judges a depth since 12-02 (until then the depth rows, the
+switch, the reachability duration and the seated-depth guidance, which stays removed).
 
 The per-tick term is part of the node launch (hand_nodes.hand_node_terms: one thread per environment, one pass over the
 shared points at the composed palm pose and over its grasp's points): the signed height h only (both depths read it);
@@ -71,8 +72,9 @@ wp.init()
 wp.set_module_options({"fuse_fp": False, "enable_backward": False})
 
 PALM_BODY = "right_hand_C_MC"
-# The approach cone (the user 11-27: 100 deg from straight down): the best-so-far approach excess pays the angle beyond
-# it (until 11-27 also the reference-reachable row's requirement).
+# The approach cone (the user 12-07: T5's 100 deg again; 11-27 .. 12-02 100 deg, 12-02 .. 12-07 90 deg - "改成引导到90度"):
+# the approach excess pays the angle beyond it. Its own constant since 12-03 (the original FR3 starts again: no
+# start-table approach limit).
 APPROACH_CONE_RAD = math.radians(100.0)
 REFERENCE_DEPTH_RULE = {
     "kind": "reference_hand_depth_below_the_table_top_at_the_live_object_pose",
@@ -85,10 +87,10 @@ REFERENCE_DEPTH_RULE = {
     "grasp": "the_other_hand_bodies_hull_vertices_by_the_hull_files_joint_tree_in_the_object_frame_per_distinct_"
              "reference_palm_pose_and_joints_kept_where_vertices_of_the_convex_hull_with_the_placed_shared_points",
     "approach": ("fr3_link8_plus_z_in_the_palm_frame_by_the_reference_palm_pose_angle_arccos_minus_world_z_of_the_"
-                 "live_object_rotation_the_best_so_far_excess_beyond_the_cone_no_requirement"),
-    "seated": ("D_s_max_0_gap_minus_h_the_objects_lowest_hull_point_gap_and_the_reference_hands_h_signed_the_seated_"
-               "depth_guidance"),
-    "live": "D_max_0_minus_h_at_the_live_object_pose_the_reachability_condition_and_the_start_scan",
+                 "live_object_rotation_the_two_way_approach_excess_beyond_the_cone_no_requirement"),
+    "seated": "D_s_max_0_gap_minus_h_the_objects_lowest_hull_point_gap_and_the_reference_hands_h_signed",
+    "live": "D_max_0_minus_h_at_the_live_object_pose",
+    "readers": "the_effective_depth_d_star_of_the_native_start_scan_and_the_critics_reach_closeness_no_row_no_reward",
 }
 
 
@@ -133,7 +135,8 @@ def shared_point_sources_palm() -> np.ndarray:
 
 def approach_axis_palm() -> np.ndarray:
     """(3,) float64 the reference hand's approach direction in the palm (C_MC) frame: FR3 link8's +z through the mount
-    (geometry.mount_transform: link8 -> C_MC, x8 = R x_palm + t, so R^T e_z; the palm normal +x)."""
+    (geometry.mount_transform: link8 -> C_MC, x8 = R x_palm + t, so R^T e_z; the palm normal +x). The approach angle
+    (reference_hand_points' ``approach``) reads it."""
     rotation, _ = geometry.mount_transform()
     axis = rotation.T @ np.array([0.0, 0.0, 1.0])
     return axis / np.linalg.norm(axis)
@@ -352,8 +355,7 @@ def seated_depth(clearance: float, height: float):
 @wp.func
 def live_depth(height: float):
     """D = max(0, -h) (the user 11-30): the reference hand at the object's current pose below the table top - ``height``
-    its lowest point above the top (h, signed); the reachability condition's quantity (ladder.reachable_interval); NaN
-    where h is not finite."""
+    its lowest point above the top (h, signed); the effective depth's input; NaN where h is not finite."""
     depth = float(wp.nan)
     if wp.isfinite(height):
         depth = wp.max(0.0, -height)
@@ -390,8 +392,9 @@ def reference_depth_contract() -> dict:
             "adapter_sha256": _sha256(geometry.PROJECT_ROOT / geometry.HAND_MOUNT.adapter)}
 
 
-__all__ = ["APPROACH_CONE_RAD", "PALM_BODY", "REFERENCE_DEPTH_RULE", "ReferenceHandPoints", "approach_angle_reference", "effective_depth", "effective_depth_reference",
-           "approach_axis_palm", "live_depth", "live_depth_reference", "reference_approach_angle",
+__all__ = ["APPROACH_CONE_RAD", "PALM_BODY", "REFERENCE_DEPTH_RULE", "ReferenceHandPoints", "approach_angle_reference",
+           "approach_axis_palm", "effective_depth", "effective_depth_reference", "live_depth", "live_depth_reference",
+           "reference_approach_angle",
            "reference_depth_contract", "reference_depth_reference", "reference_hand_height", "reference_hand_points",
            "reference_height_reference", "seated_depth", "seated_depth_reference", "shared_point_pieces_palm",
            "shared_point_sources_palm", "shared_points_palm", "tool_pieces_palm"]

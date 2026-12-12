@@ -37,7 +37,9 @@ from .arm_starts import ARM_CELL_TABLE_TOP_M, _wxyz_matrix, require_placement
 ARM_GRASP_HEIGHT_KIND = "derived_input/arm_grasp_height_table"
 ARM_GRASP_HEIGHT_SCHEMA = "fr3_arm_grasp_height_table"
 # v2 (11-20): z_grasp = max(z_ref, z_legal) (table_clearing_raise).
-ARM_GRASP_HEIGHT_VERSION = 2
+# v3 (12-01, review round 3): the rows a self-stable zero-lift near cell keeps at z_ref only where the running adapter
+# clears that cell's centre on the bounded table (a start table shared by adapters was verified for another one).
+ARM_GRASP_HEIGHT_VERSION = 3
 # Per target its rows: the dataset rest pose (bank index -1) first, then the bank's settled poses in bank order.
 ROW_ORDER = "dataset_rest_pose_then_every_settled_pose_of_the_objects_bank"
 
@@ -108,7 +110,8 @@ def generation_parameters() -> dict:
     return {"schema": ARM_GRASP_HEIGHT_SCHEMA, "version": ARM_GRASP_HEIGHT_VERSION, "rows": ROW_ORDER,
             "height": "fr3_link8_above_fr3_link0_at_the_targets_final_palm_pose_object_resting_on_the_table_dh_0",
             "legal": "max_z_ref_z_legal_the_palm_pose_moved_up_until_the_adapter_pieces_collar_and_link7_clear_the_"
-                     "table_top_mount_clearance_at_least_0_table_without_edges_rows_of_grasp_or_start_cells_keep_z_ref",
+                     "table_top_mount_clearance_at_least_0_table_without_edges_rows_of_a_self_stable_zero_lift_near_"
+                     "cell_whose_centre_the_running_adapter_clears_on_the_bounded_table_keep_z_ref",
             "table_top_m": ARM_CELL_TABLE_TOP_M, "base_position_m": list(FR3_BASE_POSITION_M),
             "mount": {"name": HAND_MOUNT.name, "rotation": rotation.round(12).tolist(),
                       "translation_m": translation.round(12).tolist()}}

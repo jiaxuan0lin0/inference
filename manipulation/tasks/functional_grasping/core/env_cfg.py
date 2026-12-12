@@ -136,12 +136,15 @@ class TabletopHandEnvCfg(ManagerBasedRLEnvCfg):
     # Per catalog slot its physical object (core/scene/clone_strategy.object_identity): the object-level partition's and
     # the object-balanced clone strategy's slot -> object map.
     object_keys: tuple[str, ...] = ()
-    # The runner's layout the scene's clone reserves its leader lanes for (clone_strategy.scene_leader_lanes, every
-    # object on at least one): its hand-command smoothness lanes (agent.hand_command_smoothness.lanes) and its SAPG
-    # blocks (agent.sapg.blocks, 1 without SAPG). train.py binds both from the agent configuration before the scene is
-    # built (clone_strategy.bind_leader_layout); the runner checks the reserved range on every rank.
+    # Explicit environments per spawn slot (cfg.object_spawn_slots order, summing to scene.num_envs) in place of the
+    # object-balanced quotas (clone_strategy.assign); empty: those quotas. Offline tools only (the near-hold check's
+    # lanes follow its holds per object); training never sets it.
+    object_lane_quotas: tuple[int, ...] = ()
+    # The runner's hand-command smoothness lanes (agent.hand_command_smoothness.lanes): the scene's clone reserves the
+    # training lanes before them (clone_strategy.scene_training_lanes, every object on at least one). train.py binds it
+    # from the agent configuration before the scene is built (clone_strategy.bind_smoothness_lanes); the runner checks
+    # the reserved range on every rank.
     smoothness_lanes: int = 256
-    sapg_blocks: int = 1
     # The frozen object-shape table (core/mdp/object_shape.py, the ``object_shape`` group of actor and critic).
     shape_table_path: str = str(POLICY_SHAPE_TABLE_PATH)
     # The actor's hand-object geometry (core/mdp/hand_object_geometry.py, a stage's ``hand_object_geometry`` group): the

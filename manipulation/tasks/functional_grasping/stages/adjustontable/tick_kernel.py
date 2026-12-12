@@ -4,20 +4,19 @@
   (task_state.reference_possession_at at the active band's level: the level's witnesses, the target's row of the
   reference table, one count of its loaded validated reference fingers, physical S2 for a target without reference
   fingers);
-* ``_tick_prologue``: the success gate (preparation.success_possession at the episode's lift mask) and the contact
-  memory's update (contact_memory.ContactMemory.update, every row; the per-row follower left with the potentials,
-  11-27);
+* ``_tick_prologue``: the success gate (the identity-witness possession at the contact-gated rows, the row's witnesses
+  elsewhere; until 12-02 the direction condition and R at the lift rows, C0's) and the contact memory's update
+  (contact_memory.ContactMemory.update, every row; the per-row follower left with the potentials, 11-27);
 * ``_tick_support``: after the clearance sample - the recovery costs (object_clearance.object_table_recovery_costs) and
   their rate, the lift height quality, the
   object-table press charge, the post-lift timers and latches, and the lifecycle's derived inputs (halted, far from the
   reference, the hand cost 1 - quality, the target pose error pair, the height flag);
 * ``_tick_fixed_final_hold``: after the lifecycle - the fixed final hold's count, the tick's part of the ladder's control
-  interval (ladder.LadderState.accumulate: the four target errors' and the depth's NaN-propagating maxima, every tick
+  interval (ladder.LadderState.accumulate: the four target errors' and D*'s NaN-propagating maxima, every tick
   valid and without overload, the hand loaded at every / some tick - the largest hand body object force at the
   possession threshold, the user 11-29 -, the object supported at every tick - table_support.object_supported, layout
-  R, geometric -, reference S2 at every tick), and C / P as they stand before the lift's tick (the
-  preparation log's ``certified_before`` / ``verified_before``). The hand side's table contact gates neither (the user
-  11-26).
+  R, geometric -, reference S2 at every tick) and the reference hand's effective depth D* (the depth rows' and the
+  switch's interval column, the critic's reach closeness). The hand side's table contact gates neither (the user 11-26).
 
 Each kernel computes what the torch steps compute, element by element, with the same IEEE single-precision
 operations: Python numbers rounded to float32 as PyTorch converts them; a division by a Python number is the
@@ -44,7 +43,7 @@ from manipulation.tasks.functional_grasping.core.task_state.tracker import refer
 
 from .ladder import FINAL_STAGE_TICK, INTERVAL_COLUMNS, TICKS_PER_LEVEL
 from .reference_depth import effective_depth, live_depth, seated_depth
-from .table_support import ON_TABLE_CLEARANCE_F32, SUPPORT_F32, object_supported
+from .table_support import SUPPORT_F32, object_supported
 
 wp.init()
 wp.set_module_options({"fuse_fp": False, "enable_backward": False})
@@ -52,20 +51,13 @@ wp.set_module_options({"fuse_fp": False, "enable_backward": False})
 
 @wp.kernel
 def _tick_prologue(
-    level_in: wp.array(dtype=float),
-    direction: wp.array(dtype=wp.bool),
-    same_side_active: wp.array(dtype=wp.bool),
-    same_side_passed: wp.array(dtype=wp.bool),
     identity_possession: wp.array(dtype=wp.bool),
     identity_true: wp.array(dtype=wp.bool),
     contact_gate: wp.array(dtype=wp.bool),
-    certified: wp.array(dtype=wp.bool),
     possession: wp.array(dtype=wp.bool),
     severe_table_collision: wp.array(dtype=wp.bool),
     excessive_object_contact: wp.array(dtype=wp.bool),
     drop_latched: wp.array(dtype=wp.bool),
-    ticks_per_level: float,
-    final_stage_tick: float,
     physics_dt: float,
     hold_ticks: wp.int64,
     grace_ticks: wp.int64,
@@ -76,17 +68,11 @@ def _tick_prologue(
     ever_qualified: wp.array(dtype=wp.bool),
 ):
     n = wp.tid()
-    level = level_in[n]
-    finite_level = wp.isfinite(level)
-    scaled = level * ticks_per_level
     held = possession[n]
-    # success_possession(final_stage_mask(level), contact, identity, lift.certified)
     # The contact rows' old hold record reads identity S2 (Codex round 3 item 5), the other rows the gate's witnesses.
     gate = identity_possession[n]
     if contact_gate[n]:
         gate = identity_true[n]
-    if finite_level and scaled >= final_stage_tick:
-        gate = direction[n] and (((not same_side_active[n]) or same_side_passed[n]) or certified[n])
     success_gate[n] = gate
     # ContactMemory.update(s2=possession, safe=~(severe | excessive), running=~drop): every row, the whole episode.
     running = not drop_latched[n]
@@ -220,8 +206,6 @@ def _tick_fixed_final_hold(
     drop_latched: wp.array(dtype=wp.bool),
     severe_table_collision: wp.array(dtype=wp.bool),
     excessive_object_contact: wp.array(dtype=wp.bool),
-    lift_certified: wp.array(dtype=wp.bool),
-    lift_verified: wp.array(dtype=wp.bool),
     position_error: wp.array(dtype=float),
     rotation_error: wp.array(dtype=float),
     way_max: wp.array(dtype=float),
@@ -238,14 +222,9 @@ def _tick_fixed_final_hold(
     interval_contact: wp.array(dtype=wp.bool),
     pad_pair: wp.array(dtype=wp.bool),
     interval_pads: wp.array(dtype=wp.bool),
-    interval_resting: wp.array(dtype=wp.bool),
     interval_above: wp.array(dtype=wp.bool),
-    certified_before: wp.array(dtype=wp.bool),
-    verified_before: wp.array(dtype=wp.bool),
     clearance: wp.array(dtype=float),
     reference_height: wp.array(dtype=float),
-    seated: wp.array(dtype=float),
-    live: wp.array(dtype=float),
     effective: wp.array(dtype=float),
     holding_position: float,
     holding_rotation: float,
@@ -260,7 +239,6 @@ def _tick_fixed_final_hold(
     y_high: float,
     below: float,
     support_rule: int,
-    on_table_limit: float,
     table_height: float,
 ):
     n = wp.tid()
@@ -280,14 +258,12 @@ def _tick_fixed_final_hold(
     interval_max[n, 1] = _nan_maximum(interval_max[n, 1], rotation_error[n])
     interval_max[n, 2] = _nan_maximum(interval_max[n, 2], way_max[n])
     interval_max[n, 3] = _nan_maximum(interval_max[n, 3], angle_max[n])
-    # The reference hand's depths of this tick (reference_depth.py): the seated depth D_s (the object's clearance sampled
-    # after the node term's h; the seated-depth guidance), the live depth D = max(0, -h) and the effective depth D* -
-    # D where the palm is within the holding band, else max(D, D_s - the resting allowance) - the ladder's depth column
-    # (the depth rows, the switch, the phase-B rows' reachability; the user 11-30).
+    # The reference hand's effective depth D* of this tick (reference_depth.py; the depth rows' and the switch's interval
+    # column, the critic's reach closeness): the live depth D = max(0, -h) where the palm is within the holding band,
+    # else max(D, D_s - the resting allowance) with the seated depth D_s (the object's clearance sampled after the node
+    # term's h).
     depth_s = seated_depth(clearance[n], reference_height[n])
-    seated[n] = depth_s
     depth = live_depth(reference_height[n])
-    live[n] = depth
     holding = position_error[n] <= holding_position and rotation_error[n] <= holding_rotation
     depth_star = effective_depth(depth, depth_s, holding, resting_allowance)
     effective[n] = depth_star
@@ -309,19 +285,12 @@ def _tick_fixed_final_hold(
     if support_rule != 0:
         supported = geometric
     interval_supported[n] = interval_supported[n] and supported
-    # On the table by height and supported (the reachability clock's earning ticks; Codex round 2 on f1b9b3e87, #2) -
-    # whatever the arm's support rule.
-    # A non-finite clearance never rests (Codex round 8, #3).
-    interval_resting[n] = (interval_resting[n] and geometric and wp.isfinite(clearance[n])
-                           and clearance[n] <= on_table_limit)
     # The centre not more than ``below`` under the top at every tick (the out-of-bounds ending's fall rule, the user
     # 11-30).
     interval_above[n] = interval_above[n] and height >= -below
     interval_contact[n] = interval_contact[n] and reference_possession[n]
     # A0's condition (the user 11-30): the thumb's distal pad and another finger's distal pad loaded.
     interval_pads[n] = interval_pads[n] and pad_pair[n]
-    certified_before[n] = lift_certified[n]
-    verified_before[n] = lift_verified[n]
 
 
 # possession_witnesses' choice of witnesses per semantics: the loaded fingers, the side-realized ones, or the side-realized
@@ -416,9 +385,7 @@ class TickKernels:
                                cfg.possession_semantics)
         self._possession_constants = (f32(TICKS_PER_LEVEL), f32(FINAL_STAGE_TICK - 0.01), int(POSSESSION_MIN_FINGERS))
 
-        self._prologue_constants = (
-            f32(TICKS_PER_LEVEL), f32(FINAL_STAGE_TICK - 0.01), f32(dt),
-            int(memory.hold_ticks), int(memory.grace_ticks))
+        self._prologue_constants = (f32(dt), int(memory.hold_ticks), int(memory.grace_ticks))
         self._support_constants = (
             f32(cfg.post_lift_clearance_m),
             reciprocal_f32(cfg.post_lift_clearance_m), f32(cfg.object_table_contact_force_n),
@@ -432,12 +399,8 @@ class TickKernels:
         self._load_threshold = f32(cfg.possession_finger_force_n)
         # The table top's height above the environment origin (the object centre's height: the support, the fall rule).
         self._table_height = f32(cfg.table_surface_height_m)
-        count = tracker.post_lift_time_s.shape[0]
-        # The steps' outputs the lifecycle and the lift read in the same tick (rewritten every tick).
-        self.certified_before = torch.zeros(count, dtype=torch.bool, device=self.device)
-        self.verified_before = torch.zeros_like(self.certified_before)
 
-    def applies(self, contact, identity_possession, possession, reference_position_error) -> bool:
+    def applies(self, identity_possession, possession, reference_position_error) -> bool:
         t = self._tracker
         count = t.post_lift_time_s.shape[0]
 
@@ -445,21 +408,19 @@ class TickKernels:
             return (isinstance(value, torch.Tensor) and value.dtype == dtype and value.device == self.device
                     and tuple(value.shape) == (count, *shape))
 
-        lifecycle, safety, memory, lift = t.lifecycle, t.safety, t.contact_memory, t.lift
-        flags = (contact.direction, contact.same_side_active, contact.same_side_passed, identity_possession,
-                 lift.certified, lift.verified, possession, t.episode_contact_gate,
+        lifecycle, safety, memory = t.lifecycle, t.safety, t.contact_memory
+        flags = (identity_possession, possession, t.episode_contact_gate,
                  safety.severe_table_collision_latched, safety.excessive_object_contact_latched,
                  lifecycle.drop_latched, lifecycle.prelift_latched, memory.qualified,
                  memory.ever_qualified, t.object_table_contacting, t.airborne_ready, safety.current_table_contacting,
                  t.post_lift_object_table_contact, t.post_lift_hand_table_contact, t.final_pose_eligible,
                  t.target_metrics_valid, t.final_pose_eligible_alt, t.ladder.interval_clear, t.ladder.interval_loaded,
                  t.ladder.interval_loaded_any, t.ladder.interval_supported, t.ladder.interval_contact,
-                 t.current_pad_pair, t.ladder.interval_pads, t.ladder.interval_resting, t.ladder.interval_above)
-        floats = (t.episode_course_lambda, t.object_clearance_m,
+                 t.current_pad_pair, t.ladder.interval_pads, t.ladder.interval_above)
+        floats = (t.object_clearance_m,
                   t.object_table_contact_force_n, reference_position_error, t.hand_quality, t.target_position_error_m,
                   t.target_rotation_error_rad, t.target_node_way_max_m, t.target_node_angle_max_rad,
-                  t.target_reference_height_m, t.target_seated_depth_m, t.target_reference_depth_m,
-                  t.target_effective_depth_m, safety.hand_object_peak_n,
+                  t.target_reference_height_m, t.target_effective_depth_m, safety.hand_object_peak_n,
                   t.object_table_excess_impulse_n_s, safety.cumulative_table_cost,
                   t.post_lift_time_s, t.object_table_contact_after_prelift_time_s, t.airborne_time_s)
         mass = t._asset.data.body_mass.torch
@@ -512,15 +473,14 @@ class TickKernels:
             reference, identity))
         return reference, identity
 
-    def prologue(self, contact, identity_possession, possession, identity_true) -> torch.Tensor:
+    def prologue(self, identity_possession, possession, identity_true) -> torch.Tensor:
         """The success gate (returned) and the contact memory of this tick."""
         t = self._tracker
         count = t.post_lift_time_s.shape[0]
         lifecycle, safety, memory = t.lifecycle, t.safety, t.contact_memory
         success_gate = torch.empty(count, dtype=torch.bool, device=self.device)
         self._prologue(count, (
-            t.episode_course_lambda, contact.direction, contact.same_side_active, contact.same_side_passed,
-            identity_possession, identity_true, t.episode_contact_gate, t.lift.certified, possession,
+            identity_possession, identity_true, t.episode_contact_gate, possession,
             safety.severe_table_collision_latched, safety.excessive_object_contact_latched, lifecycle.drop_latched,
             *self._prologue_constants, success_gate,
             memory.s2_run, memory.missing_s2, memory.qualified, memory.ever_qualified))
@@ -547,26 +507,25 @@ class TickKernels:
             t.post_lift_hand_table_contact, t.airborne_time_s, *out.values()))
         return out
 
-    def fixed_final_hold(self, possession, reference_possession) -> tuple[torch.Tensor, torch.Tensor]:
-        """The fixed final hold's tick, the tick's part of the ladder's control interval (``reference_possession`` the
-        tick's) and (certified_before, verified_before) of the lift's coming tick."""
+    def fixed_final_hold(self, possession, reference_possession) -> None:
+        """The fixed final hold's tick and the tick's part of the ladder's control interval (``reference_possession`` the
+        tick's)."""
         t = self._tracker
         count = t.post_lift_time_s.shape[0]
         lifecycle, safety, ladder = t.lifecycle, t.safety, t.ladder
         self._final_hold(count, (
             t.final_pose_eligible, t.final_pose_eligible_alt, lifecycle.prelift_latched, possession,
             lifecycle.drop_latched, safety.severe_table_collision_latched, safety.excessive_object_contact_latched,
-            t.lift.certified, t.lift.verified, t.target_position_error_m, t.target_rotation_error_rad,
+            t.target_position_error_m, t.target_rotation_error_rad,
             t.target_node_way_max_m, t.target_node_angle_max_rad, t.target_metrics_valid, reference_possession,
             t.final_hold_steps_count, t.final_hold_steps_count_alt, ladder.interval_max, ladder.interval_clear,
             ladder.interval_loaded, ladder.interval_loaded_any, ladder.interval_supported, ladder.interval_contact,
-            t.current_pad_pair, ladder.interval_pads, ladder.interval_resting, ladder.interval_above,
-            self.certified_before, self.verified_before, t.object_clearance_m, t.target_reference_height_m,
-            t.target_seated_depth_m, t.target_reference_depth_m, t.target_effective_depth_m, *t.effective_depth_constants,
+            t.current_pad_pair, ladder.interval_pads, ladder.interval_above,
+            t.object_clearance_m, t.target_reference_height_m,
+            t.target_effective_depth_m, *t.effective_depth_constants,
             safety.hand_object_peak_n, self._load_threshold,
             t._asset.data.root_link_pose_w.torch, t._env.scene.env_origins, *SUPPORT_F32, int(t.support_rule),
-            ON_TABLE_CLEARANCE_F32, self._table_height))
-        return self.certified_before, self.verified_before
+            self._table_height))
 
 
 __all__ = ["TickKernels"]

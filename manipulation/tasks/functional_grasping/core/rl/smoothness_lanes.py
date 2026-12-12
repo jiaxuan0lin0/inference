@@ -3,11 +3,13 @@ rank whose only use is the hand / wrist mean high-pass smoothness loss (core/rl/
 
 On stochastic training lanes the mean requests' high-pass residual measures the mean's legitimate reaction to the
 exploration noise (4-10 x the noise-free residual, 40-63 % of the windows over the tolerance), so the loss replays
-trajectories of the policy mean instead. The smoothness lanes act with the actor's mean (the SAPG leader block's
-identity) from their own memory, start every episode from the stage's original starts at their target's current
-course difficulty (targets spread evenly over the lanes), and feed nothing else: they are not in the PPO storage, the
-observation normalizers, the SAPG blocks and their statistics, the course's promotion rows and hand calibrations, the
-target sampler, the balanced-failure statistics, the continuation pools, the stop rules or any episode metric.
+trajectories of the policy mean instead. The smoothness lanes act with the actor's mean from their own memory - under
+SAPG split equally over the blocks, each lane with its own block's identity (core/rl/sapg.BlockLayout; 12-07, before:
+every lane the leader's), so the loss trains every block's mean - start every episode from the stage's original starts
+at their target's current course difficulty (targets spread evenly over the lanes), and feed nothing else: they are
+not in the PPO storage, the observation normalizers, the SAPG blocks' rows and statistics, the course's promotion rows
+and hand calibrations, the target sampler, the balanced-failure statistics (a lane's failure pays its block's rate),
+the continuation pools, the stop rules or any episode metric.
 
 They are the last ``count`` environments of every rank: the training lanes keep the indices 0 .. first - 1, so a
 training lane's storage index is its environment index. ``count`` is the loss's own need - it samples
@@ -19,7 +21,7 @@ from __future__ import annotations
 import torch
 from rsl_rl.storage import RolloutStorage
 
-SMOOTHNESS_LANES_KIND = "noise_free_leader_mean_policy_lanes_for_the_hand_mean_highpass_only"
+SMOOTHNESS_LANES_KIND = "noise_free_mean_policy_lanes_for_the_hand_mean_highpass_only"
 # A small run keeps at most this share of its environments for the loss (one eighth), at least one lane.
 SMALL_RUN_DIVISOR = 8
 
@@ -107,7 +109,7 @@ class SmoothnessLanes:
     @torch.no_grad()
     def actions(self, obs, training_actions: torch.Tensor) -> torch.Tensor:
         """Every lane's stored-format action: the training lanes' sampled ``training_actions``, then the smoothness
-        lanes' mean actions (the actor in eval mode, from their own memory)."""
+        lanes' mean actions (the actor in eval mode, from their own memory, each lane's block id in ``obs``)."""
         actor = self.alg.actor
         training = actor.training
         actor.eval()
@@ -153,7 +155,7 @@ class SmoothnessLanes:
     def contract(self) -> dict:
         return {"kind": SMOOTHNESS_LANES_KIND, "lanes_per_rank": self.count, "requested_per_rank": self.requested,
                 "cap": "at_most_one_eighth_of_the_rank_environments_at_least_one",
-                "actions": "actor_mean_sapg_leader_identity_own_memory",
+                "actions": "actor_mean_own_sapg_block_identity_lanes_split_equally_over_the_blocks_own_memory",
                 "starts": "original_starts_at_the_target_current_course_difficulty_fixed_targets_spread_evenly",
                 "feeds": "hand_command_smoothness_only"}
 

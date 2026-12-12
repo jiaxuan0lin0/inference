@@ -4,15 +4,15 @@ The torch steps keep every reduction and transform: the quaternion norms, the pa
 cost components, the position / rotation / hand errors (norm, geodesic, RMS, maximum) and the goal in the palm frame.
 One launch then evaluates what the torch tail builds from them - the live-state mask (finite poses and joints, unit
 quaternions), the capped costs and their qualities ``1 / (1 + cost)``, the finite mask (with the episode's captured reference
-the target metrics' full validity, tracker.target_metrics_valid, which the ladder's geometric bands read), the final and
-the preparation eligibilities, the episode eligibility with the hand requirement, the final stage's preparation bands -
-and writes the tracker's buffers. Every value is the torch tail's: comparisons and boolean algebra, nan_to_num / clamp
+the target metrics' full validity, tracker.target_metrics_valid, which the ladder's geometric bands read), the final
+eligibilities and the episode eligibility with the hand requirement - and writes the tracker's buffers. Every value is the torch tail's: comparisons and boolean algebra, nan_to_num / clamp
 with CUDA's NaN and signed-zero rules, ``1 + cost`` and the IEEE reciprocal, Python numbers rounded to float32 as
 PyTorch converts them; the module compiles without floating-point contraction or fast math. exp/way-potential-20261122:
 the hand condition of every band is the worst gate node (the node kernel's gate maxima, hand_nodes.py) within the
 band's node limits (11-24: the nodes' own band; until then the palm's), not the joint-angle hand bands. Plan C (11-25):
 the episode eligibility judges the palm and the pads only where the current ladder row's palm_gate / pad_gate flag is on
-(ladder.LadderRow); the regime level only names the lift / strict rows' preparation bands. The palm position errors
+(ladder.LadderRow; the lift and strict rows judge the final bands; until 12-02 C0's preparation bands, the same
+numbers, overrode them there). The palm position errors
 (palm_points.py): the wrist's distance comes in, the six-point m6 is evaluated here (palm_points.six_point_error, the
 function the six-point arm's pre-cost launch uses - the same bits), the configured metric is the gates' position and the
 other one feeds the alternative final eligibility (the same-start dual criterion); both are written to the tracker.
@@ -26,7 +26,6 @@ import warp as wp
 from manipulation.tasks.functional_grasping.core.kernels.launch import CachedLaunch
 from manipulation.tasks.functional_grasping.core.kernels.warp_math import f32, nan_to_num_t, torch_clamp_t
 
-from .ladder import FINAL_STAGE_TICK, TICKS_PER_LEVEL
 from .palm_points import six_point_error
 
 wp.init()
@@ -34,13 +33,6 @@ wp.set_module_options({"fuse_fp": False, "enable_backward": False})
 
 _HAND_JOINTS = 22
 _POSE = 7
-
-
-@wp.func
-def _band(position: float, rotation: float, way: float, angle: float, position_bound: float, rotation_bound: float,
-          way_bound: float, angle_bound: float):
-    """The palm within its band and every gate node within the node band (the worst node's way / angle)."""
-    return position <= position_bound and rotation <= rotation_bound and way <= way_bound and angle <= angle_bound
 
 
 @wp.kernel
@@ -76,23 +68,15 @@ def _target_metrics_tail(
     final_rotation: float,
     final_node_position: float,
     final_node_rotation: float,
-    level_in: wp.array(dtype=float),
     palm_gate: wp.array(dtype=wp.bool),
     pad_gate: wp.array(dtype=wp.bool),
     reference_valid: wp.array(dtype=wp.bool),
-    preparation_position: float,
-    preparation_rotation: float,
-    preparation_node_position: float,
-    preparation_node_rotation: float,
-    ticks_per_level: float,
-    final_stage_tick: float,
     quality_out: wp.array(dtype=float),
     bounded_penalty_cost: wp.array(dtype=float),
     eligible_out: wp.array(dtype=wp.bool),
     metrics_valid: wp.array(dtype=wp.bool),
     final_pose_eligible: wp.array(dtype=wp.bool),
     final_pose_eligible_alt: wp.array(dtype=wp.bool),
-    preparation_pose_eligible: wp.array(dtype=wp.bool),
     target_position_error: wp.array(dtype=float),
     target_wrist_error: wp.array(dtype=float),
     target_palm6_error: wp.array(dtype=float),
@@ -164,19 +148,12 @@ def _target_metrics_tail(
     final_pose_eligible[n] = finite and position <= final_position and rotation <= final_rotation and final_hand
     final_pose_eligible_alt[n] = (finite and wp.isfinite(other) and other <= final_position and rotation <= final_rotation
                                   and final_hand)
-    level = level_in[n]
     # The row's gates (plan C): the palm and the pads only where the current row judges them.
     palm_ok = (not palm_gate[n]) or (position <= episode_position_tolerance[n] and rotation <= episode_rotation_tolerance[n])
     hand_ok = (not pad_gate[n]) or hand_eligible
     finite_reference = finite and reference_valid[n]
     metrics_valid[n] = finite_reference
-    eligible = finite_reference and palm_ok and hand_ok
-    preparation = finite_reference and _band(position, rotation, way, angle, preparation_position, preparation_rotation,
-                                             preparation_node_position, preparation_node_rotation)
-    preparation_pose_eligible[n] = preparation
-    if wp.isfinite(level) and level * ticks_per_level >= final_stage_tick:
-        eligible = preparation
-    eligible_out[n] = eligible
+    eligible_out[n] = finite_reference and palm_ok and hand_ok
     quality_out[n] = quality
     bounded_penalty_cost[n] = 1.0 - quality
     target_position_error[n] = position
@@ -203,12 +180,9 @@ class TargetMetricsKernel:
         self._tracker = tracker
         self.device = tracker.final_pose_eligible.device
         self._launch = CachedLaunch(_target_metrics_tail, self.device)
-        bounds, preparation = tracker._course_tolerance_bounds, tracker._preparation_bounds
+        bounds = tracker._course_tolerance_bounds
         self._final = (f32(bounds.final_position_m), f32(bounds.final_rotation_rad), f32(bounds.final_node_position_m),
                        f32(bounds.final_node_rotation_rad))
-        self._preparation = (f32(preparation.position_m), f32(preparation.rotation_rad),
-                             f32(preparation.node_position_m), f32(preparation.node_rotation_rad))
-        self._levels = (f32(TICKS_PER_LEVEL), f32(FINAL_STAGE_TICK - 0.01))
         from .palm_points import PALM_POINTS_M
 
         self._points = torch.tensor(PALM_POINTS_M, dtype=torch.float32, device=self.device)
@@ -223,13 +197,13 @@ class TargetMetricsKernel:
                     and tuple(value.shape) == (count, *shape))
 
         floats = (t.episode_position_tolerance_m, t.episode_rotation_tolerance_rad, t.episode_node_position_tolerance_m,
-                  t.episode_node_rotation_tolerance_rad, t.episode_course_lambda,
+                  t.episode_node_rotation_tolerance_rad,
                   t.target_node_way_max_m, t.target_node_angle_max_rad, t.target_position_error_m,
                   t.target_wrist_position_error_m, t.target_palm6_error_m,
                   t.target_rotation_error_rad, t.target_hand_rms_error_rad, t.target_hand_max_error_rad,
                   t.target_quality, t.target_cost, t.hand_quality, t.hand_cost)
         flags = (t._reference_valid, t.target_metrics_valid, t.final_pose_eligible, t.final_pose_eligible_alt,
-                 t.preparation_pose_eligible, t.episode_palm_gate, t.episode_pad_gate)
+                 t.episode_palm_gate, t.episode_pad_gate)
         body_pose = t._robot.data.body_link_pose_w.torch
         return (all(ok(value, torch.float32) for value in floats)
                 and ok(t.target_hand_abs_error_rad, torch.float32, _HAND_JOINTS)
@@ -257,9 +231,9 @@ class TargetMetricsKernel:
             hand_abs_error, hand_rms_error, hand_max_error, t.target_node_way_max_m, t.target_node_angle_max_rad,
             goal_position, goal_rotation_vector, t.episode_position_tolerance_m, t.episode_rotation_tolerance_rad,
             t.episode_node_position_tolerance_m, t.episode_node_rotation_tolerance_rad, *self._final,
-            t.episode_course_lambda, t.episode_palm_gate, t.episode_pad_gate, t._reference_valid, *self._preparation,
-            *self._levels, quality, bounded_penalty_cost, eligible, t.target_metrics_valid, t.final_pose_eligible,
-            t.final_pose_eligible_alt, t.preparation_pose_eligible,
+            t.episode_palm_gate, t.episode_pad_gate, t._reference_valid,
+            quality, bounded_penalty_cost, eligible, t.target_metrics_valid, t.final_pose_eligible,
+            t.final_pose_eligible_alt,
             t.target_position_error_m, t.target_wrist_position_error_m, t.target_palm6_error_m,
             t.target_rotation_error_rad, t.target_hand_rms_error_rad, t.target_hand_max_error_rad,
             t.target_hand_abs_error_rad, t.target_quality, t.target_cost, t.hand_quality, t.hand_cost,

@@ -26,8 +26,8 @@ average of its two surfaces' values (the materials' combine mode). The factors a
 take one of ``levels`` log-spaced values: PhysX holds at most 64000 distinct materials per scene, so a continuous
 value per environment and shape (8192 environments x some 40 shapes) would exceed it; 64 levels over x0.5-2 differ by
 2.2 % per step. The critic reads the four log factors (core/scene/physics_context.py); the actor never does. A
-continuation-pool restore writes the stored episode's factors into the restoring environment (core/scene/physics_draws.py),
-which keeps them for its later episodes.
+continuation-pool restore writes the stored episode's factors into the restoring environment (core/scene/physics_draws.py)
+for the restored episode only: the environment's next native episode gets its own draw back (physics_draws.revert).
 """
 
 
@@ -206,7 +206,7 @@ def friction_contract(env_cfg) -> dict | None:
     return {"surfaces": list(SURFACES), "ranges": {name: [float(v) for v in event.params["ranges"][name]] for name in SURFACES},
             "levels": int(event.params["levels"]), "distribution": "log_uniform_levels",
             "schedule": "per_environment_at_startup",
-            "continuation_restore": "the_stored_episodes_factors_kept_by_the_environment",
+            "continuation_restore": "the_stored_episodes_factors_for_the_restored_episode_then_the_environments_own",
             "applies_to": "static_and_dynamic_friction",
             "combine": "average_of_the_two_surfaces", "robot_bodies": "hand_pads_and_hand_shells_fr3_arm_and_bracket_spawned",
             "playback": "spawned"}

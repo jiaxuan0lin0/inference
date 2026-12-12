@@ -11,7 +11,7 @@ place under the reference palm pose (both in the object frame),
 
 with the points PALM_POINTS_M in the right_hand_C_MC frame (the URDF's joint origins; USD the same). The rotation error
 stays the wrist's geodesic angle. Wherever a reader takes the tracker's palm position error (target_position_error_m:
-the row gates and the latch, C0 / P and the airborne hold, the start geometry, the pose potential, the pool's stored
+the row gates and the latch, the airborne hold, the start geometry, the pose potential, the pool's stored
 errors, the critic's final-band progress) it then reads m6; the wrist's distance stays logged
 (target_wrist_position_error_m) so a six-point run reports both criteria on the same starts.
 

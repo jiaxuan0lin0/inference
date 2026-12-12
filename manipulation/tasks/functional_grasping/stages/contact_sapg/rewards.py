@@ -4,7 +4,8 @@ from isaaclab.managers import ManagerTermBase, RewardTermCfg
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.utils.configclass import configclass
 from manipulation.tasks.functional_grasping.core.mdp.reference_contact import ReferenceContactGuidance
-from manipulation.tasks.functional_grasping.core.mdp.balanced_failure import BalancedFailureTail
+from manipulation.tasks.functional_grasping.core.constants import DECIMATION, DISCOUNT, PHYSICS_FREQUENCY_HZ
+from manipulation.tasks.functional_grasping.core.mdp.balanced_failure import BalancedFailureTail, early_failure_rate
 
 from manipulation.tasks.functional_grasping.core.mdp.potential import (
     settle_progress_credit,
@@ -75,5 +76,6 @@ class ContactRewardsCfg:
     # Balanced failure settlement (pilot, user 11-06 "调整下奖励让他和超时大致处于一致水平"; core/mdp/balanced_failure.py):
     # last, after every *_cost term; update_steps = the PPO rollout length.
     balanced_failure_tail = RewTerm(func=BalancedFailureTail, weight=1.0,
-                                    params={"update_steps": 16, "initial_g": 0.0, "initial_cost_rate": 1.6})
+                                    params={"update_steps": 16, "initial_g": 0.0, "initial_cost_rate": 1.6,
+                                            "delta": early_failure_rate(DISCOUNT, DECIMATION / PHYSICS_FREQUENCY_HZ)})
 

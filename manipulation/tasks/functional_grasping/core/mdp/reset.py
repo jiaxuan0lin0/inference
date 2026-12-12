@@ -336,8 +336,8 @@ class ResetScene(ManagerTermBase):
     def _record_target_outcomes(
         self, env: ManagerBasedEnv, env_ids: torch.Tensor, eligible: torch.Tensor | None = None
     ) -> None:
-        """``eligible`` (len(env_ids),) bool: the environments whose endings the sampler may read (the leader's training
-        lanes, _apply_reset; None: every one) - a mask instead of a host selection of the ids."""
+        """``eligible`` (len(env_ids),) bool: the environments whose endings the sampler may read (the training lanes of
+        every SAPG block, _record_outcomes; None: every one) - a mask instead of a host selection of the ids."""
         if not self._update_statistics:
             return
         if not hasattr(env, "reset_buf"):
@@ -397,11 +397,9 @@ class ResetScene(ManagerTermBase):
         # Every term at the ending step, for the per-block failure mix (which failures each block's noise produces). The
         # monitor counts the valid episodes itself (``mask``): no host-side selection per term.
         terminations = {name: manager.get_term(name)[env_ids] for name in manager.active_terms}
+        # Every block's training lanes also reach the sampler: _record_target_outcomes sets their readiness after it
+        # reads it.
         sapg.record_outcomes(env_ids, success, terminations, mask=valid)
-        # Follower lanes never reach the sampler; their readiness serves the monitor alone (the leader's own is set
-        # by _record_target_outcomes after it reads it). The leader's rows are written back unchanged.
-        followers = ~sapg.layout.leader[env_ids]
-        self._target_outcome_ready[env_ids] |= completed & followers
 
     def _samples_adaptively(self) -> bool:
         return self._update_statistics and self._failure_weighted_target_sampling
@@ -750,7 +748,8 @@ class ResetScene(ManagerTermBase):
     def _record_outcomes(self, env: ManagerBasedEnv, env_ids: torch.Tensor) -> None:
         """The resetting environments' ending episodes to the block monitor (SAPG) and the target sampler: fixed-shape
         eligibility masks over the candidates instead of host selections of their ids (Codex r11: two nonzero
-        synchronizations per reset)."""
+        synchronizations per reset). The sampler pools the training lanes of every SAPG block (12-07; before, the
+        leader's only); the smoothness lanes reach neither."""
         outcome_ids = self._outcome_candidates(env_ids)
         eligible = None
         lanes = getattr(env, "smoothness_lanes", None)
@@ -759,10 +758,8 @@ class ResetScene(ManagerTermBase):
             eligible = ~lanes.mask[outcome_ids]
         sapg = getattr(env, "sapg", None)
         if sapg is not None:
-            # SAPG (core/rl/sapg.py): the sampler learns from the leader's lanes; every block is monitored.
+            # SAPG (core/rl/sapg.py): every block is monitored on its own.
             self._record_block_outcomes(env, outcome_ids, sapg, eligible)
-            leader = sapg.layout.leader[outcome_ids]
-            eligible = leader if eligible is None else eligible & leader
         self._record_target_outcomes(env, outcome_ids, eligible)
 
     def _apply_reset(
@@ -853,7 +850,7 @@ class LadderTargetSampling:
     - Keyed by the parent grasp (user 11-26; TargetSet.grasp_ids): the statistics pool a grasp's rows (its rest
       modes); a reset draws the grasp by its probability and the row as its placement (ResetScene._start_tables).
 
-    - Counted episodes: as every sampler's (``_record_target_outcomes``: the leader's training lanes, the
+    - Counted episodes: as every sampler's (``_record_target_outcomes``: the training lanes of every SAPG block, the
       environment's first episode after startup or a load not counted) and only native hover starts
       (``ended_source == LADDER_START_SOURCE_NATIVE_HOVER``: neither near starts nor continuation-pool restores).
     - At a reset the counted endings are queued as event rows (LADDER_OUTCOME_COLUMNS: end step, rank, environment,

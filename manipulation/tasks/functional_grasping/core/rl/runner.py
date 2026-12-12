@@ -49,8 +49,10 @@ def check_conditional_std_load(loaded: dict, algorithm, contract: dict) -> dict:
     if not isinstance(actor, torch.nn.Module):
         return loaded
     source = loaded.get("actor_state_dict", {})
-    # The saved actor's std (its block log std vectors) and its exploration contract must agree.
-    declared = contract["shared"]["exploration"] == STD_CONTRACT
+    # The saved actor's std (its block log std vectors) and its exploration contract must agree. The contract's entry is
+    # STD_CONTRACT with the configured initial std next to it (core/checkpoint/shared_contract.py).
+    declared = {name: value for name, value in contract["shared"]["exploration"].items()
+                if name != "initial_std"} == STD_CONTRACT
     if (STD_VECTOR_KEY in source) != declared:
         raise IncompatibleCheckpoint("The checkpoint's std vectors and exploration contract disagree")
     if not getattr(actor, "conditional_std_enabled", False):
@@ -166,6 +168,18 @@ class StageRunner(OnPolicyRunner):
             self.cfg["check_for_nan"] = False
             self.alg.rollout_nan_check = RolloutNanCheck()
         attach_hand_object_tokens(self.alg, self._task_env)
+        if isinstance(self.alg, FunctionalGraspingPPO):
+            self.alg.configure_lstm_weight_decay(actor=self.cfg.get("actor_lstm_weight_decay", 0.0),
+                                                 critic=self.cfg.get("critic_lstm_weight_decay", 0.0))
+        # exp/pair-20261209 (core/rl/init_donor.py): the optional donor parameters (then every RNG reseeded), and the
+        # record of the parameters this run starts from, before anything else draws from the RNG.
+        from .init_donor import INIT_PARAMETERS_FILE, load_init_donor, snapshot
+
+        self._initialization = ({"init_donor": None} if not self.cfg.get("init_donor")
+                                else load_init_donor(self, self.cfg["init_donor"]))
+        if log_dir is not None and (not self.is_distributed or self.gpu_global_rank == 0):
+            os.makedirs(log_dir, exist_ok=True)
+            torch.save(snapshot(self), os.path.join(log_dir, INIT_PARAMETERS_FILE))
         validate_actor_distribution(self.alg.actor)
         actor = self.alg.actor
         self.alg.exploration_scale_group = actor.exploration_scale_group if actor.exploration_scale_role == "actor" else None
@@ -205,7 +219,8 @@ class StageRunner(OnPolicyRunner):
                   f"{lanes.first * world_size * rollout_steps} training samples per PPO iteration.")
             print(f"[INFO] PPO {self.alg.learning_rate_summary()}.")
             print(f"[SMOOTHNESS LANES] {lanes.count} of {num_envs} environments per GPU (requested {lanes.requested}, "
-                  f"at most one eighth of the environments) act with the policy mean for the hand mean high-pass only; "
+                  f"at most one eighth of the environments) act with the policy mean for the hand mean high-pass only "
+                  f"(split equally over the SAPG blocks, each with its block's identity); "
                   f"{lanes.first} PPO training lanes per GPU.")
             self.print_lanes()
 
@@ -238,8 +253,9 @@ class StageRunner(OnPolicyRunner):
             self.alg.before_update_callback = self._reset_sampler.synchronize_target_outcomes
         self.configure_logger()
         self._configure_target_logging()
-        # The rank's smoothness lanes (the last environments): noise-free, acting with the policy mean, the hand mean
-        # high-pass's only data and nothing else's; every other environment is a PPO training lane.
+        # The rank's smoothness lanes (the last environments): noise-free, acting with the policy mean (under SAPG split
+        # equally over the blocks, each with its block's id: sapg.BlockLayout), the hand mean high-pass's only data and
+        # nothing else's; every other environment is a PPO training lane.
         lanes = SmoothnessLanes(self._task_env, self.alg,
                                 HandCommandSmoothnessLossConfig(**train_cfg["hand_command_smoothness"]).lanes)
         self._smoothness_lanes = lanes
@@ -250,21 +266,17 @@ class StageRunner(OnPolicyRunner):
             self.alg.sapg = LeaderFollowerUpdate(self.alg, layout, distributed=self.is_distributed)
             # The reset term's sampler evidence and the stages' promotion evidence read the leader's training lanes.
             self._task_env.sapg = self.alg.sapg
-        # The environments' clone placed every object on a lane of the leader its configuration declared (core/env.py:
-        # env.sapg_blocks and env.smoothness_lanes, bound from this agent configuration by train.py): the same lanes.
-        # Checked from the configuration on every rank (a rank of one object slot has no clone), so all ranks agree.
-        from ..scene.clone_strategy import scene_leader_lanes
+        # The environments' clone placed every object on a training lane its configuration declared (core/env.py:
+        # env.smoothness_lanes, bound from this agent configuration by train.py): the same lanes. Checked from the
+        # configuration on every rank (a rank of one object slot has no clone), so all ranks agree.
+        from ..scene.clone_strategy import scene_training_lanes
 
-        reserved = scene_leader_lanes(self._task_env.cfg)
-        leader = ((self.alg.sapg.layout.slices[-1].start, self.alg.sapg.layout.slices[-1].stop)
-                  if self._sapg is not None else (0, lanes.first))
-        if leader != reserved:
-            raise ValueError(f"The scene reserved the leader lanes {reserved} (env.sapg_blocks "
-                             f"{self._task_env.cfg.sapg_blocks}, env.smoothness_lanes "
-                             f"{self._task_env.cfg.smoothness_lanes}), the runner's leader holds {leader}: build the "
-                             f"environment through train.py (clone_strategy.bind_leader_layout) or set env.sapg_blocks "
-                             f"to agent.sapg.blocks (1 without SAPG) and env.smoothness_lanes to "
-                             f"agent.hand_command_smoothness.lanes.")
+        reserved = scene_training_lanes(self._task_env.cfg)
+        if reserved != (0, lanes.first):
+            raise ValueError(f"The scene reserved the training lanes {reserved} (env.smoothness_lanes "
+                             f"{self._task_env.cfg.smoothness_lanes}), the runner trains (0, {lanes.first}): build the "
+                             f"environment through train.py (clone_strategy.bind_smoothness_lanes) or set "
+                             f"env.smoothness_lanes to agent.hand_command_smoothness.lanes.")
         # The episode reward and length history the console reports: the training lanes' episodes.
         self.logger.training_lanes = lanes.first
         # The scored requests pass the action terms' command filter (core/control/command_filter.py) with the
@@ -272,10 +284,13 @@ class StageRunner(OnPolicyRunner):
         self.alg.hand_command_smoothness = HandCommandSmoothnessLoss(
             self.alg.actor, lanes.lane_ids, train_cfg["hand_command_smoothness"],
             command_ema_weight=self._task_env.cfg.command_ema_weight,
+            hand_smoothness_basis=train_cfg.get("hand_smoothness_basis", "actuator_channels"),
             rank=self.gpu_global_rank if self.is_distributed else 0,
             world_size=self.gpu_world_size if self.is_distributed else 1,
             lanes=lanes, action_dim=(ARM_ACTION_LAYOUT if hasattr(self._task_env.cfg.actions, "arm")
                                      else FLOATING_ACTION_LAYOUT).action_dim,
+            lane_blocks=None if self._sapg is None else self.alg.sapg.layout.env_block[lanes.lane_ids],
+            blocks=1 if self._sapg is None else self._sapg.blocks,
         )
         self.after_smoothness(train_cfg)
         if getattr(self.alg.actor, "split_head", None) is not None:
@@ -284,6 +299,8 @@ class StageRunner(OnPolicyRunner):
 
             self.alg.split_teacher = SplitTeacher(self.alg.actor, distributed=self.is_distributed,
                                                   world_size=self.gpu_world_size if self.is_distributed else 1)
+        # The bounds loss's state term reads the environment's command chain (core/control/command_chain.py).
+        self.alg.bind_bounds_loss(self._task_env)
         self._contract, self._contract_sources = self.build_contract()
         return lanes
 
@@ -302,6 +319,11 @@ class StageRunner(OnPolicyRunner):
         if unknown:
             raise ValueError(f"Unsupported amendments {sorted(unknown)}; accepted: {sorted(self.RESUME_AMENDMENTS)}")
         return {name: self.RESUME_AMENDMENTS[name](value) for name, value in values.items()}
+
+    def resume_contract_skip(self) -> tuple[str, ...]:
+        """Contract paths this resume's amendments let the checkpoint's contract differ in (none by default); the
+        stage's load_state records their saved and live values in the amendment's provenance."""
+        return ()
 
     def validate_train_cfg(self, train_cfg: dict) -> None:
         pass
@@ -378,12 +400,21 @@ class StageRunner(OnPolicyRunner):
                          "num_learning_epochs": int(self.alg.num_learning_epochs),
                          "num_mini_batches": int(self.alg.num_mini_batches),
                          "learning_rate_ceiling": self.alg.learning_rate_ceiling,
+                         "lstm_weight_decay": self.alg.lstm_weight_decay_contract(),
+                         "kl_schedule": self.alg.kl_schedule_contract(),
+                         "bounds_loss": self.alg.bounds_loss_contract(),
+                         "optimizer_groups": list(self.alg.OPTIMIZER_GROUPS),
                          "storage": "truncated_16_step_windows_saved_start_memory"}
             training = Built({**training.value, "recurrent_ppo": recurrent},
-                             {**training.sources, "recurrent_ppo": "agent.num_steps_per_env; agent.algorithm"})
+                             {**training.sources,
+                              "recurrent_ppo": "agent.num_steps_per_env; agent.algorithm; "
+                                                "agent.actor_lstm_weight_decay; agent.critic_lstm_weight_decay"})
         # The critic's value normalization (FunctionalGraspingPPO, every stage; core/rl/value_normalization.py).
         training = Built({**training.value, "value_normalization": self.alg.value_normalization.contract()},
                          {**training.sources, "value_normalization": "agent.algorithm.class_name"})
+        # exp/pair-20261209: the parameters a fresh run started from (a donor's, or its own draw).
+        training = Built({**training.value, "initialization": self._initialization},
+                         {**training.sources, "initialization": "agent.init_donor"})
         parts = {"shared": shared_contract(self), "stage": type(self).build_stage_contract(self),
                  "training": training}
         contract = {name: part.value for name, part in parts.items()}
@@ -477,7 +508,9 @@ class StageRunner(OnPolicyRunner):
             self._loading_iteration = loaded.get("iter")
             self._loading_contract = _readonly_contract(header.contract)
             store.require_stage(header, self.STAGE_ID)
-            store.require_equal(header.contract, self._contract, self._contract_sources, what="contract")
+            # A resumed run takes the checkpoint's parameters: how its fresh run started is not a resume condition.
+            store.require_equal(header.contract, self._contract, self._contract_sources, what="contract",
+                                skip=self.resume_contract_skip() + ("training.initialization",))
             self.validate_state(header.state, self._amendments)
             prepared = prepare_model_load(loaded, self.alg, header.contract)
             if self.alg.load(prepared, load_cfg, strict):

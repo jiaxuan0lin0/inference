@@ -213,8 +213,8 @@ def validate_grasp_training_configuration(train_cfg, task_env) -> None:
         expected = (
             ["policy_true"]
             + feedforward
-            + ["course_pose_progress", "course_hand_progress", "grasp_critic_context", "object_shape", "sensor_context",
-               "physics_context"]
+            + ["goal_progress", "course_pose_progress", "course_hand_progress", "grasp_critic_context", "object_shape",
+               "sensor_context", "physics_context"]
         )
         if train_cfg["obs_groups"].get("critic") != expected:
             raise ValueError(
@@ -346,8 +346,9 @@ def build_model_input_contract(runner) -> Built:
             "reference_rotation_rad": ReferenceProgressObservation.REFERENCE_ROTATION_RAD,
             "minimum_position_span_m": ReferenceProgressObservation.MINIMUM_POSITION_SPAN_M,
             "minimum_rotation_span_rad": ReferenceProgressObservation.MINIMUM_ROTATION_SPAN_RAD,
+            "actor": "none",
+            "critic": "goal_progress_group_simulated_state_running_mean_std_own_columns",
         },
-        "goal_progress_statistics": True,
         "stage_progress": {
             "pose": "actual_episode_stage_progress_linear_01_tanh_tails_zero_width_one",
             "hand": "episode_gate_rms_worst_joint_linear_01_tanh_tails_zero_width_relative_margin",

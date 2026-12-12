@@ -18,6 +18,7 @@ from manipulation.controllers import (
     SharpaMITController,
     SharpaMITControllerCfg,
 )
+from manipulation.controllers.sharpa_mit import clamp_effort
 from manipulation.robots import (
     FLOATING_BASE_JOINT_NAMES,
     SHARPA_JOINT_NAMES,
@@ -38,7 +39,7 @@ from manipulation.tasks.functional_grasping.core.mdp.random_open_hand import (
     VIRTUAL_ROTATION_LIMIT_RAD,
 )
 from manipulation.tasks.functional_grasping.core.rl.model.action_mapping import (
-    feedforward_command,
+    clip_command,
     sqrt_normalize,
 )
 from manipulation.tasks.functional_grasping.core.sensing.sensor_model import SensorModelActionCfg
@@ -48,8 +49,9 @@ from manipulation.tasks.functional_grasping.core.task_state.tracker import TaskS
 
 The policy supplies 50 Gaussian latent values. Translation and rotation each
 use a joint three-dimensional square-root map; each hand joint target increment
-and each hand feed-forward torque increment uses its own one-dimensional
-square-root map. The palm increments act in the robot-base frame about the palm
+and each hand feed-forward torque increment is its latent clipped to [-1, 1]
+(``clip_command``, since 2026-12-11; the one-dimensional square-root map before).
+The palm increments act in the robot-base frame about the palm
 (``BaseDeltaPoseAction``).
 """
 
@@ -296,7 +298,7 @@ class BaseDeltaPoseAction(ActionTerm):
 
 class SharpaMITAction(ActionTerm):
     """Map 44 latent values into bounded Sharpa commands: 22 joint-target increments, then 22 increments of the
-    feed-forward torque held for the control step.
+    feed-forward torque held for the control step, each the latent clipped to [-1, 1] (``clip_command``).
 
     Once per control step and hand joint (:meth:`process_actions`): each bounded request passes the command filter
     (core/control/command_filter.py; its own state per channel, ``command_filter.position`` / ``.feedforward``), then the
@@ -532,19 +534,17 @@ class SharpaMITAction(ActionTerm):
         # executed = lerp(previous executed, request, w), in place. The accumulators below integrate the executed
         # requests; their clamps and discards act on them as on the raw requests before (w = 1: the raw requests).
         command_filter = self.command_filter
-        executed_position = command_filter.position.lerp_(
-            sqrt_normalize(actions[:, :joints].unsqueeze(-1)).squeeze(-1), command_filter.weight)
-        executed_feedforward = command_filter.feedforward.lerp_(
-            feedforward_command(actions[:, joints:]), command_filter.weight)
+        executed_position = command_filter.position.lerp_(clip_command(actions[:, :joints]), command_filter.weight)
+        executed_feedforward = command_filter.feedforward.lerp_(clip_command(actions[:, joints:]),
+                                                                command_filter.weight)
         # Once per control step, the held torque moves by Kp s u_f (the executed feed-forward request) and is kept within
         # the effort limit +-E (anti-windup, user 11-05: the accumulator must not wind up beyond what the actuator can
-        # deliver at q* ~ q); the request beyond the bound is discarded and recorded in increments for the over-limit
-        # cost. Formed out of place before the new joint target clears the held torque.
+        # deliver at q* ~ q); the request beyond the bound is discarded and recorded in increments (the over-limit
+        # meter; the PPO bounds loss prices it). Formed out of place before the new joint target clears the held torque.
         increment = self._fixed_feedforward_increment
         requested = self._controller.feedforward_effort + increment * executed_feedforward
-        bound = self._fixed_feedforward_scale
-        feedforward = torch.minimum(torch.maximum(requested, -bound), bound)
-        self._feedforward_discard.value.copy_((requested - feedforward).abs() / increment)
+        feedforward, excess = clamp_effort(requested, self._fixed_feedforward_scale)
+        self._feedforward_discard.value.copy_(excess / increment)
         # The joint targets and the feed-forward as the reset or restore left them: sent at an episode's start until its
         # first command arrives (the action delay, core/sensing/sensor_model.py).
         self._sensor_model().hand_begin(self._controller.joint_pos_target, self._controller.feedforward_effort)

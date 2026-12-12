@@ -4,6 +4,16 @@
 
 每个回合从自己的起点爬一条回合内行阶梯（`ladder.py`，方案 C，2026-11-25 起；方案 D，2026-11-26 起，见下一节）：没有跨回合的课程和晋级，也不从 Contact checkpoint 交接。只能从头训练（checkpoint schema 109）。
 
+## 提升行累计保持（2026-12-11，`exp/lift-cumulative-hold-20261211`，schema 169；与下文冲突处以此为准）
+
+用户 12-11 的决定（`logs/analysis/late_collapse_20261211/IMPL_BRIEF_lift_cumhold.md`）：
+
+- 第 11、11.2、11.4、11.6、11.8、12 行依次进行，每行一个回合内计数 q（复位 / 续接时为 0，存在 `LadderState.c` 的该行列）。每个控制边界只给当前行记账：这一控制步的 4 个物理 tick 全部合格（`lift.LiftState.interval_hold`）时 q += 1 并付该行总额 / 12（第 11 ~ 11.8 行每次 1.25，第 12 行每次 100 / 12）；不合格付 0，q 保留。q = 12 过该行，第 12 行即成功并结束回合。
+- 每 tick 的合格条件：提升行且运行中、手侧离桌（5 N 合计容差）、该行掌带与指垫带（第 12 行为最终带）、|z_obj − T| ≤ 该行高度容差，以及物体中心稳定：物体根部位置环（过去 48 tick 加当前，0.2 s）全部有限且与最旧样本的最大距离 ≤ 1 cm（替代原来的掌漂移）。无接触条件、无离桌条件、无放回否决。
+- 删除放回（put-back）回到第 11 行的规则及其"任意回退"的高度追扣触发；高度追扣只剩 2.5 cm 回退。原放回检测器改为放下边沿（`lift.SET_DOWN_*`）：B10 之后物体在桌上且手对物体力 ≤ 0.1 N 连续 12 tick，每次连续放置只释放一次滑移参考，下一次观测重新取；不换行、不扣钱。
+- critic：`lift_context` 9 列为 `lift_row_count_fraction`（当前普通提升行 q / 12）、`strict_row_count_fraction`（第 12 行 q / 12）、`object_drift_over_radius`（环最大距离 / 1 cm，截到 [0, 2]，环无效时为 0），删除 `put_back_fraction`；`ladder_context` 的 `deepest_count_progress` 在提升行读当前行的 q / 12。
+- 日志：`LadderLift/` 下每个提升行的合格区间占比、每回合通过次数、带中断的通过占比，以及累计成功率和旧的连续判定（第 12 行连续 12 个合格区间）成功率；每目标 `lift_contiguous_success_rate`。
+
 ## 提升 v2 与手指掩码（2026-11-28，`exp/fr3-lift-v2-20261128`，schema 116；与下文冲突处以此为准）
 
 用户对 `logs/analysis/flip_review_20261128/LIFT_SUPPORT.md` 第 0 节的决定（最终 lift 规则）：
@@ -16,7 +26,7 @@
 - 高度引导：best-so-far 40 /m（`best_progress.HEIGHT_PROGRESS_RATE`），T 存下后从第 11 行起开放，只在物理持有时更新，不持有时冻结；没有"已举起"门。删除桌面卸载 H 和 C 之后的承重记录（续接池 codec v22 去掉 H 列）。
 - 手指掩码（按行）：第 0 行和 ref 行只引导、只检查参考（接触）手指。每指账本对参考手指从第 0 行起付钱，非参考手指在第 0 / ref 行跟踪最好值不付钱、第 1 行起只付超过它的部分（掩码就是关着的门）。最差手指记录和关节 RMS / 最大值各拆成"参考手指"（只在第 0 / ref 行付）和"全部手指"（第 1 行起付）两个记录，切换时不跳变、不重复付。ref 行的"手已到参考"见证（第 8 行的掌门 + 指垫带）只看参考手指的指垫（`ladder.FINE_WITNESS_COLUMNS`，节点 kernel 里同一次 launch 算参考手指的指垫最大值，区间最大值 7 列）；第 1 行起的指垫门照旧看五个指垫。暴露权重不变。
 - critic：`best_progress_gap` 82 列（多出参考手指记录的 gap / best / set 列和 5 位参考手指掩码），`lift_context` 10 列（去掉承重记录两列，加放回计时和 C 之后的掌系滑移），`ladder_context` 11 列（加 h_max / K：本回合到过的最高行，放回后保留）。
-- 日志：每回合 `lift_put_backs`；`ended_h` 是本回合到过的最高行。
+- 日志：每回合 `lift_put_backs`（12-11 随放回一起删除）；`ended_h` 是本回合到过的最高行。
 - 起点表的连续举起检查只验证到 15 cm（`core/mdp/arm_starts.py` 的 `LIFT_CHECK_TOP_M`），重新生成起点时要改到 30 cm（这次没有重新生成）。
 
 ## Best-so-far 塑形（2026-11-27，`best_progress.py`；与下文势能描述冲突处以此为准）

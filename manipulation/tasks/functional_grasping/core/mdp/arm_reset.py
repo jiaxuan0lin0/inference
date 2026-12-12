@@ -13,8 +13,16 @@
   joints the level times the grasp hand; the arm at the target's reference palm pose in that object frame. The cell
   centre's IK problem is the generator's (arm_starts.centre_palm_targets with the offset spawn + lift in float32,
   cell_kinematics, grasp_seeds, the solution nearest home); the jittered placement - yaw and position uniform inside
-  the cell - is solved from the centre's solution and home; when it fails the cell centre exactly, and when both fail
-  the reset starts from a hover cell of the row (the near fallback, KIND_HOVER). No lift check (v6: none generated).
+  the cell - is solved from the centre's solution and home (the successful one nearest home, the generator's preference;
+  review 12-01 item 1: that solution may be another IK branch than the verified centre's, and 95 kept pairs wrote link5
+  down to 49 mm below the table's plane at jitter 0).
+  The joints the reset would write keep the published table's acceptance rule at the placement it writes
+  (core/mdp/arm_start_posture.py: the generator's plane and arm-object clauses, and the user's posture clauses r1, r2, r4
+  and r5 as the union of their S2 and Rev-D-equivalent evaluations - at the episode's table height, on the written
+  joints, object pose and palm target; review 12-01 round 2), one batched check of the jittered and the centre
+  solutions: the jittered placement where it solves and keeps the rule; else the cell centre exactly where it solves
+  and keeps it; else the reset starts from a hover cell of the row (the near fallback, KIND_HOVER). A pinned zero
+  jitter (the filter) takes the cell centre's solution itself. No lift check (v6: none generated).
 - Hover start (user 11-25 / 11-26): a hover cell of the row (its stable orientations' on-table cells, uniformly), the
   object jittered inside it, resting (rest height + spawn clearance); the hand open (its default joints) and the arm at
   a palm pose drawn above the table - the palm position uniform over ARM_HOVER_PALM_X_M x ARM_HOVER_PALM_Y_M
@@ -43,10 +51,12 @@
 Everything batched over the reset environments, no host read.
 
 ``arm_start_log.drain()`` gives, over the near draws, Reset/arm_start_jittered_rate (the jittered placement),
-Reset/arm_start_centre_rate (the cell centre instead), Reset/arm_start_hover_fallback_rate (neither: a hover cell) and
+Reset/arm_start_centre_rate (the cell centre instead), Reset/arm_start_hover_fallback_rate (neither: a hover cell),
 Reset/arm_cell_centre_fail_rate (cell centres without a solution at the episode's table height; at dh = 0 a last-bit
-rounding difference on a marginal cell), and over the hover starts Reset/arm_hover_ik_rate (a drawn palm pose solved;
-else the home start), per update as [sum, count] pairs.
+rounding difference on a marginal cell), Reset/arm_start_jittered_posture_fail_rate and
+Reset/arm_start_centre_posture_fail_rate (a solved jittered / centre solution that breaks the posture rule), and over
+the hover starts Reset/arm_hover_ik_rate (a drawn palm pose solved; else the home start), per update as [sum, count]
+pairs.
 """
 
 from __future__ import annotations
@@ -62,6 +72,7 @@ from manipulation.robots.fr3_sharpa_geometry import FR3_JOINT_LIMITS_RAD, FR3_JO
 
 from ..scene import physics_draws
 from .arm_grasp_heights import ArmGraspHeightTable
+from .arm_start_posture import NearStartPosture
 from .arm_starts import (ARM_CELL_TABLE_TOP_M, KIND_HOVER, ArmStartTable, base_position, cell_centres, cell_kinematics,
                          centre_palm_targets, grasp_seeds, object_start_pose, palm_target_in_base, seed_tensors)
 from .reset import ResetStart
@@ -83,10 +94,13 @@ ARM_HOVER_CANDIDATES = 4
 # The table top's height relative to the FR3 base: +- this half range [m], uniform per episode (user 11-20).
 ARM_TABLE_HEIGHT_DR_M = 0.01
 ARM_START_KIND = ("fr3_v6_arm_start_table_composite_near_pooled_pair_then_cell_ik_at_the_composite_palm_jittered_else_"
-                  "centre_else_hover_cell_hover_cell_cartesian_hover_table_height_dr")
+                  "centre_each_kept_only_with_the_published_rule_plane_arm_object_r1_r2_r4_r5_s2_and_revd_on_the_written_"
+                  "joints_object_and_palm_else_hover_cell_"
+                  "hover_cell_cartesian_hover_table_height_dr")
 # Seed bases of the IK (J7 is replaced by the heading-turned value): the ready pose, the earlier planar home, two
 # elbow-swivel variants, a low and a reaching configuration and two wrist-turned ones. The start table's generator
-# solves every cell from these and the spread seeds; the reset re-solves from the cell's stored solution and home.
+# solves every cell from these and the spread seeds; the reset re-solves the cell centre the same way and its jittered
+# placement from the centre's solution and home.
 ARM_IK_SEED_BASES: tuple[tuple[float, ...], ...] = (
     FR3_HOME_JOINT_POS_RAD,
     (0.0, -0.417, 0.0, -2.518, 0.0, 2.099, 0.785),
@@ -204,24 +218,30 @@ class ArmStartOverride:
 
 class ArmStartLog:
     """Per-update reset outcomes on the device over the near draws: (draws, jittered placement used, cell centre used,
-    hover fallback, cell centre without a solution), then over the hover starts (resets, a drawn palm pose solved)."""
+    hover fallback, cell centre without a solution, a solved jittered / centre solution breaking the posture rule), then
+    over the hover starts (resets, a drawn palm pose solved)."""
 
     def __init__(self, device) -> None:
-        self._totals = torch.zeros(7, dtype=torch.float64, device=device)
+        self._totals = torch.zeros(9, dtype=torch.float64, device=device)
 
-    def add(self, near: torch.Tensor, jittered: torch.Tensor, centre: torch.Tensor) -> None:
-        self._totals[:5] += torch.stack((near, near & jittered, near & ~jittered & centre, near & ~jittered & ~centre,
-                                         near & ~centre)).sum(-1)
+    def add(self, near: torch.Tensor, use_jittered: torch.Tensor, use_centre: torch.Tensor, centre_solved: torch.Tensor,
+            jittered_posture_fail: torch.Tensor, centre_posture_fail: torch.Tensor) -> None:
+        self._totals[:7] += torch.stack((near, near & use_jittered, near & use_centre, near & ~use_jittered & ~use_centre,
+                                         near & ~centre_solved, near & jittered_posture_fail,
+                                         near & centre_posture_fail)).sum(-1)
 
     def add_hover(self, solved: torch.Tensor, counted: torch.Tensor) -> None:
-        self._totals[5:] += torch.stack((counted, counted & solved)).sum(-1)
+        self._totals[7:] += torch.stack((counted, counted & solved)).sum(-1)
 
     def drain(self) -> dict[str, list[float]]:
-        resets, jittered, centre, hover, centre_fail, hover_resets, solved = self._totals.cpu().tolist()
+        (resets, jittered, centre, hover, centre_fail, jittered_posture, centre_posture, hover_resets,
+         solved) = self._totals.cpu().tolist()
         self._totals.zero_()
         return {"Reset/arm_start_jittered_rate": [jittered, resets], "Reset/arm_start_centre_rate": [centre, resets],
                 "Reset/arm_start_hover_fallback_rate": [hover, resets],
                 "Reset/arm_cell_centre_fail_rate": [centre_fail, resets],
+                "Reset/arm_start_jittered_posture_fail_rate": [jittered_posture, resets],
+                "Reset/arm_start_centre_posture_fail_rate": [centre_posture, resets],
                 "Reset/arm_hover_ik_rate": [solved, hover_resets]}
 
 
@@ -253,6 +273,9 @@ class ArmMountedResetMixin:
                              "table top at ARM_CELL_TABLE_TOP_M.")
         # The cell's reset IK: the box table in the base frame (arm_starts.cell_kinematics, the generator's).
         self.arm_kinematics = cell_kinematics(device)
+        # The near start's posture rule on the joints the reset writes (arm_start_posture.py; the catalog's objects).
+        self._arm_posture = NearStartPosture([spec.geometry_path for spec in self._object_catalog.specs],
+                                             self.arm_kinematics.chain, device)
         self._arm_home = torch.tensor(FR3_HOME_JOINT_POS_RAD, dtype=dtype, device=device)
         self._arm_home_seed = torch.tensor(FR3_HOME_JOINT_POS_RAD, dtype=torch.float32, device=device)
         self._arm_base = base_position(device)
@@ -430,14 +453,25 @@ class ArmMountedResetMixin:
                                                      torch.full_like(yaw_j, ARM_CELL_TABLE_TOP_M))
         palm_j, palm_q_j = palm_target_in_base(position[n], quaternion[n], palm_position_object,
                                                palm_quaternion_object, base)
+        # The jittered placement from the centre's solution and home. Only its outcome and a successful solution are
+        # used: the clearance's sign suffices (decide_only).
         home_seed = self._arm_home_seed.expand(count, 7)
-        # Only its outcome and a successful solution are used: the clearance's sign suffices (decide_only).
         jittered = kinematics.solve(palm_j, palm_q_j, torch.stack((centre.q, home_seed), 1), home=self._arm_home_seed,
                                     table_offset=shift, decide_only=True)
-        self.arm_start_log.add(near, jittered.ok, centre.ok)
-        # The near start: the jittered placement unless only the centre solves; neither - the hover cell.
-        use_jittered = jittered.ok | ~centre.ok
-        started = near & (jittered.ok | centre.ok)
+        # The published posture rule on both solutions the reset may write, at their placements and palm targets (one
+        # launch; 0: every clause holds).
+        posture = self._arm_posture.check(torch.cat((jittered.q, centre.q)), shift.repeat(2),
+                                          torch.cat((position[n], centre_position)) - base.repeat(2, 1),
+                                          torch.cat((quaternion[n], centre_quaternion)), objects.repeat(2),
+                                          torch.cat((palm_j, palm_c)), torch.cat((palm_q_j, palm_q_c))) == 0
+        # The near start: the jittered placement where it solves and keeps the rule (a pinned zero jitter: the centre's
+        # own solution), else the cell centre where it does; neither - the hover cell.
+        zero_jitter = (jitter[n] == 0.0).all(-1)
+        use_jittered = ~zero_jitter & jittered.ok & posture[n]
+        use_centre = ~use_jittered & centre.ok & posture[count:]
+        self.arm_start_log.add(near, use_jittered, use_centre, centre.ok, ~zero_jitter & jittered.ok & ~posture[n],
+                               centre.ok & ~posture[count:])
+        started = near & (use_jittered | use_centre)
         h = slice(count, 2 * count)
         pick = lambda near_value, hover_value: torch.where(  # noqa: E731
             started.view(-1, *([1] * (near_value.dim() - 1))), near_value, hover_value)

@@ -35,9 +35,8 @@ _POSE_FIELDS = {'initial_position_error_m': ('Position_cm/reset', 100.0),
                 'node_way_mean_m': ('NodeWay_cm/mean_episode_end', 100.0),
                 'node_angle_max_rad': ('NodeAngle_deg/worst_episode_end', _DEGREES)}
 PROGRESS_TERMS = ("palm_progress", "object_reach_progress", "reference_recall_progress", "finger_progress",
-                  "seated_depth_progress", "approach_progress", "contact_hold_progress",
-                  "reach_duration_progress", "reference_hold_progress", "height_progress", "kept_progress",
-                  "lift_certificate", "table_region_level")
+                  "depth_progress", "approach_progress", "contact_hold_progress", "height_progress", "kept_progress",
+                  "table_region_level")
 _TARGET_FIELDS = {
     'ladder_start_h0': 'Ladder/start_h0', 'ladder_highest_row': 'Ladder/highest_row',
     'ladder_paid_rows': 'Ladder/paid_rows', 'ladder_final_success': 'Ladder/final_success_rate',

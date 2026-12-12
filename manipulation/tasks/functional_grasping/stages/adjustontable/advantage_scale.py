@@ -9,6 +9,9 @@ with variance v, clamped log v, its own Adam, gradients averaged across ranks, n
 consume the policy's random stream. Under SAPG it weights and fits every block's rows alike (core/rl/sapg.py).
 It has no target-indexed parameter, table or statistic. A recurrent critic's features are its final-linear inputs saved
 at act time (the weights) and re-evaluated over the rollout's saved sequences after the update (the fit).
+agent.advantage_scale.enabled False (12-09 ablation): no predictor at all - the raw GAE goes to the usual normalization
+(core/rl/ppo.py, core/rl/sapg.py without a weighting), nothing is captured, fitted or saved, and the contract's
+training.advantage_scale is NO_ADVANTAGE_SCALE_CONTRACT.
 """
 from __future__ import annotations
 
@@ -29,6 +32,8 @@ FIT_LOSS_KIND = "gaussian_nll_clamped_fp32"
 LOG_VARIANCE_BOUND = 30.0
 INIT_SEED = 424242
 FIT_SEED = 600000
+# The contract's training.advantage_scale of a run without the scale (agent.advantage_scale.enabled False).
+NO_ADVANTAGE_SCALE_CONTRACT = {"kind": "none", "advantages": "raw_gae_then_the_usual_normalization"}
 
 
 @dataclass
@@ -53,6 +58,15 @@ class AdvantageScaleConfig:
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f"advantage_scale.{name} must be a positive integer")
+
+
+def advantage_scale_config(entry: dict) -> AdvantageScaleConfig | None:
+    """agent.advantage_scale: the predictor's configuration, or None when ``enabled`` is False."""
+    values = dict(entry)
+    enabled = values.pop("enabled")
+    if type(enabled) is not bool:
+        raise ValueError("advantage_scale.enabled must be a bool")
+    return AdvantageScaleConfig(**values) if enabled else None
 
 
 def critic_features(critic):
@@ -296,4 +310,5 @@ class AdvantageScale:
                 "advantage_scale_fit_grad_norm_mean": float(grad_norm_sum) / steps}
 
 
-__all__ = ["ADVANTAGE_SCALE_KIND", "AdvantageScale", "AdvantageScaleConfig", "critic_features"]
+__all__ = ["ADVANTAGE_SCALE_KIND", "NO_ADVANTAGE_SCALE_CONTRACT", "AdvantageScale", "AdvantageScaleConfig",
+           "advantage_scale_config", "critic_features"]

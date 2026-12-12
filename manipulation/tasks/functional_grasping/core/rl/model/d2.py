@@ -2,17 +2,19 @@
 estimate and the analytic ownership split (core/rl/split_head.py) turn each net drive into the joint-target and
 feed-forward commands the environment executes.
 
-Stored policy action (50, the environment's action width): the 28 sampled latents (palm translation 3, rotation 3,
-22 net-drive latents b_v), then the 22 load estimates lam in (0, 1) (deterministic, detached). PPO's likelihood, entropy
-and KL use the 28 sampled latents only (D2NetSqrtGaussianDistribution); the load estimates never enter them, and the
-split head's parameters are outside PPO's optimizer (core/rl/ppo.py). The environment receives the usual latent format
-``[palm 6, g^-1(u_q) 22, g^-1(u_f) 22]`` (env_actions), so the action term, its two accumulators and their meanings are
-unchanged: the split happens inside the actor from real-readable inputs (the hand_split group), not in the environment.
+Stored policy action (50 floating / 51 FR3 arm, the environment's action width): the sampled latents (palm translation
+3 and rotation 3, or the arm's 7 joint-speed latents; then the 22 net-drive latents b_v), then the 22 load estimates lam
+in (0, 1) (deterministic, detached). PPO's likelihood, entropy and KL use the sampled latents only
+(D2NetSqrtGaussianDistribution: the latent Gaussian's, the clipped net drives and arm latents scored unclipped); the load
+estimates never enter them, and the split head's parameters are outside PPO's optimizer (core/rl/ppo.py). The
+environment receives its usual action format ``[base, u_q 22, u_f 22]`` (env_actions; the commands are in [-1, 1], where
+the environment's clip is the identity), so the action term, its two accumulators and their meanings are unchanged: the
+split happens inside the actor from real-readable inputs (the hand_split group), not in the environment.
 
-Why sequential sampling (design discussion 11-07, c15_root/d2gain.txt): with per-dimension noise on (u_q, u_f) and
-mu = g^-1(m_v +- m_n), the split pushed one command to the diamond edge on 4.5-6 % of joint-steps and the gain d mu / d h_v
-exceeded 10 on 7-9 % of them (p99 ~1.6e4); here PPO's gain on the net latent is 1 everywhere and the exploration noise
-goes to the channel that owns the drive (free: q*, loaded: tau_ff).
+Why sequential sampling (design discussion 11-07, c15_root/d2gain.txt; then with the sqrt map g): with per-dimension
+noise on (u_q, u_f) and mu = g^-1(m_v +- m_n), the split pushed one command to the diamond edge on 4.5-6 % of
+joint-steps and the gain d mu / d h_v exceeded 10 on 7-9 % of them (p99 ~1.6e4); here PPO's gain on the net latent is 1
+everywhere and the exploration noise goes to the channel that owns the drive (free: q*, loaded: tau_ff).
 """
 
 from __future__ import annotations
@@ -27,12 +29,12 @@ from torch import Tensor
 from torch.distributions import Normal
 
 from ..sequence_storage import unpad
-from ..split_head import SplitHead, SplitHeadConfig, bounded_inverse, split_commands
+from ..split_head import HEAD_FEATURES, SplitHead, SplitHeadConfig, split_commands
 from .action_distribution import SqrtGaussianDistribution, normal_sample
 from .action_mapping import ActionLayout, _log_one_plus_squared_norm, action_layout, action_layout_of_width
 from .recurrent import RecurrentPointNetModel
 
-D2_ACTION_DISTRIBUTION_ID = "d2_net_sqrt_gaussian"
+D2_ACTION_DISTRIBUTION_ID = "d2_net_clipped_scalar_gaussian"
 D2_HAND_JOINTS = 22
 # The floating hand's widths; the FR3-mounted hand samples 29 latents (7 arm joints, 22 net drives) and stores 51.
 D2_GAUSSIAN_DIM = 28
@@ -40,36 +42,36 @@ D2_ACTION_DIM = D2_GAUSSIAN_DIM + D2_HAND_JOINTS
 
 
 def d2_group_sizes(layout: ActionLayout) -> tuple[int, ...]:
-    """The sampled latents' sqrt groups: the base groups, then one per hand net drive."""
+    """The sampled latents' action groups: the base groups, then one per hand net drive."""
     return layout.base_groups + (1,) * D2_HAND_JOINTS
-# The net latent's initial std: the net increment u_q + u_f = 2 g(b_v) then explores as much as the two independent
-# 0.35 latents did (sqrt 2 x 0.35 per joint at a zero mean).
+# The net latent's initial std: the net increment u_q + u_f = 2 m_v (m_v = g(b_v) when set, clip(b_v) since 12-11) then
+# explores as much as the two independent 0.35 latents did (sqrt 2 x 0.35 per joint at a zero mean).
 D2_NET_INIT_STD = 0.35 / math.sqrt(2.0)
 SPLIT_GROUP = "hand_split"
 TEACHER_GROUP = "split_teacher"
 
 
 def d2_log_abs_det_jacobian(latent: Tensor) -> Tensor:
-    """log|det| of the sqrt map of the sampled latents per action group: 28 (2 palm balls, 22 scalars) or 29 (7 arm
-    joints and 22 net drives, all scalars)."""
+    """log|det| of the action map of the sampled latents per action group: 28 (the floating palm's 2 sqrt balls, then 22
+    clipped net drives: zero) or 29 (7 arm joints and 22 net drives, all clipped: zero)."""
     width = latent.shape[-1]
     if width == 28:
         translation = -2.5 * _log_one_plus_squared_norm(latent[..., :3])
         rotation = -2.5 * _log_one_plus_squared_norm(latent[..., 3:6])
-        scalars = -1.5 * _log_one_plus_squared_norm(latent[..., 6:].unsqueeze(-1))
-        return torch.cat((translation.unsqueeze(-1), rotation.unsqueeze(-1), scalars), dim=-1)
+        return torch.cat((translation.unsqueeze(-1), rotation.unsqueeze(-1), torch.zeros_like(latent[..., 6:])), dim=-1)
     if width == 29:
-        return -1.5 * _log_one_plus_squared_norm(latent.unsqueeze(-1))
+        return torch.zeros_like(latent)
     raise ValueError(f"The D2 sampled latent has 28 (floating) or 29 (FR3 arm) dimensions; got {width}.")
 
 
 class D2NetSqrtGaussianDistribution(SqrtGaussianDistribution):
-    """The sqrt-mapped Gaussian over the sampled latents (28 floating / 29 FR3 arm); the stored action appends the 22
-    load estimates."""
+    """The Gaussian over the sampled latents (28 floating / 29 FR3 arm), every one-dimensional latent clipped to [-1, 1]
+    by its command (the class keeps its name; the sqrt map until 12-11); the stored action appends the 22 load
+    estimates."""
 
     # Recorded by the shared checkpoint contract (shared.action).
     CONTRACT_ID = D2_ACTION_DISTRIBUTION_ID
-    ENTROPY_CONTRACT = "sqrt_map_entropy_of_the_palm_and_net_drive_latents"
+    ENTROPY_CONTRACT = "plain_latent_gaussian_entropy_of_the_clipped_latents_sqrt_ball_entropy_of_a_floating_palm"
 
     def __init__(self, output_dim: int, init_std: float = 0.35, net_init_std: float = D2_NET_INIT_STD,
                  entropy_quadrature_points: int = 128, entropy_quadrature_chunk_size: int = 8) -> None:
@@ -136,8 +138,12 @@ class D2NetSqrtGaussianDistribution(SqrtGaussianDistribution):
         raise RuntimeError("D2 deterministic actions come from the actor (they need the load estimates).")
 
     def log_prob(self, outputs: Tensor) -> Tensor:
+        # The unclipped sampled latents' Gaussian density (rl_games), the floating palm's sqrt balls with their log|det|.
         sampled = outputs[..., :self.layout.position_dim]
-        return self._distribution.log_prob(sampled).sum(dim=-1) - d2_log_abs_det_jacobian(sampled).sum(dim=-1)
+        log_prob = self._distribution.log_prob(sampled).sum(dim=-1)
+        if not self.layout.vector_groups:
+            return log_prob
+        return log_prob - d2_log_abs_det_jacobian(sampled).sum(dim=-1)
 
 
 class D2RecurrentPointNetModel(RecurrentPointNetModel):
@@ -145,7 +151,8 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
     head.
 
     The split head reads the acting row's own head latent (the recurrent output, the bypass groups and, under SAPG, the
-    row's block embedding) with the split state; its supervised teacher trains on the same latent.
+    row's block embedding) with the split state's p and f (split_head.HEAD_FEATURES); its supervised teacher trains on
+    the same latent. The analytic split reads the whole split state.
     """
 
     def __init__(self, obs: TensorDict, obs_groups: dict[str, list[str]], obs_set: str, output_dim: int, *,
@@ -209,7 +216,7 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
         """One step of the deterministic D2 action ``[mean latents, load estimates]`` from the memory ``state`` (the
         smoothness lanes' own); the split head reads the same latent as the mean."""
         out, next_state = self._run_lstm(self._features(obs).unsqueeze(0), state)
-        latent = self._head_latent(out.squeeze(0), obs)
+        latent = self._head_latent(self._recurrent_output(out.squeeze(0)), obs)
         return torch.cat((self.mean_output(latent, obs), self.load_estimate(latent, obs)), dim=-1), next_state
 
     def policy_stats_sequence(self, obs: TensorDict, hidden_state, valid: Tensor | None = None):
@@ -226,12 +233,13 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
         return torch.cat((u_q, u_f), dim=-1)
 
     def env_actions(self, actions: Tensor, obs: TensorDict) -> Tensor:
-        """The environment's latent format of stored D2 actions: the palm latents, then g^-1 of the split commands."""
+        """The environment's action format of stored D2 actions: the base latents, then the split commands themselves
+        (in [-1, 1], where the environment's clip, the action map's inverse there, is the identity)."""
         layout = self.layout
         if actions.shape[-1] != layout.action_dim:
             raise ValueError(f"D2 actions have {layout.action_dim} columns; got {actions.shape[-1]}.")
         u_q, u_f = self.commands(actions, obs)
-        return torch.cat((actions[..., :layout.base_dim], bounded_inverse(u_q), bounded_inverse(u_f)), dim=-1)
+        return torch.cat((actions[..., :layout.base_dim], u_q, u_f), dim=-1)
 
     def commands(self, actions: Tensor, obs: TensorDict) -> tuple[Tensor, Tensor]:
         """The bounded joint-target and feed-forward commands (u_q, u_f) of D2 actions in their observations' state."""
@@ -243,7 +251,10 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
     def split_contract(self) -> dict:
         return {"group": self.split_group, "teacher_group": TEACHER_GROUP, "sampled_latents": self.layout.position_dim,
                 "stored_action": "sampled_latents_then_load_estimates", "net_init_std": self.distribution.net_init_std,
-                "head": self.split_config.contract(), "head_input": "detached_actor_latent_and_bounded_split_state"}
+                "head": self.split_config.contract(),
+                "head_input": {"latent": "detached_actor_head_latent", "split_features": list(HEAD_FEATURES),
+                               "split_columns": [0, len(HEAD_FEATURES) * D2_HAND_JOINTS],
+                               "encoding": "bounded_increments_over_feature_scale"}}
 
 
 __all__ = [

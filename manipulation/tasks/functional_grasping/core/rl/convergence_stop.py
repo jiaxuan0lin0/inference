@@ -12,9 +12,10 @@ from pathlib import Path
 
 import torch
 
-# Stop once every target's leader success EMA (the target sampler, fed by the hover-start episodes of the leader's
-# training lanes only; user 11-10 "晋级和停止用的成功率只算悬停起点", core/mdp/settled_wrap.py _sampler_counts) holds
-# STOP_TARGET_MIN on STOP_UPDATES consecutive updates in which every target finished new hover-start episodes.
+# Stop once every target's success EMA (the target sampler, fed by the hover-start episodes of every SAPG block's
+# training lanes since 12-07, the leader's before; user 11-10 "晋级和停止用的成功率只算悬停起点", core/mdp/settled_wrap.py
+# _sampler_counts) holds STOP_TARGET_MIN on STOP_UPDATES consecutive updates in which every target finished new
+# hover-start episodes.
 STOP_TARGET_MIN = 0.99
 STOP_UPDATES = 20
 
@@ -60,8 +61,7 @@ class _Converged(Exception):
 def learn_until_converged(runner, learn, num_learning_iterations: int, init_at_random_ep_len: bool = False,
                           min_iteration: int = 0) -> None:
     """``learn`` until every target's sampler success EMA holds ContactSapgStop (then save that iteration) or the
-    budget ends. The sampler is fed by the hover-start episodes of the leader's training lanes under SAPG, of every
-    training lane otherwise.
+    budget ends. The sampler is fed by the hover-start episodes of every training lane (every SAPG block's).
     ``min_iteration``: the stop fires no earlier (ContactSapgStop)."""
     gate = ContactSapgStop(min_iteration)
     original_log = runner.logger.log

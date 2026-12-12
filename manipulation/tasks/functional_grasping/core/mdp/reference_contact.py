@@ -52,15 +52,13 @@ the recall auxiliary is replaced by K, a worst-finger contact-direction quality 
     A_K = 4 h - 2 U                               (U the recall scope's preview; identically 0 from stage 11 on)
 
 a_f is 1 at 0 deg, 0.75 at 90 deg, 0.5 at 180 deg and for an unloaded finger: no direction penalty. A_K is live from the
-episode's start until the control boundary that publishes the certificate C (lift.LiftState.certified, set by that
-boundary's physics tick, which the tracker processes in sync_latest before any reward term runs); this term samples the
-live value at that boundary and HOLDS it to the episode's end (no K credit or debit after C). Its own ledger
-(RetainedAuxiliaryCredit, unclipped, gamma) keeps the endpoint - the held value, or the live one without C - at a
-success and a time-out, and zeroes it at a native failure (core/mdp/potential.failure_terminations, failure first: the
+episode's start to its end (until 12-02 it was held from the lift certificate C on; C removed by the user: "看看还有没有
+哪里有C0、方向条件、同侧规则，有的话都给我删掉"). Its own ledger (RetainedAuxiliaryCredit, unclipped, gamma) keeps the live
+endpoint at a success and a time-out, and zeroes it at a native failure (core/mdp/potential.failure_terminations, failure first: the
 pose / hand ledger's classification and precedence; no drop ending since 11-22). Targets with fewer than two validated reference
 fingers get no K (none in the v3 tables; 212 under the 11-04 one). Frozen stages 8.1-10 keep the recall, its formula
-and its terminal-zero ledger unchanged. A continuation restore (pre-C snapshots only) installs the recomputed current
-A_K as K's previous value, never a held one.
+and its terminal-zero ledger unchanged. A continuation restore installs the recomputed current A_K as K's previous
+value.
 
 N (11-12; K11's per-finger score replaced, everything else of K11 kept). User: "你没有受力的时候其实是没有引导的 ... 你的接触点
 肯定可以找到手的对应点，那个点的法向肯定可以找出来，这样就算不接触其实也可以引导接近，不然你接触一半断开了受力信号不就没了", "当然未必是一个点可以是
@@ -82,8 +80,7 @@ smaller distance), whose patch is the union of its rows' patches. Per control st
     q_f     = mean over the finger's chosen-region rows of s_r  (a dense pair must both be matched)
     h       = min over the fixed set F of distinct validated reference fingers of q_f;   A_K = 4 h - 2 U
 
-No load and no force-direction term anywhere in h (the stage-11 certificate still checks the measured force direction,
-untouched; the logs keep the force angle and the load as monitoring). Scope, C hold, ledger, endings, restore rule and
+No load and no force-direction term anywhere in h (the logs keep the force angle and the load as monitoring). Scope, ledger, endings, restore rule and
 coverage: K11's above.
 
 exp/side-lift-20261115 (logs/analysis/grasp_certificate_20261114/MERGE_SPEC.md change 1; user 11-15: the lift line's
@@ -99,16 +96,16 @@ inside it, no second term). Two reward params of the kept-endpoint scopes, their
 
   - exactly d_r in front of the face; sigma comes from the same kernel launch as d_r and theta_r
   (reference_contact_warp.contact_patch_distance_angles). Facing factor, region mean, worst finger, weight, U, ledger,
-  kept endpoint, C hold and restore rule are unchanged. The k_* log adds the per-finger signed offset and the
+  kept endpoint and restore rule are unchanged. The k_* log adds the per-finger signed offset and the
   behind-5 mm share.
 * ``kept_endpoint_stages`` (KEPT_ENDPOINT_STAGES; its values named as N81n 1d1e687 names its scope in the kept_endpoint
   contract's "applies"): "frozen_stage_ge_11" keeps the recall Q_new (terminal-zero ledger) at the frozen stages 8.1-10
   and N from 11 (recall_stages "frozen_stage_8.1_through_10"); "frozen_stage_8.1_through_13" is N81n's scope - N
   replaces the recall in every guided AdjustOnTable episode, so Q_new applies to no AdjustOnTable episode
-  (recall_stages "none", as N81n and the n81 line record it). Below stage 11 there is no certificate: A_K = 4 h - 2 U is live for the whole episode, its endpoint kept at a
+  (recall_stages "none", as N81n and the n81 line record it). A_K = 4 h - 2 U is live for the whole episode, its endpoint kept at a
   success and a time-out and zeroed at a native failure (K11's ledger); at the 8.1 practice tick
-  U > 0 and the native hold potential's 2 U with the same ending rule sums with it to a 4 h ledger. From stage 11 on the
-  C hold exactly as above. (The param is not recall_stages=none: a Hydra override parses an unquoted none as null.)
+  U > 0 and the native hold potential's 2 U with the same ending rule sums with it to a 4 h ledger (until 12-02 held
+  from C at stage 11 on). (The param is not recall_stages=none: a Hydra override parses an unquoted none as null.)
 
 The term returns the settled increment / dt at weight 1.
 """
@@ -215,15 +212,13 @@ KEPT_SIDE_RULE = {
 # N's stages in the kept-endpoint scopes (params["kept_endpoint_stages"]) and the recall_stages each leaves the recall.
 KEPT_ENDPOINT_STAGES = ("frozen_stage_ge_11", "frozen_stage_8.1_through_13")
 KEPT_ENDPOINT_RECALL_STAGES = {"frozen_stage_ge_11": RECALL_STAGES, "frozen_stage_8.1_through_13": "none"}
-# N81n's scope (1d1e687): N over the whole recall scope, no certificate below stage 11.
+# N81n's scope (1d1e687): N over the whole recall scope.
 KEPT_PRACTICE_RULE = {
     "applies": ("frozen_stage_8.1_through_13_covered_targets_the_whole_recall_scope_replaces_the_recall_auxiliary_"
                 "everywhere"),
     "potential": ("A_K=4*h-2*U; U_the_recall_scope_preview_value_nonzero_only_at_the_8.1_practice_tick_identically_0_from_"
                   "stage_11"),
-    "phase": ("frozen_stage_ge_11: live_from_the_episode_start_until_the_control_boundary_publishing_C_sampled_there_after_"
-              "the_lift_update_held_constant_to_the_ending_no_credit_or_debit_after_C; frozen_stages_8.1_10: no_"
-              "certificate_live_for_the_whole_episode; no_terminal_bonus")}
+    "phase": "live_for_the_whole_episode_no_C_hold_since_20261202; no_terminal_bonus"}
 
 
 def _variant(params, key, values, default):
@@ -446,8 +441,8 @@ def finger_row_means(values, fingers, used):
 
 # The kept-endpoint per-target log (KeptEndpointLog; K11's, N's values): one value per target and logger update,
 # averaged over the K episodes (kept scope, covered target) that ENDED since the previous update. Per ending: the
-# endpoint the ledger settled (the value held from C, or the live one without C; 0 at a failure), the value held from C
-# (episodes that reached C), the term's total reward of the episode (its settled increments, the endpoint's included),
+# endpoint the ledger settled (the live value; 0 at a failure; until 12-02 also the value held from C), the term's total
+# reward of the episode (its settled increments, the endpoint's included),
 # the live h at the ending, which reference finger is the worst (argmin q_f), per reference finger the mean patch
 # distance d [mm] and the mean facing angle theta [deg] over its chosen-region rows (finite only), its load bit and its
 # measured FORCE-direction angle (where measured; both monitoring only, h reads neither), and whether every reference
@@ -457,7 +452,7 @@ def finger_row_means(values, fingers, used):
 # reference sides (AdjustOnTable, every arm: tracker.current_reference_side_loads), whether the finger is side-realized,
 # plus per ending two side-realized reference fingers (k_side_c2) and a reference finger loaded on the wrong side
 # (wrong-side load >= the threshold and >= its matched load) - the side branch's tags.
-KEPT_LOG_FIELDS = ("k_ending_value", "k_value_at_c", "k_episode_credit", "k_worst_score",
+KEPT_LOG_FIELDS = ("k_ending_value", "k_episode_credit", "k_worst_score",
                    *(f"k_worst_is_{finger}" for finger in FINGERS),
                    *(f"k_{finger}_{name}" for name in ("distance_mm", "loaded", "angle_deg", "force_angle_deg")
                      for finger in FINGERS),
@@ -466,7 +461,7 @@ KEPT_LOG_FIELDS = ("k_ending_value", "k_value_at_c", "k_episode_credit", "k_wors
                      for finger in FINGERS),
                    "k_side_c2", "k_wrong_side_loaded")
 # Totals rather than means (pooled over the ranks): the K episodes that ended, and the loaded reference-finger samples
-# whose force direction was not a valid measurement while K was live (every control step before and at C; monitoring).
+# whose force direction was not a valid measurement while K was live (every control step; monitoring).
 KEPT_LOG_TOTALS = ("k_episodes", "k_invalid_measurements")
 
 
@@ -1011,17 +1006,14 @@ class ReferenceContactGuidance(ManagerTermBase):
         self.tracker.reference_contact_guidance = self
 
     def _init_runtime(self, n, device, logged_targets=None) -> None:
-        """The ledgers, K11's certificate hold, the diagnostics and K11's per-target log. They live in plain objects: a
-        continuation restore installs the restored state's values instead of restoring them (and the pool stores no
-        frame from C on, so no held value ever exists in a snapshot), so no continuation snapshot binds them and the
+        """The ledgers, the diagnostics and K11's per-target log. They live in plain objects: a continuation restore
+        installs the restored state's values instead of restoring them, so no continuation snapshot binds them and the
         codec's per-environment walk (state_codec.unclassified_tensors) never sees them. ``logged_targets``: the run's
         selected target ids (K's per-target totals are reported for the covered ones; default every table target)."""
         self.credit = SignedAuxiliaryCredit(n, device, DISCOUNT)
         self.endpoint_credit = RetainedAuxiliaryCredit(n, device, DISCOUNT)
         flags = torch.zeros(n, dtype=torch.bool, device=device)
         values = torch.zeros(n, device=device)
-        # K11: whether C has fixed the episode's value and the value sampled at C's boundary.
-        self.hold = SimpleNamespace(latched=flags.clone(), value=values.clone())
         # recall / active: the recall's Q and where it applies; episode_credit: the term's settled reward of the running
         # episode (both ledgers; K11's log reports it at the ending).
         self.diagnostics = SimpleNamespace(recall=values.clone(), active=flags.clone(), episode_credit=values.clone())
@@ -1036,25 +1028,22 @@ class ReferenceContactGuidance(ManagerTermBase):
         return self.scope in KEPT_ENDPOINT_SCOPES
 
     def _potentials(self, ids):
-        """(recall A, live A_K, K episodes, C published, details) of these environments at the latest physics state: the
+        """(recall A, live A_K, K episodes, details) of these environments at the latest physics state: the
         recall's 2 (Q - U) where it applies (Contact; AdjustOnTable's frozen stages 8.1-10), N's live 4 h - 2 U where K
         applies (the frozen stage >= 11 of covered targets), before any hold; each kernel runs for its own environments
         only (the recall's Q is 0 in ``diagnostics.recall`` where K applies). ``details``: the table rows and N's
         per-finger values (h, q, mean patch distance and facing angle, F) with the load bit and the measured force angle
         (monitoring only), and with the side-aware distance the mean signed offset sigma_f (else None).
         exp/side-lift-20261115: kept_endpoint_stages "frozen_stage_8.1_through_13" makes every guided episode a K
-        episode (AdjustOnTable: the frozen stages 8.1-13; C, from the tracker, still only from
-        stage 11); side-aware N scores each row with D_r = d_r + 2 max(0, -sigma_r) in place of d_r
+        episode (AdjustOnTable: the frozen stages 8.1-13); side-aware N scores each row with D_r = d_r + 2 max(0, -sigma_r) in place of d_r
         (side_aware_distance)."""
         tracker = self.tracker
         n = len(ids)
         slots, covered = self.table.slots(tracker.episode_goal_index[ids])
         active, preview_value, tolerance = tracker.reference_contact_scope(ids)
         kept = torch.zeros(n, dtype=torch.bool, device=self.device)
-        certified = torch.zeros_like(kept)
         if self.kept_scope:
-            kept, certified = tracker.reference_contact_endpoint_scope(ids)
-            kept = kept & active
+            kept = tracker.reference_contact_endpoint_scope(ids) & active
         guided = active & covered
         recall = torch.zeros(n, device=self.device)
         if self.kept_scope and self.kept_endpoint_stages == "frozen_stage_8.1_through_13":
@@ -1126,15 +1115,15 @@ class ReferenceContactGuidance(ManagerTermBase):
         details = SimpleNamespace(slots=slots, h=worst, quality=quality, distance=distance_f, theta=theta,
                                   force_theta=force_theta, present=present, measured=measured, loaded=loaded_f,
                                   signed=signed_f)
-        return recall_value, live, kept, certified & kept, details
+        return recall_value, live, kept, details
 
     def value(self, ids=None) -> torch.Tensor:
         """The auxiliary potential of these environments (all by default) at the latest physics state: the recall's A
-        where it applies, K11's LIVE A_K at the frozen stage >= 11 (the reward settles the value held from C instead)."""
+        where it applies, K11's LIVE A_K at the frozen stage >= 11."""
         if ids is None:
             ids = torch.arange(self.num_envs, device=self.device)
         ids = torch.as_tensor(ids, device=self.device, dtype=torch.long).flatten()
-        recall_value, live, _, _, _ = self._potentials(ids)
+        recall_value, live, _, _ = self._potentials(ids)
         return recall_value + live
 
     def __call__(self, env, scope: str | None = None, guidance_distance: str | None = None,
@@ -1145,36 +1134,27 @@ class ReferenceContactGuidance(ManagerTermBase):
         step = int(env.common_step_counter)
         dones = env.termination_manager.dones
         ids = torch.arange(self.num_envs, device=self.device)
-        recall_value, live, kept, certified, details = self._potentials(ids)
+        recall_value, live, kept, details = self._potentials(ids)
         increment = self.credit.settle(step, recall_value, dones)
         if not self.kept_scope:
             return increment / env.step_dt
-        # K11. The C hold: ``certified`` is lift.LiftState.certified, which the boundary's physics tick set before this
-        # term ran (tracker.sync_latest) - at the control step whose boundary publishes C the hold samples this step's
-        # live value, and from the next step on the endpoint is that value. Once per control step (a repeated call in
-        # the same step neither latches, logs nor pays again: both ledgers return their cached increment).
+        # K11: the live endpoint (until 12-02 held from C on). Once per control step (a repeated call in the same step
+        # neither logs nor pays again: both ledgers return their cached increment).
         fresh = self.endpoint_credit.last_step != step
-        hold = self.hold
-        if fresh:
-            before = hold.latched.clone()
-            newly = kept & certified & ~before
-            hold.value.copy_(torch.where(newly, live, hold.value))
-            hold.latched |= newly
-        endpoint = torch.where(hold.latched, hold.value, live)
         failed = failure_terminations(env)
-        kept_increment = self.endpoint_credit.settle(step, endpoint, dones, failed)
+        kept_increment = self.endpoint_credit.settle(step, live, dones, failed)
         total = increment + kept_increment
         if fresh:
             self.diagnostics.episode_credit += total
             # The per-target log reads the PPO training lanes only: the noise-free smoothness lanes
             # (core/rl/smoothness_lanes.py) feed no episode metric.
             logged = training_lanes(env)
-            self._log_step(kept & ~before & logged, kept & dones & logged, details)
+            self._log_step(kept & logged, kept & dones & logged, details)
         return total / env.step_dt
 
     def _log_step(self, live_phase, ended, details) -> None:
         """The kept-endpoint per-target log of one control step: the loaded reference fingers whose force direction was
-        not a valid measurement while K was live (every step before and at C; monitoring), and every K episode that ends
+        not a valid measurement while K was live (every step; monitoring), and every K episode that ends
         at this step (before the reset)."""
         log, present, loaded, measured = self.kept_log, details.present, details.loaded, details.measured
         slots = details.slots
@@ -1202,12 +1182,12 @@ class ReferenceContactGuidance(ManagerTermBase):
             realized, wrong = (value.bool() & present for value in sides)
             side_ended = ended
         values = torch.cat((
-            torch.stack((self.endpoint_credit.previous, self.hold.value, self.diagnostics.episode_credit, details.h), -1),
+            torch.stack((self.endpoint_credit.previous, self.diagnostics.episode_credit, details.h), -1),
             is_worst.float(), 1000.0 * details.distance, loaded.float(), torch.rad2deg(details.theta),
             torch.rad2deg(details.force_theta), within.float()[:, None], 1000.0 * offset, behind.float(),
             realized.float(), torch.stack(((realized.sum(-1) >= 2).float(), wrong.any(-1).float()), -1)), -1)
         counted = torch.cat((
-            torch.stack((ended, ended & self.hold.latched, ended, ended), -1),
+            torch.stack((ended, ended, ended), -1),
             e & present, e & present & torch.isfinite(details.distance), e & present,
             e & present & torch.isfinite(details.theta), e & present & measured, e, offset_counted, offset_counted,
             side_ended[:, None] & present, torch.stack((side_ended, side_ended), -1)), -1)
@@ -1218,21 +1198,17 @@ class ReferenceContactGuidance(ManagerTermBase):
         self.credit.reset(ids)
         self.endpoint_credit.reset(ids)
         ids = row_index(ids)
-        fill_rows(self.hold.latched, ids, False)
-        fill_rows(self.hold.value, ids, 0.0)
         fill_rows(self.diagnostics.episode_credit, ids, 0.0)
 
     def install(self, ids, gate: torch.Tensor) -> None:
         """After a continuation restore (physics forward, target binding and the native baseline): the restored state's
         recall A where the native progress is supported, else 0 (unchanged); K11's recomputed current A_K, ungated (a
         silently zeroed baseline would pay A_K as a restore bonus; pool records pass the native gate anyway - every one
-        of its inputs is a stored column of a state that passed it at capture), and no held value (pre-C snapshots)."""
+        of its inputs is a stored column of a state that passed it at capture)."""
         ids = torch.as_tensor(ids, device=self.device, dtype=torch.long).flatten()
-        recall_value, live, _, _, _ = self._potentials(ids)
+        recall_value, live, _, _ = self._potentials(ids)
         self.credit.install(ids, torch.where(gate, recall_value, torch.zeros_like(recall_value)))
         if self.kept_scope:
-            self.hold.latched[ids] = False
-            self.hold.value[ids] = 0.0
             self.endpoint_credit.install(ids, live)
 
 

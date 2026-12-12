@@ -61,8 +61,8 @@ def hand_over_limit_cost_contract(rewards) -> dict | None:
             "increment": "s = configured full position increment (joint velocity limit x control dt)",
             "state_cost_unit": "s0 = joint velocity limit x state_cost_unit_s", "state_cost_unit_s": HAND_STATE_COST_UNIT_S,
             "kernel": "unit_pseudo_huber_per_joint_unbounded",
-            "aggregation": "sum_joints(mean_ticks H(u) + range_scale (H(c) + H(d))) + range_scale sum_fingers "
-                           "mean_ticks sum_joints H(b)", "integration": "control_dt",
+            "aggregation": "sum_joints mean_ticks H(u) + range_scale sum_fingers mean_ticks sum_joints H(b)",
+            "metered_not_charged": ["range_part", "feedforward_range_part"], "integration": "control_dt",
             "coverage": "all_steps_of_the_stage", "weight": float(weight), "range_scale": RANGE_SCALE}
 
 
@@ -114,7 +114,8 @@ def hand_stops_contract(state, *, coupled_side_soft_limits: bool = False) -> dic
 HAND_FEEDFORWARD_INCREMENT_KIND = "mit_policy_feedforward_torque_increment"
 
 
-FEEDFORWARD_ENTROPY_CONTRACT = "gained_feedforward_map_entropy"
+# The task actors' entropy (core/rl/model/action_distribution.py; 12-11: the clipped one-dimensional groups).
+FEEDFORWARD_ENTROPY_CONTRACT = "plain_latent_gaussian_entropy_of_the_clipped_latents_sqrt_ball_entropy_of_a_floating_palm"
 
 
 def hand_feedforward_contract(state) -> dict | None:
@@ -124,7 +125,7 @@ def hand_feedforward_contract(state) -> dict | None:
             "latent_gain": 1.0,
             "increment": "explicit_actuator_stiffness_x_joint_target_increment",
             "accumulator": "previous_held_command_plus_increment_clipped_to_explicit_actuator_effort_limit",
-            "discard": "hand_command_over_limit_cost.feedforward_range_part",
+            "discard": "metered_as_hand_command_over_limit_feedforward_range_part_priced_by_the_ppo_bounds_loss_state_term",
             "reset": "zero_or_preload_within_effort_limit",
             "continuation_snapshots": "held_feedforward_kept_within_effort_limit", "observation": FEEDFORWARD_COMMAND_KEY,
             "observation_scale": "explicit_actuator_effort_limit"}
@@ -457,7 +458,8 @@ def _policy_block_embedding(model) -> dict:
 
 def head_layout(model, columns: Mapping[str, tuple[str, ...]]) -> list[dict]:
     """A recurrent model's head input columns: the recurrent output, the bypass groups, the policy block embedding."""
-    layout = [{"block": "recurrent_output", "width": model.recurrent_hidden_size, "encoder": "lstm_h_t"}]
+    layout = [{"block": "recurrent_output", "width": model.recurrent_hidden_size,
+               "encoder": "lstm_h_t" if model.recurrent_output_norm is None else "layer_norm(lstm_h_t)"}]
     for group in model.recurrent_bypass_groups:
         layout.append({"block": group, "width": len(columns[group]), "columns": list(columns[group])})
     if getattr(model, "policy_block_group", None) is not None:
@@ -486,26 +488,23 @@ def shared_goal_input_encodings(runner) -> Built:
         "goal_error_magnitude": {"kind": "absolute_final_pose_asinh", "position_fine_scale_m": POS_MAGNITUDE_FINE_SCALE_M,
                                  "position_reference_scale_m": float(scale), "rotation_fine_scale_rad": ROT_MAGNITUDE_FINE_SCALE_RAD,
                                  "rotation_reference_scale_rad": math.pi},
-        # User 11-20, Codex design round 2: the policy group's state block ends with the delivered object pose's age.
+        # The user 12-08: the delivered object pose's age is a critic input only (sensor_context), not an actor input.
         "object_pose_age": {"kind": "policy_time_minus_the_delivered_object_poses_exposure_time_s",
-                            "column": "last_of_the_policy_state_block", "clip_s": [0.0, OBJECT_POSE_AGE_MAX_S],
-                            "normalization": "running_with_the_policy_group",
-                            "critic": "the_actors_column_in_policy_true_entered_once"},
+                            "clip_s": [0.0, OBJECT_POSE_AGE_MAX_S], "actor": "none",
+                            "critic": "sensor_context_column_object_pose_age_s_once"},
     }
     return Built(value, {"goal_error.position_smoothing_m": "env.actions.task_state.goal_position_smoothing_m",
                          "goal_error.rotation_smoothing_rad": "env.actions.task_state.goal_rotation_smoothing_rad",
                          "goal_error_magnitude.position_reference_scale_m": "env.observations.policy.goal_error_magnitude.params.pos_reference_scale_m",
-                         "object_pose_age": "env.observations.policy.object_pose_age; core.sensing.sensor_model.OBJECT_POSE_AGE_MAX_S"})
+                         "object_pose_age": "core.sensing.sensor_model.SENSOR_CONTEXT_COLUMNS; core.sensing.sensor_model.OBJECT_POSE_AGE_MAX_S"})
 
 
 def final_band_model_input_encodings(runner) -> Built:
     common = shared_goal_input_encodings(runner)
-    return Built({**common.value, "goal_progress": "zero", "goal_progress_statistics": False,
+    return Built({**common.value,
                   "stage_progress": {"pose": "final_band_from_frozen_reset_error_linear_01_tanh_tails_every_target",
                                      "errors": "actual_palm_object_frame_distance_geodesic_hand_q_rms_and_worst_joint"}},
-                 {**common.sources, "goal_progress": "env.observations.policy.goal_progress",
-                  "goal_progress_statistics": "agent.actor.zero_goal_progress_inputs",
-                  "stage_progress": "env.observations"})
+                 {**common.sources, "stage_progress": "env.observations"})
 
 
 def _observation_columns(task_env, groups, selections=None) -> dict:
@@ -615,12 +614,17 @@ def shared_contract(runner) -> Built:
     target_set = load_target_set(env.cfg.events.reset_scene.params["target_set_path"])
     # The run's whole selection in its requested order (every rank's, also with rank-local targets).
     selection = target_set.select(env.cfg.global_target_ids)
+    from ..rl.model.action_mapping import ACTION_DISTRIBUTION_ID
+
     distribution = getattr(getattr(runner.alg, "actor", None), "distribution", None)
     value = {"control": control_rate_contract(runner),
-             "action": {"distribution": getattr(distribution, "CONTRACT_ID", "sqrt_gaussian"),
+             "action": {"distribution": getattr(distribution, "CONTRACT_ID", ACTION_DISTRIBUTION_ID),
                         "clip_actions": runner.cfg["clip_actions"],
-                        "entropy": getattr(distribution, "ENTROPY_CONTRACT", "gained_feedforward_map_entropy")},
-             "exploration": copy.deepcopy(STD_CONTRACT),
+                        "entropy": getattr(distribution, "ENTROPY_CONTRACT", FEEDFORWARD_ENTROPY_CONTRACT)},
+             # The std's kind and cap, and its configured initial values (every block; an init donor's are not taken).
+             "exploration": {**copy.deepcopy(STD_CONTRACT), "initial_std": {
+                 name: float(value) for name, value in (runner.cfg["actor"].get("distribution_cfg") or {}).items()
+                 if name in ("init_std", "net_init_std")}},
              "hand_actuation": {"stops": hand_stops_contract(
                                     state, coupled_side_soft_limits=env.cfg.actions.hand.coupled_side_soft_limits),
                                 "feedforward": hand_feedforward_contract(state),

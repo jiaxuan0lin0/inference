@@ -2,17 +2,22 @@
 only.
 
 Every rank splits its PPO training lanes - every environment but the few smoothness lanes of the hand mean high-pass
-(core/rl/smoothness_lanes.py) - into contiguous blocks that share one actor and one critic. The last block is the leader:
-course promotion, the hand calibrations, the target sampler and deployment use its id; the smoothness lanes act with the
-leader's id and mean outside every block. The block id (observation group POLICY_BLOCK_GROUP) is a constant policy
-selector, not a sensor: deployment plays the leader.
+(core/rl/smoothness_lanes.py) - into contiguous blocks that share one actor and one critic. The last block is the leader
+(the narrowest entropy coefficient; playback's default id). The smoothness lanes are split equally over the blocks
+(contiguous, in block order; 12-07, before: all of them the leader's): each acts with its own block's id and mean
+outside the block's PPO rows and statistics, so the hand mean high-pass trains every block's identity. The target
+sampler pools the hover-start episodes of every block's training lanes (core/mdp/reset.py). The block id (observation
+group POLICY_BLOCK_GROUP) is a constant policy selector, not a sensor.
 
 The blocks differ through
 - a learned embedding (one row per block) that the actor and the critic each append to their heads' latent after the
   recurrence (core/rl/model/recurrent.py): the encoder and the memory are shared by every block and blind to it, one
   memory stream per lane;
 - one state-independent log std vector per block (core/rl/model/model.py);
-- their entropy coefficients (the ladder, leader last); the entropy gradient reaches each row's own std vector only.
+- their entropy coefficients, one ladder per action channel (leader last; user 12-11, launch-overridable as
+  agent.sapg.entropy_ladder_arm / entropy_ladder_hand): the arm's (the layout's base groups - the FR3 arm joints, a
+  floating palm's two pose balls) and the hand's (its net drives / increments); a row's entropy bonus is
+  sum_g c[block, channel(g)] H_g over its action groups g; the entropy gradient reaches each row's own std vector only.
 
 Every block trains on its own on-policy rows, normalized as plain PPO (one mean / std over all ranks, after
 AdjustOnTable's conditional advantage scale); the followers reach the leader through the shared weights. Recurrent
@@ -29,6 +34,8 @@ from rsl_rl.storage import RolloutStorage
 from .model.action_mapping import action_layout_of_width
 
 POLICY_BLOCK_GROUP = "policy_block"
+# The SAPG entropy ladders, one per action channel (SapgConfig fields).
+ENTROPY_LADDERS = ("entropy_ladder_arm", "entropy_ladder_hand")
 # Latent std groups for the per-block readouts: base commands (the floating palm pose or the FR3 arm joints), hand
 # position targets, hand feed-forward.
 def std_groups(width: int) -> tuple[tuple[str, slice], ...]:
@@ -41,30 +48,47 @@ def std_groups(width: int) -> tuple[tuple[str, slice], ...]:
 class SapgConfig:
     blocks: int = 4
     embedding_dim: int = 32
-    # Per-block entropy coefficients, leader last (0 allowed); PPO's own coefficient must be 1.
-    entropy_ladder: tuple[float, ...] = (0.01, 0.005, 0.001, 0.0001)
+    # Per-block entropy coefficients of each action channel, leader last (0 allowed); PPO's own coefficient must be 1.
+    entropy_ladder_arm: tuple[float, ...] = (0.01, 0.005, 0.001, 0.0001)
+    entropy_ladder_hand: tuple[float, ...] = (0.01, 0.005, 0.001, 0.0001)
 
     def __post_init__(self) -> None:
         if type(self.blocks) is not int or self.blocks < 2:
             raise ValueError("SAPG needs at least two blocks")
         if type(self.embedding_dim) is not int or self.embedding_dim < 1:
             raise ValueError("The SAPG block embedding needs a positive width")
-        ladder = tuple(float(value) for value in self.entropy_ladder)
-        if len(ladder) != self.blocks or not all(math.isfinite(value) and value >= 0.0 for value in ladder):
-            raise ValueError("The SAPG entropy ladder needs one finite nonnegative coefficient per block")
-        object.__setattr__(self, "entropy_ladder", ladder)
+        for name in ENTROPY_LADDERS:
+            ladder = tuple(float(value) for value in getattr(self, name))
+            if len(ladder) != self.blocks or not all(math.isfinite(value) and value >= 0.0 for value in ladder):
+                raise ValueError(f"The SAPG {name} needs one finite nonnegative coefficient per block")
+            object.__setattr__(self, name, ladder)
 
     @property
     def leader(self) -> int:
         return self.blocks - 1
 
+    def entropy_coefficients(self, width: int) -> torch.Tensor:
+        """(blocks, groups) float32 on the CPU: every block's coefficient of each action group of a ``width``-wide
+        sampled latent, in the distribution's entropy_per_group order (the arm channel's base groups - seven arm joints
+        or a floating palm's two 3-D balls - then the hand's one-dimensional latents)."""
+        layout = action_layout_of_width(width)
+        base = len(layout.base_groups)
+        groups = base + width - layout.base_dim
+        table = torch.empty(self.blocks, groups)
+        table[:, :base] = torch.tensor(self.entropy_ladder_arm)[:, None]
+        table[:, base:] = torch.tensor(self.entropy_ladder_hand)[:, None]
+        return table
+
     def contract(self) -> dict:
-        return {"kind": "simtoolreal_leader_follower_sapg", **asdict(self), "entropy_ladder": list(self.entropy_ladder),
+        return {"kind": "simtoolreal_leader_follower_sapg", **asdict(self),
+                **{name: list(getattr(self, name)) for name in ENTROPY_LADDERS},
                 "leader": self.leader, "layout": "contiguous_blocks_over_the_training_lanes",
-                "smoothness_lanes": "leader_identity_outside_every_block_no_rows_no_statistics",
+                "smoothness_lanes": "split_equally_over_the_blocks_own_block_identity_no_rows_no_statistics",
                 "embedding": "actor_and_critic_own_tables_after_recurrence_one_memory_stream_per_lane",
-                "std": "one_state_independent_unbounded_log_std_vector_per_block_full_table_gather_configured_init",
-                "entropy": "per_sample_coefficient_by_block_label",
+                "std": "one_state_independent_log_std_vector_per_block_full_table_gather_configured_init_capped_at_1",
+                "entropy": "per_sample_sum_over_action_groups_of_the_blocks_channel_coefficient_times_the_group_entropy",
+                "entropy_channels": {"arm": "the_layouts_base_groups_fr3_arm_joints_or_floating_palm_pose_balls",
+                                     "hand": "the_hand_one_dimensional_latents"},
                 "entropy_gradient": "each_row_own_block_std_vector; mean_and_encoder_detached",
                 "advantage_normalization": "global_over_on_policy_rows",
                 "advantage_scale": "weights_all_rows_fit_on_policy_rows"}
@@ -84,16 +108,24 @@ def sapg_config(train_cfg: dict) -> SapgConfig | None:
 # coefficient of 1e-4 (user 11-22: "leader的熵系数改成我们跑到8000多步的那个版本"): the value of the floating-hand run aot_s8_B3
 # (commit 2a03b80b, its params/agent.yaml sapg.entropy_ladder 0.001 / 0.00067 / 0.00033 / 0.0001), which trained to
 # update 8900; the KL study (logs/analysis/fr3_run_20261121/kl_b3/) found the FR3 runs' leader entropy 0 against B3's 1e-4
-# among the configuration differences. From 11-16 to 11-22 the leader's coefficient was 0. The SapgConfig field defaults
-# stay the plain configuration the unit tests build on.
-RECIPE = SapgConfig(entropy_ladder=(0.001, 0.00067, 0.00033, 0.0001))
+# among the configuration differences. From 11-16 to 11-22 the leader's coefficient was 0. Since 12-07 the ladder is
+# geometric between 1e-3 and 3e-4 (user 12-06: "熵系数可以调得紧致一点，大概在1e-3到3e-4之间取4个区间"): a ratio of ~0.67
+# between neighbours, ~0.82 in the equilibrium std (std ~ sqrt(c)); the 1e-4 block had the lowest success of the four
+# in T5_nt, straight_4g and noff. Since 12-11 (user, option A, with the clip map's plain Gaussian entropy, the
+# per-channel initial std and the std cap of 1): one ladder per channel, no zero block, the arm's 7e-4 / 5.4e-4 /
+# 3.7e-4 / 2.6e-4 and the hand's 4e-4 / 3.4e-4 / 2.5e-4 / 1.8e-4 (the old run's effective late push per channel),
+# replacing the shared 1e-3 / 6.7e-4 / 4.5e-4 / 3e-4; a launch sets others through agent.sapg.entropy_ladder_arm /
+# entropy_ladder_hand (recorded in the contract). The SapgConfig field defaults stay the plain configuration the unit
+# tests build on.
+RECIPE = SapgConfig(entropy_ladder_arm=(7e-4, 5.4e-4, 3.7e-4, 2.6e-4),
+                    entropy_ladder_hand=(4e-4, 3.4e-4, 2.5e-4, 1.8e-4))
 
 
 def configure_runner_cfg(cfg, config: SapgConfig | None = None) -> None:
     """A stage runner configuration that trains with SAPG (default: the main RECIPE): blocks, model embeddings,
     observation groups, entropy."""
     config = RECIPE if config is None else config
-    cfg.sapg = {**asdict(config), "entropy_ladder": list(config.entropy_ladder)}
+    cfg.sapg = {**asdict(config), **{name: list(getattr(config, name)) for name in ENTROPY_LADDERS}}
     for model in (cfg.actor, cfg.critic):
         model.policy_block_group = POLICY_BLOCK_GROUP
         model.policy_blocks = config.blocks
@@ -146,8 +178,8 @@ def block_ids(obs) -> torch.Tensor:
 
 class BlockLayout:
     """Contiguous blocks over one rank's PPO training lanes, the environments 0 .. training - 1 (the storage lane is the
-    environment index); the smoothness lanes after them (core/rl/smoothness_lanes.py) carry the leader's id outside
-    every block."""
+    environment index); the smoothness lanes after them (core/rl/smoothness_lanes.py) split equally over the blocks in
+    the same contiguous order (``lane_sizes``), each with its block's id but outside the block's rows and statistics."""
 
     def __init__(self, num_envs: int, config: SapgConfig, device, training: int | None = None) -> None:
         training = num_envs if training is None else int(training)
@@ -166,10 +198,13 @@ class BlockLayout:
         # The training lanes' (storage) block ids.
         self.train_block = torch.repeat_interleave(torch.arange(config.blocks, device=device),
                                                    torch.tensor(sizes, device=device))
-        # Every environment's block id (the POLICY_BLOCK_GROUP observation): the smoothness lanes act as the leader.
-        self.env_block = torch.full((num_envs,), config.leader, dtype=torch.long, device=device)
-        self.env_block[:training] = self.train_block
-        # The training lanes, and the leader block's training lanes (promotion, calibrations, sampler, balanced failure).
+        # The smoothness lanes' blocks: as equal as possible, contiguous in block order.
+        self.lane_sizes = [len(chunk) for chunk in torch.tensor_split(torch.arange(num_envs - training), config.blocks)]
+        lane_block = torch.repeat_interleave(torch.arange(config.blocks, device=device),
+                                             torch.tensor(self.lane_sizes, device=device))
+        # Every environment's block id (the POLICY_BLOCK_GROUP observation): each smoothness lane acts as its block.
+        self.env_block = torch.cat((self.train_block, lane_block))
+        # The training lanes, and the leader block's training lanes.
         self.training = torch.arange(num_envs, device=device) < training
         self.leader = (self.env_block == config.leader) & self.training
 
@@ -271,10 +306,11 @@ class _SapgActor:
 
     @property
     def output_entropy(self):
-        entropy = self._actor.output_entropy
+        # Per row sum_g c[block, channel(g)] H_g: each action group's entropy at its block's coefficient of its channel.
+        per_group = self._actor.output_entropy_per_group
         update = self._update
-        update.record_minibatch(entropy.detach(), self._actor.distribution.std.detach())
-        return entropy * update.coefficients[update.current_blocks].to(entropy)
+        update.record_minibatch(per_group.detach().sum(-1), self._actor.distribution.std.detach())
+        return (per_group * update.coefficients[update.current_blocks].to(per_group)).sum(-1)
 
     def get_output_log_prob(self, actions):
         log_prob = self._actor.get_output_log_prob(actions)
@@ -297,7 +333,14 @@ class LeaderFollowerUpdate:
         self.device = alg.device
         self.distributed = distributed
         self.updates = 0
-        self.coefficients = torch.tensor(self.config.entropy_ladder, device=self.device)
+        # (blocks, action groups): every block's entropy coefficient of each group of the actor's sampled latent.
+        std_table = getattr(alg.actor, "block_log_std", None)
+        if std_table is None:
+            raise ValueError("SAPG needs the actor's per-block log std table")
+        self.coefficients = self.config.entropy_coefficients(std_table.shape[-1]).to(self.device)
+        # The std readouts' channels (finish_update): the arm's (the layout's base) and the hand's latent columns.
+        base_dim = action_layout_of_width(std_table.shape[-1]).base_dim
+        self._std_channels = (("arm", slice(0, base_dim)), ("hand", slice(base_dim, std_table.shape[-1])))
         self.metrics = Metrics(self.device)
         # Every block's training-lane count on the device (record_step's counts, without a host value per step).
         self._block_counts = [torch.tensor(size, device=self.device) for size in layout.sizes]
@@ -466,7 +509,25 @@ class LeaderFollowerUpdate:
         for name, mask in self._groups():
             self.metrics.add(f"sapg/kl_{name}", kl[mask].sum(), mask.sum())
 
+    @torch.no_grad()
+    def record_std_table(self) -> None:
+        """Per block and channel the largest std over the channel's latents and the number of latents at the cap (log
+        std >= LOG_STD_CAP after the projection; core/rl/ppo.py): device values in this update's metrics (one entry per
+        rank, every rank's table is the same), read with the update's one transfer."""
+        from .model.model import LOG_STD_CAP
+
+        log_std = self.alg.actor.block_log_std.detach()
+        one = torch.ones((), dtype=torch.float64, device=self.device)
+        for channel, columns in self._std_channels:
+            part = log_std[:, columns]
+            largest = part.amax(dim=-1).exp().double()
+            capped = (part >= LOG_STD_CAP).sum(dim=-1).double()
+            for block in range(self.config.blocks):
+                self.metrics.add(f"sapg/std_max_{channel}_block{block}", largest[block], one)
+                self.metrics.add(f"sapg/std_at_cap_{channel}_block{block}", capped[block], one)
+
     def finish_update(self) -> dict[str, float]:
+        self.record_std_table()
         self.advantages_ready = False
         self.current_blocks = self.current_old_log_prob = None
         self.updates += 1
@@ -493,6 +554,7 @@ class LeaderFollowerUpdate:
 
 
 __all__ = [
+    "ENTROPY_LADDERS",
     "POLICY_BLOCK_GROUP",
     "RECIPE",
     "BlockLayout",

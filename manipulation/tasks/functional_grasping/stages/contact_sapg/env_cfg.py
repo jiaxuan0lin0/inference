@@ -13,7 +13,6 @@ from manipulation.tasks.functional_grasping.core.constants import (
     TABLE_CONTACT_EXCESS_FORCE_COST_RATE,
 )
 from manipulation.tasks.functional_grasping.core.control.actions import ActionsCfg
-from manipulation.tasks.functional_grasping.core.rl.sapg import RECIPE
 from manipulation.tasks.functional_grasping.core.sensing.sensor_model import configure_training_sensors
 from manipulation.tasks.functional_grasping.core.env_cfg import (
     TabletopHandEnvCfg,
@@ -42,8 +41,6 @@ class ContactSapgEnvCfg(TabletopHandEnvCfg):
     terminations: ContactTerminationsCfg = ContactTerminationsCfg()
     episode_length_s: float = 10.0
     target_set: str = DEFAULT_TARGET_SET
-    # The stage runner's SAPG blocks (its configure_runner_cfg: core/rl/sapg.RECIPE); train.py binds the agent's.
-    sapg_blocks: int = RECIPE.blocks
     requires_dataset_objects: bool = True
     target_artifacts: dict[str, str] = {
         "settled_pose_bank_path": "derived_input/settled_pose_bank",

@@ -17,10 +17,8 @@ from ...mdp.observations import (
     FEEDFORWARD_COMMAND_KEY,
     FINAL_GRASP_TARGET_DIM,
     GOAL_ERROR_DIM,
-    GOAL_PROGRESS_DIM,
     OBJECT_INDEX_DIM,
     POLICY_OBSERVATION_DIM,
-    POLICY_OBSERVATION_WITH_PROGRESS_DIM,
     POLICY_STATE_DIMS,
     POLICY_TAIL_DIM,
     STATE_OBSERVATION_DIM,
@@ -34,24 +32,25 @@ FINAL_TARGET_START = OBJECT_INDEX_COLUMN + OBJECT_INDEX_DIM
 FINAL_TARGET_END = FINAL_TARGET_START + FINAL_GRASP_TARGET_DIM
 MAGNITUDE_START = FINAL_TARGET_END
 MAGNITUDE_END = MAGNITUDE_START + ABSOLUTE_ERROR_MAGNITUDE_DIM
-GOAL_PROGRESS_START = MAGNITUDE_END
-GOAL_PROGRESS_END = GOAL_PROGRESS_START + GOAL_PROGRESS_DIM
 # The policy group's model columns: every column but the object index (an identifier, never a network input).
 NON_POINT_DIM = POLICY_OBSERVATION_DIM - OBJECT_INDEX_DIM
-GRASP_NON_POINT_DIM = POLICY_OBSERVATION_WITH_PROGRESS_DIM - OBJECT_INDEX_DIM
 
 assert MAGNITUDE_END == POLICY_OBSERVATION_DIM
-assert GOAL_PROGRESS_END == POLICY_OBSERVATION_WITH_PROGRESS_DIM
 
 # The actor's exploration std (the checkpoint contract's shared.exploration): one state-independent log std vector per
-# SAPG block (one vector without SAPG), the parameter itself is the log std (no input, no map, no bound), starting at
-# the configured log init_std; the critic has none. STD_VECTOR_KEY is its actor state-dict entry.
+# SAPG block (one vector without SAPG), the parameter itself is the log std (no input, no map), starting at the
+# configured log init_std (an init donor's table is not taken, core/rl/init_donor.py); the critic has none. The std is
+# capped at 1 (user 12-11): after every optimizer step PPO projects the table onto log std <= LOG_STD_CAP in place
+# (core/rl/ppo.py; the forward reads the parameter as it is, the gradient and the Adam moments are untouched).
+# STD_VECTOR_KEY is its actor state-dict entry.
+LOG_STD_CAP = 0.0
 STD_CONTRACT = {
     "kind": "state_independent_log_std",
     "parameter": "one_log_std_vector_per_policy_block",
-    "log_std_bounds": None,
-    "map": "identity_unit_slope_unbounded",
-    "initialization": "configured_log_init_std_every_block",
+    "log_std_bounds": {"upper": LOG_STD_CAP, "lower": None},
+    "bound": "in_place_projection_of_the_parameter_after_every_optimizer_step_no_forward_clamp_adam_moments_untouched",
+    "map": "identity_unit_slope",
+    "initialization": "configured_log_init_std_every_block_not_the_init_donors",
     "input": "none",
     "encoder_gradient": False,
 }
@@ -205,15 +204,15 @@ class GoalConditionedPointNetModel(MLPModel):
                 previous = end
         # Selected copies of the policy-role group's quantities (the actor's measured policy group for the critic): their
         # columns follow the policy-role group's and pass the same running normalizer, each copy its own segment with
-        # its own statistics, ending like the policy-role group with the goal error magnitude and progress columns.
+        # its own statistics, ending like the policy-role group with the goal error magnitude columns.
         self.normalized_selections = tuple(str(group) for group in normalized_selections)
         for group in self.normalized_selections:
             ranges = self.column_selections.get(group)
             if (ranges is None or int(obs[group].shape[-1]) != policy_width
                     or ranges[-1][1] != policy_width
-                    or ranges[-1][1] - ranges[-1][0] < ABSOLUTE_ERROR_MAGNITUDE_DIM + GOAL_PROGRESS_DIM):
+                    or ranges[-1][1] - ranges[-1][0] < ABSOLUTE_ERROR_MAGNITUDE_DIM):
                 raise ValueError(f"A normalized selection needs a selected policy-shaped group ending with the goal "
-                                 f"error magnitude and progress; got {group!r}.")
+                                 f"error magnitude; got {group!r}.")
         blocks = [FusedBlock(self.policy_group, None, 0, self.non_point_dim, "policy")]
         segment_widths = [self.non_point_dim]
         for group in self.normalized_selections:
@@ -286,7 +285,7 @@ class GoalConditionedPointNetModel(MLPModel):
         self.conditional_std_enabled = distribution_cfg is not None
         requested_obs_normalization = bool(obs_normalization)
 
-        # The policy group's raw columns (176 on the floating hand) enter normalized without the object index, and so do
+        # The policy group's raw columns (173 on the floating hand) enter normalized without the object index, and so do
         # the normalized selections and the normalized columns (AdjustOnTable: every input live from stage 0's first
         # step - raw, an uncentred live column trains its first-layer weights as a copy of the bias; centred, it no
         # longer couples to it). The other columns (the stage's progress and context columns gated by the course or a
@@ -310,11 +309,9 @@ class GoalConditionedPointNetModel(MLPModel):
             # Zero inputs have zero weight gradients during Contact. These
             # columns start neutral when Grasp activates the real context.
             # The feed-forward command and the object geometry columns are live in Contact and keep their
-            # initialization: the policy-role group's progress columns (its last) and every other group are zeroed.
-            policy_end = self.fused_blocks[0].end
+            # initialization; every other group after the policy-role group is zeroed.
             weight = self._fused_input_weight()
             with torch.no_grad():
-                weight[:, policy_end - GOAL_PROGRESS_DIM:policy_end].zero_()
                 for block in self.fused_blocks[1:]:
                     if block.group not in (FEEDFORWARD_COMMAND_KEY, *LIVE_GEOMETRY_GROUPS):
                         weight[:, block.start:block.end].zero_()
@@ -342,9 +339,7 @@ class GoalConditionedPointNetModel(MLPModel):
         self.obs_normalization = requested_obs_normalization
         self.obs_normalizer = (
             GoalErrorAwareNormalization(
-                self.normalized_non_point_dim, ABSOLUTE_ERROR_MAGNITUDE_DIM + GOAL_PROGRESS_DIM,
-                goal_progress_dim=GOAL_PROGRESS_DIM,
-                tolerance_statistics_enabled=not self.zero_goal_progress_inputs,
+                self.normalized_non_point_dim, ABSOLUTE_ERROR_MAGNITUDE_DIM,
                 segment_widths=self.normalized_segment_widths,
                 plain_dim=self.normalized_plain_dim,
             )
@@ -353,9 +348,9 @@ class GoalConditionedPointNetModel(MLPModel):
         )
         # The (blocks, action dim) log std table of the actor, one row per SAPG block (one row without SAPG); None for the
         # critic. Every row starts at the configured log std (log init_std; D2's net drives log net_init_std) and IS its
-        # log std: no input, no map, no bound (SAPG's and SimToolReal's sigma, 11-16 the baseline's std). Each row reads
-        # its own block's row of the full table, so the table has a gradient on every rank, and std PPO and entropy
-        # reach only the rows' own blocks.
+        # log std: no input, no map, capped at LOG_STD_CAP by PPO's projection (SAPG's and SimToolReal's sigma). Each
+        # row reads its own block's row of the full table, so the table has a gradient on every rank, and std PPO and
+        # entropy reach only the rows' own blocks.
         self.block_log_std: nn.Parameter | None = None
         if self.conditional_std_enabled:
             if not isinstance(self.distribution, SqrtGaussianDistribution):
@@ -401,8 +396,8 @@ class GoalConditionedPointNetModel(MLPModel):
         return () if self.block_log_std is None else (self.block_log_std,)
 
     def _log_std(self, latent: Tensor, obs: TensorDict) -> Tensor:
-        """The log std of ``latent``'s rows: the row's own block's vector, the same in every state, unbounded (and the
-        episode noise scale's log b where the actor reads one)."""
+        """The log std of ``latent``'s rows: the row's own block's vector, the same in every state (capped by PPO's
+        projection, not here; and the episode noise scale's log b where the actor reads one)."""
         # Indexing the full (blocks, dim) table gives the whole table a gradient (zero rows for absent blocks) on every
         # rank, so the distributed reduction packs the same tensors everywhere.
         ids = (self._policy_block_ids(obs) if self.policy_block_group is not None
@@ -421,13 +416,19 @@ class GoalConditionedPointNetModel(MLPModel):
     def output_entropy(self) -> Tensor:
         """With SAPG block stds: the entropy of the last forward's distribution with the mean detached; its gradient
         reaches each row's own std vector only."""
+        return self.output_entropy_per_group.sum(dim=-1)
+
+    @property
+    def output_entropy_per_group(self) -> Tensor:
+        """output_entropy per action group (the distribution's entropy_per_group order: the base's groups, then the
+        hand's one-dimensional latents), for SAPG's per-channel coefficients (core/rl/sapg.py)."""
         block_log_std = getattr(self, "_entropy_log_std", None)
         if not self.has_block_std or block_log_std is None:
-            return self.distribution.entropy
+            return self.distribution.entropy_per_group
         mean = self.distribution.mean
         if block_log_std.shape != mean.shape:
             raise RuntimeError("The block std does not belong to the last forward's distribution.")
-        return self.distribution.entropy_of(mean.detach(), block_log_std.exp())
+        return self.distribution.entropy_per_group_of(mean.detach(), block_log_std.exp())
 
     def _policy_block_ids(self, obs: TensorDict) -> Tensor:
         ids = obs[self.policy_block_group][..., 0].long()
@@ -570,6 +571,10 @@ class GoalConditionedPointNetModel(MLPModel):
             raise RuntimeError(f"Fused latent must be {expected}-D; got {latent.shape[-1]}.")
         return latent
 
+    def zeroed_input_columns(self) -> tuple[int, ...]:
+        """The fused input columns _fused_features zeroes after normalization (core/rl/init_donor.py): none here."""
+        return ()
+
     def update_normalization(self, obs: TensorDict) -> None:
 
         if not self.obs_normalization:
@@ -591,9 +596,7 @@ class GoalConditionedPointNetModel(MLPModel):
 __all__ = [
     "FINAL_TARGET_END",
     "FINAL_TARGET_START",
-    "GOAL_PROGRESS_END",
-    "GOAL_PROGRESS_START",
-    "GRASP_NON_POINT_DIM",
+    "LOG_STD_CAP",
     "MAGNITUDE_END",
     "MAGNITUDE_START",
     "NON_POINT_DIM",

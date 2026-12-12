@@ -45,6 +45,25 @@ SHARPA_OFFICIAL_ACTION_SCALE_RAD = 1.0 / 24.0
 SHARPA_MIT_DOF_LIMIT_SCALE = 1.0
 
 
+def clamp_request(reference: torch.Tensor, increment: torch.Tensor, lower: torch.Tensor,
+                  upper: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """One step of a held, range-bounded target (elementwise, any unit): the held ``reference`` projected into
+    ``[lower, upper]`` first (anti-windup: a held target outside the bound never turns into a request), moved by
+    ``increment`` and clamped to the bound. Returns the new target and the request the clamp discards,
+    ``[r - upper]+ + [lower - r]+`` with ``r = Pi(reference) + increment``. The controller's step in radians; the bounds
+    loss's (core/rl/ppo.py) in full increments of the split state (core/control/command_chain.py)."""
+    requested = torch.clamp(reference, min=lower, max=upper) + increment
+    discard = (requested - upper).clamp_min(0.0) + (lower - requested).clamp_min(0.0)
+    return torch.clamp(requested, min=lower, max=upper), discard
+
+
+def clamp_effort(requested: torch.Tensor, bound: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """A held feed-forward request clipped to ``+-bound`` (elementwise, any unit): the held value and the part of the
+    request the clip discards, ``|requested - held|``."""
+    held = torch.minimum(torch.maximum(requested, -bound), bound)
+    return held, (requested - held).abs()
+
+
 @configclass
 class SharpaMITControllerCfg:
     """Configuration of :class:`SharpaMITController`.
@@ -269,12 +288,11 @@ class SharpaMITController:
 
         # A held target outside the current command bound (a reset from measured joints beyond it, or a bound that
         # moved - the coupled side ranges follow the measured FE) must not turn into a new policy request: project it
-        # into the range first (anti-windup).
-        reference = torch.clamp(reference, min=lower, max=upper)
-        requested = reference + self._processed_actions
+        # into the range first (anti-windup; clamp_request).
+        target, discard = clamp_request(reference, self._processed_actions, lower, upper)
         if self._discard_record is not None:
-            self._discard_record.value.copy_((requested - upper).clamp_min(0.0) + (lower - requested).clamp_min(0.0))
-        self._joint_pos_target.copy_(torch.clamp(requested, min=lower, max=upper))
+            self._discard_record.value.copy_(discard)
+        self._joint_pos_target.copy_(target)
         self._joint_vel_target.zero_()
         self._feedforward_effort.zero_()
         self._safe_joint_pos_lower.copy_(lower)
@@ -338,6 +356,8 @@ class SharpaMITController:
 
 
 __all__ = [
+    "clamp_effort",
+    "clamp_request",
     "SHARPA_MIT_DOF_LIMIT_SCALE",
     "SHARPA_OFFICIAL_ACTION_SCALE_RAD",
     "SharpaMITController",

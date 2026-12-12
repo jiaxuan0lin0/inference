@@ -1,12 +1,13 @@
-"""Flat fifteen-second AdjustOnTable recipe with the in-episode row ladder of layout T (ladder.py; the user 11-30): every
-episode runs ladder A - A0 (the hand loaded 0.2 s), the depth rows A1 .. A9 and the switch A10 (the reference reachable
-held 0.2 s) on the effective reference depth - or, reachable from its start, ladder B from B0 (contact); ladder B's
-rows B1 .. B9 (palm and the five distal pads' bands with the reachability certificate) and the final hold B10 (the
-on-table final grasp with reference S2), the lift rows 11 ... 11.8 and the strict row 12, paying 7.5 per table row, 50
-for the final hold, 15 per lift row and 100 for 12, once each; the best-so-far guidance's arm is
-env.actions.task_state.shaping_arm ("T": the palm to the reference and the object toward reachability in both ladders,
-the finger part in ladder B, on the region-guidance arm's rules: the support rule, the table region level, no
-claw-back), the palm metric palm_points; no curriculum term."""
+"""Flat fifteen-second AdjustOnTable recipe with the in-episode row ladder of layout T (ladder.py; the user 11-30, ladder
+A restored 12-07): every episode runs ladder A - A0 (the thumb pad and another finger's pad loaded 0.2 s), the depth
+rows A1 .. A9 and the switch A10 (the reference reachable held 0.2 s) on the effective reference depth - or, reachable
+from its start, ladder B from the highest B row its pose meets; ladder B's rows B0 (contact), B1 .. B9 (palm and the
+five distal pads' bands with the hand loaded) and the final hold B10 (the on-table final grasp with reference S2), the
+lift rows 11 ... 11.8 and the strict row 12, paying 7.5 per table row, 50 for the final hold, 15 per lift row and 100 for
+12, once each - spread over the row's 12 hold steps best-so-far (12-07), the rest at its confirmation; the best-so-far guidance's arm is env.actions.task_state.shaping_arm ("T": the palm to the reference, the
+live depth and the approach excess in both ladders, A0's pad reach, the finger part in ladder B from the switch's
+confirmation, on the region-guidance arm's rules: the support rule, the table region level, no claw-back), the palm
+metric palm_points; no curriculum term."""
 
 from __future__ import annotations
 from typing import ClassVar
@@ -19,7 +20,6 @@ from manipulation.tasks.functional_grasping.core.env_cfg import (
     configure_targets,
 )
 from manipulation.tasks.functional_grasping.core.control.arm_actions import ArmActionsCfg
-from manipulation.tasks.functional_grasping.core.rl.sapg import RECIPE
 from manipulation.tasks.functional_grasping.core.scene.scene_cfg import ArmTabletopSceneCfg
 from manipulation.tasks.functional_grasping.core.sensing.sensor_model import (
     configure_training_sensors,
@@ -49,6 +49,7 @@ class AdjustOnTableEnvCfg(TabletopHandEnvCfg):
     viewer: ViewerCfg = ViewerCfg(eye=(1.2, -1.4, 1.0), lookat=(-0.10, 0.0, 0.2), origin_type="env", env_index=0)
     scene: ArmTabletopSceneCfg = arm_tabletop_scene()
     actions: ArmActionsCfg = ArmActionsCfg(
+        # The plain FR3 arm and Sharpa hand terms (the force unloading of 12-04 / 12-07 removed by the user 12-11).
         task_state=AdjustOnTableTaskStateCfg(
             asset_name="object",
             hand_object_sustained_limit_n=HAND_OBJECT_SUSTAINED_LIMIT_N,
@@ -78,8 +79,6 @@ class AdjustOnTableEnvCfg(TabletopHandEnvCfg):
     terminations: AdjustOnTableTerminationsCfg = AdjustOnTableTerminationsCfg()
     episode_length_s: float = 15.0
     target_set: str = ADJUSTONTABLE_TARGET_SET
-    # The stage runner's SAPG blocks (its configure_runner_cfg: core/rl/sapg.RECIPE); train.py binds the agent's.
-    sapg_blocks: int = RECIPE.blocks
     requires_dataset_objects: bool = True
     target_artifacts: dict[str, str] = {
         "settled_pose_bank_path": "derived_input/settled_pose_bank",

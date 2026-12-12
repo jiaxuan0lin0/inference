@@ -1,11 +1,11 @@
 """FR3 joint-space delta command: a held joint target driven by bounded per-joint velocity commands.
 
-The PC side, per control step and arm joint j (``fr3_joint_command_kernel``, one Warp kernel over (env, joint), no host
-read); it reads only the arm joint reading the actor sees (``q_meas``, the sensor model's delayed proprioception), as a
+The PC side, per control step (``fr3_joint_command_kernel``, one Warp kernel over the environments, a loop over the
+joints j, no host read); it reads only the arm joint reading the actor sees (``q_meas``, the sensor model's delayed proprioception), as a
 real policy process does:
 
-- the bounded latent ``a = x / sqrt(1 + x^2)`` in (-1, 1) (the hand's one-dimensional square-root map) is the step's
-  request; the command filter (core/control/command_filter.py, weight ``w_ema``, state ``e``: the previous executed
+- the latent clipped to [-1, 1], ``a = clip(x)`` (the hand's one-dimensional action map, since 12-11; the square-root
+  map before), is the step's request; the command filter (core/control/command_filter.py, weight ``w_ema``, state ``e``: the previous executed
   request) executes ``e <- lerp(e, a, w_ema)`` (torch.lerp's two-sided form), which requests the joint velocity
   ``e v_max_j``;
 - the request is acceleration limited against the previous executed velocity, ``|v - v_prev| <= A dt``;
@@ -14,9 +14,14 @@ real policy process does:
   and the largest arm command and proprioception delays ``d`` [ticks]: the held target leads the reading by at most
   what a free arm at full speed builds under both delays plus ``b_j``, so free motion is not slowed, and a blocked
   joint's target lead - its PD torque ``K e`` - grows by at most ``tau_windup_j`` beyond the delay lead;
-- the held target is clamped to the joint limits minus the margin;
+- the held target is clamped to the joint limits minus the margin; what the windup bound and the limits cut from the
+  target the limiter requested, ``|q* - (q*_{k-1} + v dt)| / (v_max_j dt)`` in full steps, is the step's discard
+  (``discard``; the acceleration limiter is not a discard);
 - the executed velocity is the realized target rate ``(q*_k - q*_{k-1}) / dt`` within ``+- v_max_j``: the joint
   velocity feed-forward of the step and the limiter's next state.
+
+Until 12-11 a table unloading (12-07) replaced the request by a retreat of the held target toward the reading while a
+watched body pressed the table above 20 N; removed (the user 12-11): every step executes its request.
 
 The robot's controller (``fr3_joint_drive_kernel``, one Warp kernel over the environments per physics tick) acts on
 the target that reached it (core/sensing/sensor_model.py: the arm command delay, the pre-episode command, the missed
@@ -48,40 +53,45 @@ def fr3_joint_command_kernel(
     lower: wp.array(dtype=wp.float32), upper: wp.array(dtype=wp.float32), max_speed: wp.array(dtype=wp.float32),
     windup: wp.array(dtype=wp.float32), acceleration_step: float, dt: float, filter_weight: float,
     held: wp.array2d(dtype=wp.float32), velocity: wp.array2d(dtype=wp.float32),
-    executed: wp.array2d(dtype=wp.float32),
+    executed: wp.array2d(dtype=wp.float32), discard: wp.array2d(dtype=wp.float32),
 ):
-    n, j = wp.tid()
-    x = actions[n, column0 + j]
-    scale = wp.max(wp.abs(x), 1.0)
-    scaled = x / scale
-    bounded = scaled / wp.sqrt(1.0 / (scale * scale) + scaled * scaled)
-    # The command filter before the acceleration limiter: torch.lerp(executed, bounded, w) in its two-sided form (the
-    # hand's filter and the high-pass replay use torch.lerp; w = 1 returns the bounded request unchanged).
-    origin_request = executed[n, j]
-    request = bounded - (bounded - origin_request) * (1.0 - filter_weight)
-    if filter_weight < 0.5:
-        request = origin_request + filter_weight * (bounded - origin_request)
-    executed[n, j] = request
-    previous = velocity[n, j]
-    speed = wp.min(wp.max(request * max_speed[j], previous - acceleration_step), previous + acceleration_step)
-    center = measured_pos[n, joint_ids[j]]
-    origin = held[n, j]
-    target = wp.min(wp.max(origin + speed * dt, center - windup[j]), center + windup[j])
-    target = wp.min(wp.max(target, lower[j]), upper[j])
-    held[n, j] = target
-    velocity[n, j] = wp.min(wp.max((target - origin) / dt, -max_speed[j]), max_speed[j])
+    n = wp.tid()
+    joints = held.shape[1]
+    for j in range(joints):
+        bounded = wp.min(wp.max(actions[n, column0 + j], -1.0), 1.0)
+        # The command filter before the acceleration limiter: torch.lerp(executed, bounded, w) in its two-sided form
+        # (the hand's filter and the high-pass replay use torch.lerp; w = 1 returns the bounded request unchanged).
+        origin_request = executed[n, j]
+        request = bounded - (bounded - origin_request) * (1.0 - filter_weight)
+        if filter_weight < 0.5:
+            request = origin_request + filter_weight * (bounded - origin_request)
+        executed[n, j] = request
+        center = measured_pos[n, joint_ids[j]]
+        origin = held[n, j]
+        previous = velocity[n, j]
+        speed = wp.min(wp.max(request * max_speed[j], previous - acceleration_step), previous + acceleration_step)
+        requested = origin + speed * dt
+        target = wp.min(wp.max(requested, center - windup[j]), center + windup[j])
+        target = wp.min(wp.max(target, lower[j]), upper[j])
+        held[n, j] = target
+        discard[n, j] = wp.abs(requested - target) / (max_speed[j] * dt)
+        velocity[n, j] = wp.min(wp.max((target - origin) / dt, -max_speed[j]), max_speed[j])
 
 
 def reference_joint_command(actions, measured_pos, held, velocity, executed, lower, upper, max_speed, windup,
                             acceleration_step: float, dt: float, filter_weight: float):
-    """Torch reference of ``fr3_joint_command_kernel`` on arm columns: returns (held, velocity, executed request)."""
-    bounded = actions / torch.sqrt(1.0 + actions.square())
+    """Torch reference of ``fr3_joint_command_kernel`` on arm columns: returns (held, velocity, executed request,
+    discard in full steps). Differentiable in ``actions`` inside the clip (the bounds loss's arm chain,
+    core/control/command_chain.py)."""
+    bounded = actions.clamp(-1.0, 1.0)
     request = torch.lerp(executed, bounded, filter_weight)
     speed = torch.minimum(torch.maximum(request * max_speed, velocity - acceleration_step), velocity + acceleration_step)
-    target = torch.minimum(torch.maximum(held + speed * dt, measured_pos - windup), measured_pos + windup)
+    requested = held + speed * dt
+    target = torch.minimum(torch.maximum(requested, measured_pos - windup), measured_pos + windup)
     target = torch.minimum(torch.maximum(target, lower), upper)
     realized = torch.minimum(torch.maximum((target - held) / dt, -max_speed), max_speed)
-    return target, realized, request
+    discard = (requested - target).abs() / (max_speed * dt)
+    return target, realized, request, discard
 
 
 @wp.func

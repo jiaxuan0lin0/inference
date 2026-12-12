@@ -174,7 +174,7 @@ def pd_gain_contract(env_cfg) -> dict | None:
         return None
     return {"gains": list(GAINS), "scale_range": [float(v) for v in event.params["scale_range"]],
             "distribution": "uniform_independent_per_joint", "schedule": "per_env_startup",
-            "continuation_restore": "the_stored_episodes_factors_kept_by_the_environment",
+            "continuation_restore": "the_stored_episodes_factors_for_the_restored_episode_then_the_environments_own",
             "arm": "physx_implicit_drive_stiffness_and_damping", "hand": "explicit_ideal_pd_kp_and_kd",
             "controller_side": "nominal", "critic_context": None, "playback": "nominal"}
 

@@ -42,6 +42,8 @@ class RecurrentPointNetModelCfg(PointNetPlusPlusModelCfg):
     recurrent_num_layers: int = 1
     recurrent_sequence_length: int = 16
     recurrent_bypass_groups: list = []  # noqa: RUF012 - configclass copies instance defaults
+    # The heads read LayerNorm(h_t) with an elementwise affine (rl_games' recurrent layer_norm; 12-09); False: raw h_t.
+    recurrent_output_layer_norm: bool = True
 
 
 @configclass
@@ -52,6 +54,26 @@ class FunctionalGraspingPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
     # adaptive schedule measures barely sees the std's drift, so a std stepped at the adaptive rate moved as fast as the
     # mean network's KL allowed, which grows with the GPU count.
     std_learning_rate: float = 3e-4
+    # When the actor's KL-adaptive rate moves (FunctionalGraspingPPO, ppo.KL_SCHEDULES; 12-10): "minibatch" = rsl_rl's
+    # rule before every minibatch's step (desired_kl, x1.5 / 1.5); "epoch_mean" = rl_games' AdaptiveScheduler as
+    # SimToolReal uses it - once per epoch on the ranks' mean epoch KL against epoch_kl_threshold, from
+    # epoch_start_learning_rate within [epoch_min_learning_rate, epoch_max_learning_rate] (rl_games' values; the
+    # learning_rate_ceiling still caps it); the critic keeps learning_rate.
+    kl_schedule: str = "minibatch"
+    epoch_kl_threshold: float = 0.016
+    epoch_start_learning_rate: float = 1e-4
+    epoch_min_learning_rate: float = 1e-6
+    epoch_max_learning_rate: float = 1e-2
+    # The bounds loss on the FR3 D2 policy mean (core/rl/ppo.py _BoundsLoss; 12-11, with the clipped action map), in the
+    # actor loss as a batch mean per sample of: global, bounds_loss_coef * sum over the 7 arm and 22 hand net-drive
+    # latents of relu(|mu| - bounds_loss_soft_bound)^2 (rl_games' bound loss); state, bounds_loss_state_coef * sum over
+    # the arm's 7 and the hand's 2 x 22 channels of relu(discard - bounds_loss_state_allowance)^2, the discard the
+    # executable chain would cut [full steps] for the clipped mean in the stored state (core/control/command_chain.py).
+    # Both coefficients 0: off.
+    bounds_loss_coef: float = 0.0
+    bounds_loss_soft_bound: float = 1.1
+    bounds_loss_state_coef: float = 0.0
+    bounds_loss_state_allowance: float = 0.1
 
 
 @configclass
@@ -64,6 +86,14 @@ class SqrtGaussianDistributionCfg:
 class RunnerCfg(RslRlOnPolicyRunnerCfg):
 
     seed: int = 42
+    # exp/pair-20261209: a run's init_parameters.pt to start from instead of this run's own seeded draw (core/rl/
+    # init_donor.py: parameters by name, the fused-input weight by input name, then every RNG reseeded with ``seed``);
+    # empty: the own draw.
+    init_donor: str = ""
+    # 12-10: decoupled (AdamW) weight decay of the actor's / the critic's LSTM matrices only, at their groups' current
+    # rates (FunctionalGraspingPPO.configure_lstm_weight_decay); 0: none, that role's optimizer group as before.
+    actor_lstm_weight_decay: float = 0.0
+    critic_lstm_weight_decay: float = 0.0
     num_steps_per_env = 32
     max_iterations = 5000
     save_interval = 100
@@ -140,9 +170,11 @@ def configure_recurrent_runner_cfg(cfg, *, critic_bypass_groups=()) -> None:
 class D2NetSqrtGaussianDistributionCfg:
     """PPO's sqrt-mapped Gaussian over the palm latents and one net drive per hand joint (core/rl/model/d2.py)."""
     class_name: str = "manipulation.tasks.functional_grasping.core.rl.model.d2:D2NetSqrtGaussianDistribution"
-    # The main recipe's initial std (11-16, SimToolReal's): 1 on every sampled latent, the palm and the net drives.
-    init_std: float = 1.0
-    net_init_std: float = 1.0
+    # The main recipe's initial std (user 12-11, every SAPG block; an init donor's std table is not taken): 0.6 on the
+    # base latents (the FR3 arm joints) and on the hand's net drives. Until 12-11 1 on every sampled latent (11-16,
+    # SimToolReal's).
+    init_std: float = 0.6
+    net_init_std: float = 0.6
 
 
 @configclass

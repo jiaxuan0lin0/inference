@@ -17,7 +17,6 @@ from manipulation.tasks.functional_grasping.core.mdp.observations import (
     ArmProprioceptionObservation,
     GoalErrorMagnitudeObservation,
     GoalErrorObservation,
-    ObjectPoseAgeObservation,
     ObjectPoseInBaseObservation,
     ObjectPoseInPalmObservation,
     TargetConditionObservation,
@@ -36,6 +35,7 @@ from manipulation.tasks.functional_grasping.core.mdp.split_observations import (
     SplitTeacherObservationCfg,
 )
 from manipulation.tasks.functional_grasping.core.mdp.final_band_progress import FinalBandPoseProgressCfg
+from manipulation.tasks.functional_grasping.core.mdp.command_chain_observations import CommandChainObservationCfg
 from manipulation.tasks.functional_grasping.core.task_state.tracker import (
     get_task_state,
 )
@@ -47,8 +47,9 @@ from .course.tolerances import COURSE_REFERENCE_POSITION_M, COURSE_REFERENCE_ROT
 from .lift import CRITIC_COLUMNS as LIFT_CRITIC_COLUMNS, remaining_height_column
 from .best_progress import CRITIC_COLUMNS as BEST_PROGRESS_COLUMNS, best_progress_of
 
-# The reference-reachable closeness's length [m] (the critic's ladder_context column 1 / (1 + D / l) of the live reference
-# depth D, the reachability condition's quantity since 11-30; the seated depth D_s from 11-27 to 11-30, the live D before).
+# The reference-reachable closeness's length [m] (the critic's ladder_context column 1 / (1 + D* / l) of the effective
+# reference depth D*, the depth rows', the switch's and the start scan's quantity; the seated depth D_s from 11-27 to
+# 11-30, the live D before).
 REACH_CLOSENESS_LENGTH_M = 0.05
 # The object clearance column's scale [m] (min(clearance, l) / l; the user 11-27: the table phase's guidance is frozen
 # above 1 cm, table_support.py).
@@ -90,9 +91,13 @@ def reference_progress_from_error(
 
 
 class ReferenceProgressObservation(GoalErrorMagnitudeObservation):
-    """Two reference-progress channels (the goal_progress term's width)."""
+    """The critic's goal progress (the goal_progress group, core/mdp/observations.GOAL_PROGRESS_KEY): the palm's
+    distance and angle to the final target as progress from the course's constant reference errors to the final
+    tolerance, zero before the prelift latch. Not an actor input (the user 12-08): a fixed rescale of the goal error magnitude's
+    distance and angle."""
 
     feature_dim = GOAL_PROGRESS_DIM
+    COLUMNS = ("reference_position_progress", "reference_rotation_progress")
     MINIMUM_POSITION_SPAN_M = 1.0e-3
     MINIMUM_ROTATION_SPAN_RAD = math.radians(1.0)
 
@@ -251,7 +256,7 @@ class AdjustOnTableCriticContextObservationCfg(ObsGroup):
 
 
 class ContactStageContext(ManagerTermBase):
-    """The success hold's progress over its 0.2 s (the clock C0 runs on at row 11, restarted on entering it; raw; until 11-27
+    """The success hold's progress over its 0.2 s (raw; until 12-02 also C0's clock at row 11; until 11-27
     also the hold column's follower, gone with the potentials). The row-determined columns are the ladder_context's."""
 
     COLUMNS = ("success_hold_fraction",)
@@ -277,8 +282,9 @@ class BestProgressGap(ManagerTermBase):
     frozen quantity (off the table) shows its current value in its regress slot, the pending touchdown credit being B
     minus it (best_progress.py); then the seated exposures x_thumb .. x_pinky and x_p of the finger weights
     (seated_exposure.py; arm 3: the value of each finger's progress) and last the finger mask's five reference-finger
-    bits (11-28), and the hold-break claw-back's state (the reachability level's origin, the height's origin and
-    armed bit; 11-30). best_progress.CRITIC_COLUMNS. The
+    bits (11-28), the hold-break claw-back's state (the height's origin, armed bit and funded level; 11-30; until
+    12-02 also the reachability level's origin) and the frontier's latch (the episode entered the final tolerance at
+    the frontier: the finger quantities two-way from then on; 12-07). best_progress.CRITIC_COLUMNS. The
     ledger's settled buffer (reading it initializes nothing). The actor does not read it."""
 
     COLUMNS = BEST_PROGRESS_COLUMNS
@@ -293,16 +299,16 @@ class BestProgressGap(ManagerTermBase):
 
 
 # The critic's ladder columns (PLAN_D 2.10; plan C's seven replaced): h / K, the deepest row d the latest interval met /
-# K, its count c_d / 12, and B3's stage progress (2a03b80b core/mdp/observations.stage_progress_from_error) toward the
+# K, its count c_d / 12 (on the lift rows the current lift row's cumulative count: the row t below, the user 12-11),
+# and B3's stage progress (2a03b80b core/mdp/observations.stage_progress_from_error) toward the
 # target row t = min(d + 1, K) - the palm position and rotation, then the pad gate and the pad way / angle progress (zero
 # where t has no pad gate: B3's course_hand_progress gate semantics; the palm columns likewise where t has no palm gate,
 # layout T's phase-A rows), the effective depth D*'s progress toward t's D* limit (zero where t judges no D*: ladder B;
 # layout T, the user 11-30: ladder A's rows through the same target-row progress), the reachability closeness 1 / (1 + D*
-# / 5 cm) of the effective reference depth (the depth rows', the switch's and the phase-B rows' quantity; the user 11-30;
+# / 5 cm) of the effective reference depth (the depth rows' and the switch's quantity; the user 11-30;
 # the live D from 11-30, the seated D_s from 11-27, the live D until then) and the object's clearance min(gap, 2 cm) / 2
 # cm (the user 11-27: the table phase's guidance freezes above 1 cm; the lift context's object_off_table column is the
-# force contact), then h_max / K, the highest row the episode reached (a put-back keeps it: the rows it already paid; the
-# user 11-28), the switch flag (h at or beyond the switch: ladder B; the user 11-30 wants it explicit) and the object's
+# force contact), then h_max / K, the highest row the episode reached (the user 11-28), the switch flag (h at or beyond the switch: ladder B; the user 11-30 wants it explicit) and the object's
 # support at the latest boundary (ladder.LadderState.step_supported: layout T's arm keeps the support rule).
 LADDER_CONTEXT_COLUMNS = ("confirmed_fraction", "deepest_met_fraction", "deepest_count_progress",
                           "palm_position_progress", "palm_rotation_progress", "pad_gate", "pad_way_progress",
@@ -319,7 +325,9 @@ def ladder_context_columns(layout) -> tuple[str, ...]:
 class LadderContext(ManagerTermBase):
     """The critic's view of the ladder (ladder.py; raw, outside the running normalizer; PLAN_D 2.10): h / K, d / K,
     c_d / 12 (ladder.LadderState.d / c_d: the deepest hold row above h whose interval qualified at the latest boundary
-    and its count where it counts - the parallel segments' progress, decision 9), and the target row t = min(d + 1, K)'s
+    and its count where it counts - the parallel segments' progress, decision 9; on the lift rows, d = h at the final
+    hold or above, the count of the current lift row t = d + 1 - its cumulative count, lift_context's - over t's hold,
+    the user 12-11), and the target row t = min(d + 1, K)'s
     stage progress p = encode(1 + (tol_t - e) / width_t) (B3's stage_progress_from_error) of the palm position (the
     configured palm metric's error), the palm rotation, the worst pad way and the worst pad angle against the row's
     limits (the row table's numbers; row 0's are the s = 0 point 0.20 m / pi) at the row's widths
@@ -330,9 +338,9 @@ class LadderContext(ManagerTermBase):
     t judges no D*); a column whose error is not finite reads 0. Last the reachability closeness 1 / (1 + D* / l) of the
     effective reference depth (reach_closeness; 0 for a non-finite D*) and the object's clearance min(gap, 2 cm) / 2 cm
     (clearance_column; the latest tick's, a start's at its pose), the highest row reached h_max / K
-    (ladder.LadderState.h_max; a put-back keeps it), the switch flag (h at or beyond the switch row: ladder B), last the
-    object's support at the latest boundary (ladder.LadderState.step_supported). c_d counts in units of its row's hold (every
-    row's 0.2 s; until 11-30 8.1's 1 s: REACH_HOLD_MULTIPLE holds).
+    (ladder.LadderState.h_max), the switch flag (h at or beyond the switch row: ladder B), last the
+    object's support at the latest boundary (ladder.LadderState.step_supported). c_d counts in units of its row's hold
+    (every row's 0.2 s; until 11-30 8.1's 1 s: REACH_HOLD_MULTIPLE holds).
     The counts of the rows h + 1 .. d - 1 are not shown (the user's decision; PLAN_D 2.10's residual). The errors are
     the target metrics' cache, refreshed by the policy group's goal error earlier in the same observation pass. The
     actor does not read it."""
@@ -367,7 +375,9 @@ class LadderContext(ManagerTermBase):
         position, rotation = tracker.target_position_error_m, tracker.target_rotation_error_rad
         way, angle = tracker.target_node_way_max_m, tracker.target_node_angle_max_rad
         depth = tracker.target_effective_depth_m
-        hold = ladder.hold_steps * table.hold_multiple[(ladder.d.clamp_min(1) - 1)]
+        # c_d's row: d's, on the lift rows the current lift row t (ladder.advance_reference).
+        counted = torch.where(ladder.d >= table.lift_row - 1, t, ladder.d.clamp_min(1))
+        hold = ladder.hold_steps * table.hold_multiple[counted - 1]
         gate = table.progress_pad_gate[r]
         palm = table.palm_gate[r]
         depth_gate = table.depth_gate[r]
@@ -482,11 +492,14 @@ class LiftCommand(ManagerTermBase):
 
 
 class LiftContext(ManagerTermBase):
-    """The critic's view of the lift (lift.py, CRITIC_COLUMNS): the episode's rise dH over the full rise, certified (C),
-    the object's remaining height to T over the full rise (at its simulated height, task_state.lift_object_height_m),
-    the carried weight share, object off the table, the hold windows' runs over their 0.2 s (the lift rows and 12 pay
-    on them), P's window (a metric), the put-back's run over its 50 ms and the object's slip in the palm frame since C
-    (task_state.lift_slip_m). The actor does not read it."""
+    """The critic's view of the lift (lift.py, CRITIC_COLUMNS): the episode's rise dH over the full rise, the object's
+    remaining height to T over the full rise (at its simulated height, task_state.lift_object_height_m), the carried
+    weight share, object off the table, the current lift row's cumulative count over its 12 intervals - an ordinary
+    lift row's and row 12's in their own columns (ladder.LadderState.lift_count; the rows pay on them, the user 12-11) -,
+    the object's slip in the palm frame since the lift started (task_state.lift_slip_m), the return / drop charge's
+    LIFTED latch (12-07). The actor does not read it. Until 12-02 also C and P's window, removed with them; until 12-11
+    the consecutive window runs, the put-back's run and (that day only) the object centre's drift over the hold
+    radius."""
 
     COLUMNS = LIFT_CRITIC_COLUMNS
     feature_dim = len(LIFT_CRITIC_COLUMNS)
@@ -498,7 +511,7 @@ class LiftContext(ManagerTermBase):
     def __call__(self, env):
         tracker = self._tracker
         tracker.sync_latest()
-        return tracker.lift.observation(tracker.lift_object_height_m, tracker.lift_slip_m())
+        return tracker.lift.observation(tracker.lift_object_height_m, tracker.lift_slip_m(), tracker.ladder.lift_count())
 
 
 @configclass
@@ -566,19 +579,28 @@ class FallClawbackContextCfg(ObsGroup):
 @configclass
 class ArmPolicyObservationCfg(ObsGroup):
     """The FR3-mounted hand's policy group: its state block (arm proprioception, the object in the palm and in the FR3
-    base frame, the object pose's age), then the shared tail (goal error, target condition, magnitudes, reference
-    progress)."""
+    base frame), then the shared tail (goal error, target condition, magnitudes). The delivered object pose's age and
+    the reference progress are not actor inputs (the user 12-08); the critic reads the age in ``sensor_context`` and the
+    progress in ``goal_progress``."""
 
     proprioception = ObsTerm(func=ArmProprioceptionObservation)
     object_pose_in_palm = ObsTerm(func=ObjectPoseInPalmObservation)
     object_pose_in_base = ObsTerm(func=ObjectPoseInBaseObservation)
-    # The state block's last column: the delivered object pose's age [s] (the critic's policy_true reads it too).
-    object_pose_age = ObsTerm(func=ObjectPoseAgeObservation)
     goal_error = ObsTerm(func=GoalErrorObservation)
     target_condition = ObsTerm(func=TargetConditionObservation)
     goal_error_magnitude = ObsTerm(func=GoalErrorMagnitudeObservation,
                                    params={"pos_reference_scale_m": GRASP_POS_MAGNITUDE_REFERENCE_SCALE_M})
-    goal_progress = ObsTerm(func=ReferenceProgressObservation)
+
+    def __post_init__(self) -> None:
+        self.enable_corruption = False
+        self.concatenate_terms = True
+
+
+@configclass
+class GoalProgressCfg(ObsGroup):
+    """The critic's reference progress of the simulated state (ReferenceProgressObservation)."""
+
+    progress = ObsTerm(func=ReferenceProgressObservation, params={"measured": False})
 
     def __post_init__(self) -> None:
         self.enable_corruption = False
@@ -592,6 +614,8 @@ class AdjustOnTableObservationsCfg:
     forces)."""
 
     policy: ArmPolicyObservationCfg = ArmPolicyObservationCfg()
+    # The critic's reference progress (simulated state; not an actor input since 12-08).
+    goal_progress: GoalProgressCfg = GoalProgressCfg()
     feedforward_command: FeedforwardCommandObservationCfg = (
         FeedforwardCommandObservationCfg()
     )
@@ -622,6 +646,8 @@ class AdjustOnTableObservationsCfg:
     # D2 (core/mdp/split_observations.py): the split head's real-readable state and its teacher's simulated label.
     hand_split: HandSplitObservationCfg = HandSplitObservationCfg()
     split_teacher: SplitTeacherObservationCfg = SplitTeacherObservationCfg()
+    # The PPO bounds loss's stored command-chain state (core/mdp/command_chain_observations.py; never a model input).
+    command_chain: CommandChainObservationCfg = CommandChainObservationCfg()
     policy_block: PolicyBlockObservationCfg = PolicyBlockObservationCfg()
     # The critic's simulated-state copies of the actor's measured groups, the episode's sensing draws and the
     # environment's randomized physics (core/sensing/sensor_model.py, core/scene/physics_context.py).

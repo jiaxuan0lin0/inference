@@ -10,9 +10,10 @@ Frames:
 - The bracket body is rigidly fixed to link8 with the identity transform; the palm ``right_hand_C_MC`` is fixed to the
   bracket at ``HAND_MOUNT`` (link8 -> C_MC, one parameterized transform plus the bracket's colliders; switching the
   constant to ``COAXIAL_MOUNT`` and rebuilding the USD gives the user's earlier coaxial mount). The default is the
-  PLA bracket P4 S2 with its no-tie-ears adapter; the environment variable ``FR3_ADAPTER`` (train.py --fr3-adapter)
-  selects another adapter of the same mount (``S2_ADAPTER_MOUNTS``; user 12-02). The S2 transform (user 12-01,
-  frozen): ``sweep_v2.mount(tilt_deg=90, tilt_dir="dorsal", standoff=0.045, lateral=-0.04405, palm_offset=0.0315)`` (logs/analysis/arm_reachability_20261119/sweep_v2.py): roll Rz(135 deg) about
+  PLA bracket P4 S2 with its V3 AxialNut adapter (since 12-07; the no-tie-ears one before); the environment variable
+  ``FR3_ADAPTER`` (train.py --fr3-adapter) selects another adapter of the same mount (``S2_ADAPTER_MOUNTS``; user
+  12-02). The S2 transform (user 12-01, frozen): ``sweep_v2.mount(tilt_deg=90, tilt_dir="dorsal", standoff=0.045,
+  lateral=-0.04405, palm_offset=0.0315)`` (logs/analysis/arm_reachability_20261119/sweep_v2.py): roll Rz(135 deg) about
   the flange axis; the hand's wrist interface 45 mm above the flange face and 44.05 mm off the flange axis toward the
   fingers; the palm normal (C_MC +x) along the flange axis (outward), the back of the hand toward the flange; C_MC
   31.5 mm along the hand axis from the interface. In the rolled frame F' (link8 rotated by Rz(135 deg)) the hand axis
@@ -197,11 +198,14 @@ S2_MOUNT = HandMount(
 # convert_fr3_adapter.py from alt_L2/flange_chain/two_piece_v3_cylinders/axial_nut_access/
 # FR3_W01_PLA_P4_V3_AxialNut_physx.npz (the designer's default: the printed part, the lab flange 76 g and the Sharpa
 # wrist_A 50.5 g, no fasteners - 0.323014 kg; with fasteners 0.398797 kg; 7 pieces of 48-56 vertices and <= 30
-# polygons, within PhysX's GPU hull limit unchanged). Its own composed asset; the start tables and grasp heights stay
-# the no-tie-ears ones (user 12-01 for a bracket change on the same mount: "支架换但是不必重跑他们的碰撞差不多"). On that
-# table's kept near starts (12-02, logs/analysis/adapter_switch_20261202) it penetrates no object, but 12,971 of 905,312
-# (1.4 %, 2,031 targets) would put it more than 1 mm into the table (at most 13.8 mm; the no-tie-ears adapter none): the
-# reset IK checks the running adapter's table clearance, so those cells start from another IK solution or a hover cell.
+# polygons, within PhysX's GPU hull limit unchanged). Its own composed asset; the start table stays the no-tie-ears
+# one (user 12-01 for a bracket change on the same mount: "支架换但是不必重跑他们的碰撞差不多"), the grasp heights are
+# derived for it (derive_arm_grasp_heights.py, 12-07: the table-clearing raise and the z_ref exemption of the running
+# adapter). On that table's kept near starts (12-02, logs/analysis/adapter_switch_20261202) it penetrates no object, but
+# 12,971 of 905,312 (1.4 %, 2,031 targets) would put it more than 1 mm into the table (at most 13.8 mm; the no-tie-ears
+# adapter none): the reset IK checks the running adapter's table clearance and the reset the posture rule
+# (core/mdp/arm_start_posture.py), so those cells start from another IK solution or a hover cell. The training default
+# since 12-07 (user: the counterbore print's collision is byte-identical, +0.3 g, mass ignored).
 S2_V3_AXIALNUT_MOUNT = HandMount(
     name="w01_pla_p4_v3_axialnut_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5",
     rotation=_S2_ROTATION,
@@ -228,9 +232,9 @@ COAXIAL_MOUNT = HandMount(
     plate_mass_kg=0.0,
     sharpa_boxes_palm=(("sharpa_wrist", (-0.0165, -0.0165, -0.029), (0.0165, 0.0165, -0.0005), 0.0665),),
 )
-# THE mount of the composed asset, the IK and the contracts: FR3_ADAPTER's (default "notie", the adapter aot_fr3_T5_nt
-# trains with).
-HAND_MOUNT = S2_ADAPTER_MOUNTS[os.environ.get("FR3_ADAPTER", "notie")]
+# THE mount of the composed asset, the IK and the contracts: FR3_ADAPTER's (default "v3_axialnut" since 12-07; the
+# no-tie-ears "notie" the earlier FR3 runs trained with).
+HAND_MOUNT = S2_ADAPTER_MOUNTS[os.environ.get("FR3_ADAPTER", "v3_axialnut")]
 PROJECT_ROOT = __import__("pathlib").Path(__file__).resolve().parents[2]
 
 

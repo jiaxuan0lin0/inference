@@ -5,8 +5,9 @@ actor's task head chooses the net drive and a private split head chooses how the
 share it (u_q = m_v + m_n, u_f = m_v - m_n); the head is trained only by a supervised ownership target.
 
 * ``hand_split`` (actor, real-readable): ``SharpaMITAction.split_state()`` - the PD offset p, the held feed-forward f, the
-  PD offsets of the command bounds and the feed-forward bound, in full increments. The split head and the feasibility
-  projection read it; it is not fused into the trunk.
+  PD offsets of the command bounds and the feed-forward bound, in full increments. The analytic split and its
+  feasibility projection read all five, the split head's network only p and f (core/rl/split_head.HEAD_FEATURES, the
+  user 12-08); it is not fused into the trunk.
 * ``split_teacher`` (simulation truth, never an actor or critic input): per joint the summed Object + Table normal force
   [N] on the bodies distal to that joint (the links the joint moves; core/sensing/joint_contact_load.py). Only the
   teacher loss reads it, as the load label.

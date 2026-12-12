@@ -7,7 +7,6 @@ from manipulation.tasks.functional_grasping.stages.adjustontable.lifecycle impor
 import math
 from collections.abc import Sequence
 import torch
-from manipulation.tensor_constants import constant_like
 from manipulation.tensor_checks import require
 from manipulation.tensor_rows import fill_rows, row_index
 from isaaclab.utils.configclass import configclass
@@ -37,32 +36,21 @@ from manipulation.tasks.functional_grasping.stages.adjustontable.course.toleranc
 )
 from manipulation.tasks.functional_grasping.stages.adjustontable.course.tolerances import final_stage_mask
 from manipulation.tasks.functional_grasping.stages.adjustontable.lift import (
+    EVENT_COLUMNS as LIFT_EVENT_COLUMNS,
     LIFT_CARRY_WINDOW_S,
+    LIFT_EVENT_WINDOW_S,
     LIFT_HEIGHT_BAND_M,
-    LIFT_VERIFICATION_WINDOW_S,
-    PUT_BACK_WINDOW_S,
+    SET_DOWN_WINDOW_S,
     LiftState,
 )
 from manipulation.tasks.functional_grasping.core.sensing.possession import POSSESSION_MIN_FINGERS
-from manipulation.tasks.functional_grasping.stages.adjustontable.preparation import (
-    FINGER_NAMES,
-    POST_C_BOUNDS,
-    PreparationBounds,
-    PreparationContact,
-    PreparationLog,
-    success_possession,
-)
 from manipulation.tasks.functional_grasping.core.sensing.reference_direction import (
     REFERENCE_SIDE_CONE_RAD,
     REFERENCE_SIDE_OFFSET_M,
-    WORLD_UP,
-    SameSideRule,
-    direction_possession,
     direction_scores,
-    finger_bits,
     rotate_inverse_xyzw,
-    sample_health,
 )
+from manipulation.tasks.functional_grasping.stages.adjustontable.hand_nodes import FINGERS as FINGER_NAMES
 from manipulation.tasks.functional_grasping.stages.adjustontable.contact_memory import ContactMemory
 from manipulation.tasks.functional_grasping.stages.adjustontable.hand_nodes import (
     HAND_NODE_WAY_TABLE_PATH, HAND_NODES_PATH, HAND_TIP_WAY_TABLE_PATH, NODE_COUNT)
@@ -77,22 +65,16 @@ from manipulation.tasks.functional_grasping.stages.adjustontable.reference_depth
                                                                                     seated_depth_reference)
 from manipulation.tasks.functional_grasping.stages.adjustontable.ladder import (
     LADDER_LAYOUT_NAMES,
-    REACH_DURATION_FULL_S,
-    REFERENCE_HOLD_FULL_S,
     RESTING_ALLOWANCE_M,
     START_SOURCE_POOL,
     LadderState,
     LadderStepInputs,
     advance_reference,
-    duration_run,
     holding_palm_band,
     ladder_layout,
-    reach_run,
-    reachable_interval,
     start_top,
 )
 from manipulation.tasks.functional_grasping.stages.adjustontable.table_support import (
-    ON_TABLE_CLEARANCE_F32,
     SUPPORT_F32,
     object_supported_reference,
 )
@@ -125,13 +107,12 @@ from manipulation.tasks.functional_grasping.core.task_state.tracker import (  # 
 # - reference_side_realized_gates_v1: every band;
 # - reference_side_realized_final_gates_v1 (the AOT default): bands 11 and 12; bands 1-10 keep the identity gates (the
 #   levels of user 11-20's "我觉得8.1得启用，但是0不能启用" that remain).
-# At such a band (i) every gate that reads reference possession (current_reference_possession / reference_possession_of:
-# the contact-required completion's success support and success hold, the fixed final success, the pool's stored-state
-# gate) counts two side-realized reference fingers, and (ii) the direction condition (direction_possession: C0, the
-# success hold, the airborne hold) counts two side-realized reference fingers - its veto (c_f < 0 on any LOADED validated
-# finger), the sample health, the uncovered fallback and R (V = the loaded validated fingers) unchanged. A pool gate
-# takes the witnesses of the band it judges. Rewards, the lifecycle's physical S2, the contact memory and pool admission
-# keep physical S2.
+# At such a band every gate that reads reference possession (current_reference_possession / reference_possession_of:
+# the contact-required completion's success support and success hold - the success hold record and the critic's
+# success-hold fraction at the lift rows -, the fixed final success, the pool's stored-state gate) counts two
+# side-realized reference fingers. A pool gate takes the witnesses of the band it judges. Rewards, the lifecycle's
+# physical S2, the contact memory and pool admission keep physical S2. Until 12-02 the direction condition (C0, the
+# success hold, the airborne hold) counted them too; the user removed it with C0, and the lift windows judge no contact.
 SIDE_REALIZED_POSSESSION_SEMANTICS = "reference_side_realized_gates_v1"
 SIDE_REALIZED_FINAL_POSSESSION_SEMANTICS = "reference_side_realized_final_gates_v1"
 POSSESSION_SEMANTICS_VALUES = (POSSESSION_SEMANTICS, SIDE_REALIZED_POSSESSION_SEMANTICS,
@@ -313,18 +294,17 @@ def validate_adjustontable_task_state_cfg(cfg: AdjustOnTableTaskStateCfg):
 
 
 class AdjustOnTableTaskState(TaskStateTracker):
-    """The table-top task with the in-episode row ladder (ladder.py, plan C 11-25): every episode climbs the K = 28 rows of
+    """The table-top task with the in-episode row ladder (ladder.py, plan C 11-25): every episode climbs the K = 18 rows of
     layout T (the configuration's ``ladder_layout``) in one 15 s episode - ladder A: A0 the thumb's distal pad and
-    another finger's distal pad loaded held 0.2 s (the user 11-30), the depth rows and the switch on the effective
-    reference depth held 0.2 s; ladder B: B0 reference S2 held 0.2 s, the phase-B rows' palm and pad bands with the hand
-    loaded and the reachability certificate held 0.2 s, the final-hold row the on-table final grasp held 0.2 s with
-    reference-finger possession; the lift and strict rows the hold windows after C (lift.py; the strict row at the
-    episode's height, its pass the success). The current row's tensors (episode_*) are bound at the episode start (start_ladder) and rebound
+    another finger's distal pad loaded held 0.2 s (the user 11-30), its confirmation passing B0 and the B rows its
+    interval meets (the user 12-02); ladder B: B0 reference S2 held 0.2 s, the phase-B rows' palm and pad bands with the
+    hand loaded held 0.2 s, the final-hold row the on-table final grasp held 0.2 s with
+    reference-finger possession; the lift and strict rows 12 qualifying control intervals each, counted over the episode,
+    from B10's confirmation (lift.py, ladder.py; the strict row at the episode's height, its pass the success). The current row's tensors (episode_*) are bound at the episode start (start_ladder) and rebound
     where the row advances (ladder_step, at each control boundary inside the success termination). The palm position
     error is the configuration's ``palm_points`` metric (palm_points.py: the wrist, or the six-point m6)."""
 
     # The fused physics-tick kernels (built on first use on CUDA; _fused_tick_kernels False keeps the torch steps).
-    _fixed_preparation_record_kernel = None
     _fixed_lift_tick_kernel = None
     _fixed_target_metrics_kernel = None
     _fixed_tick_kernels = None
@@ -482,23 +462,20 @@ class AdjustOnTableTaskState(TaskStateTracker):
         # Xc = max_f (D_f - S_f), the finger chains' largest rope detour excess (the rope value's composition launch,
         # hand_rope.py; a log).
         self.target_node_excess_max_m = torch.zeros_like(self.target_position_error_m)
-        # The reference hand's approach angle [rad] (reference_depth.py; the best-so-far approach excess), the node
-        # term's per tick.
+        # The reference hand's approach angle [rad] (reference_depth.py; the two-way approach excess, the user 12-02),
+        # the node term's per tick.
         self.target_approach_angle_rad = torch.zeros_like(self.target_position_error_m)
-        # The reference hand's signed height h above the table top (the node term) and its depths (per physics tick,
-        # after the clearance sample): the LIVE depth D = max(0, -h) (reference_depth.live_depth), the SEATED depth D_s =
-        # max(0, gap - h), gap the object's clearance (signed): the depth were the object set down as it is now
-        # (reference_depth.seated_depth; the best-so-far seated-depth guidance), and the EFFECTIVE depth D*
-        # (reference_depth.effective_depth: D where the palm is within the holding band, else max(D, D_s - 1 mm); the
-        # ladder's depth column and the critic's reach closeness; the user 11-30).
+        # The reference hand's signed height h above the table top (the node term) and its EFFECTIVE depth D* (per
+        # physics tick, after the clearance sample; reference_depth.effective_depth: the live depth D = max(0, -h) where
+        # the palm is within the holding band, else max(D, D_s - 1 mm) with the seated depth D_s = max(0, gap - h), gap
+        # the object's clearance): the critic's reach closeness (the user 11-30; since 12-02 no row and no reward reads
+        # it, the start scan computes its own at the start pose).
         self.target_reference_height_m = torch.zeros_like(self.target_position_error_m)
-        self.target_reference_depth_m = torch.zeros_like(self.target_position_error_m)
-        self.target_seated_depth_m = torch.zeros_like(self.target_position_error_m)
         self.target_effective_depth_m = torch.zeros_like(self.target_position_error_m)
-        # A native start's eight values (palm position / rotation, the pads' worst way / angle, the effective depth - the
-        # INTERVAL_COLUMNS order -, the object's clearance, the seated and the live depth at the reset pose), staged by
-        # start_ladder and published by the tracker reset after the ending episode's metrics (_reset_stage).
-        self._start_values = torch.zeros(env.num_envs, 8, dtype=self.target_position_error_m.dtype, device=env.device)
+        # A native start's six values (palm position / rotation, the pads' worst way / angle - the INTERVAL_COLUMNS
+        # order -, the effective depth and the object's clearance at the reset pose), staged by start_ladder and
+        # published by the tracker reset after the ending episode's metrics (_reset_stage).
+        self._start_values = torch.zeros(env.num_envs, 6, dtype=self.target_position_error_m.dtype, device=env.device)
         self._start_values_pending = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
         self.hand_nodes = None
         # A failure to build the node term, raised by hand_node_way (inside the stage-2 setup agreement).
@@ -540,19 +517,18 @@ class AdjustOnTableTaskState(TaskStateTracker):
         self.episode_contact_required = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
         self.episode_completion_contact = torch.zeros_like(self.episode_contact_required)
         self.contact_memory = ContactMemory(env.num_envs, env.device, env.physics_dt)
-        # The carry, the object's height target and error and the put-back's run at every row, C0 -> C -> P and the hold
-        # windows at the lift rows (lift.py); like the contact memory a plain object, not a pool
-        # column.
+        # The carry and the object's height target and error at every row, the qualification and the set-down edge at the
+        # lift rows (lift.py); like the contact memory a plain object, not a pool column.
         self.lift = LiftState(
             env.num_envs, env.device, env.physics_dt,
             hold_steps=duration_to_physics_steps(cfg.final_certificate_hold_s, env.physics_dt),
             # The carry window's physics ticks (lift.LIFT_CARRY_WINDOW_S: 12 at 240 Hz).
             carry_ticks=duration_to_physics_steps(LIFT_CARRY_WINDOW_S, env.physics_dt),
-            # P's window (lift.LIFT_VERIFICATION_WINDOW_S: 12 ticks) in whole control steps of this many ticks.
-            verification_ticks=duration_to_physics_steps(LIFT_VERIFICATION_WINDOW_S, env.physics_dt),
             control_ticks=duration_to_physics_steps(env.step_dt, env.physics_dt),
-            # The put-back's window (lift.PUT_BACK_WINDOW_S: 12 ticks).
-            put_back_window=duration_to_physics_steps(PUT_BACK_WINDOW_S, env.physics_dt))
+            # The set-down edge's window (lift.SET_DOWN_WINDOW_S: 12 ticks).
+            set_down_window=duration_to_physics_steps(SET_DOWN_WINDOW_S, env.physics_dt),
+            # The return / drop charge's runs (lift.LIFT_EVENT_WINDOW_S: 12 ticks).
+            event_ticks=duration_to_physics_steps(LIFT_EVENT_WINDOW_S, env.physics_dt))
         # The in-episode row ladder (ladder.py): the arm's layout from this configuration's final bounds (the palm's
         # 2 cm / 10 deg, the pads' 2 cm / 25 deg), the per-environment state and the device row table; bind_row writes
         # the current row's tensors. A hold row holds for the success hold's 0.2 s in whole control intervals (12 at
@@ -590,18 +566,6 @@ class AdjustOnTableTaskState(TaskStateTracker):
         # The contact memory's coupling log (5.2; ladder.LadderState.coupling_counts): the previous boundary's q per
         # environment.
         self.memory_q_previous = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-        # The two duration clocks (ladder.duration_run / ladder.reach_run, best_progress.py's two-way levels since the
-        # hold-break claw-back): the switch hold's (reference_hold) - the run tau of control intervals that qualified the
-        # switch while it counts, saturating at REFERENCE_HOLD_FULL_S (0.2 s), restarting at a restore - and the
-        # reachability duration's (reach_duration) - the clock tau_D of on-table intervals with the certificate through
-        # the table phase, paused unless resting on the table at every tick (ladder.LadderState.interval_resting),
-        # cleared by an interval without the certificate, the support or its
-        # validity, saturating at REACH_DURATION_FULL_S (1 s), a continuation-pool column (a restore keeps the donor's).
-        # The ladder event advances both; 0 at every reset.
-        self.reference_hold_run = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
-        self.reference_hold_full_steps = duration_to_physics_steps(REFERENCE_HOLD_FULL_S, env.step_dt)
-        self.reach_duration_run = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
-        self.reach_duration_full_steps = duration_to_physics_steps(REACH_DURATION_FULL_S, env.step_dt)
         # A0's pad reach records (best_progress.py, the thumb pad's and the nearest other pad's hull distance; -1
         # pending), mirrored by the ledger at every control step and install: a continuation-pool column (a restore
         # keeps the donor's), -1 at every reset.
@@ -618,6 +582,8 @@ class AdjustOnTableTaskState(TaskStateTracker):
         # The ladder's TensorBoard summaries (ladder.LadderEpisodeLog; the runner binds it with the logger, none
         # without one).
         self.ladder_log = None
+        # The episodes' charged RETURNs / DROPs by phase (lift.LiftEventLog; bound by the runner like the ladder's log).
+        self.lift_event_log = None
         # The best-so-far ledger (best_progress.py; a plain object, built by the first best-so-far reward term or the
         # critic's gap observation).
         self.best_progress = None
@@ -628,7 +594,8 @@ class AdjustOnTableTaskState(TaskStateTracker):
         # The table force cost's per-tick excess and the step's mean over the hand and arm/bracket bodies' table forces
         # (table_force_cost.py; the reward term table_force_excess_cost, its log in the runner).
         self.table_force_excess = TableForceExcess(env.num_envs, env.device, cfg.table_force_excess_cap_n,
-                                                   duration_to_physics_steps(env.step_dt, env.physics_dt))
+                                                   duration_to_physics_steps(env.step_dt, env.physics_dt),
+                                                   cfg.hand_table_instant_limit_n)
         # The first 0.5 s of each native episode per start kind (start_window.py; the runner logs it): fed after every
         # physics tick's safety update with the forces the safety judged, closed at the resets before the safety's.
         self.start_window = StartWindowLog(
@@ -643,14 +610,12 @@ class AdjustOnTableTaskState(TaskStateTracker):
         self._tick_safety_forces = None
         self._fixed_table_forces = None
         # The latest tick's contact direction (core/sensing/reference_direction.py): per finger the accepted load, the
-        # direction score c_f and its validity - stored with every continuation snapshot (the restored recall
-        # baseline). The conditions derived from them each tick are not stored.
+        # direction score c_f and its validity - B3's direction-aware recall reads them (best_progress.py); stored with
+        # every continuation snapshot (the restored recall baseline). Until 12-02 also the direction condition and the
+        # same-side rule R derived from them (C0's; removed by the user).
         self.current_finger_loads_n = torch.zeros(env.num_envs, 5, dtype=dtype, device=env.device)
         self.current_direction_score = torch.zeros_like(self.current_finger_loads_n)
         self.current_direction_valid = torch.zeros(env.num_envs, 5, dtype=torch.bool, device=env.device)
-        self.current_direction_possession = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-        self.current_same_side_active = torch.zeros_like(self.current_direction_possession)
-        self.current_same_side_passed = torch.zeros_like(self.current_direction_possession)
         # exp/side-lift-20261115: the latest tick's side-realized fingers (the palmar walk's side test, every arm) -
         # stored with every continuation snapshot next to the direction data, so a stored state's gate counts the same
         # witnesses as the live one (state_codec.stored_possession).
@@ -659,12 +624,6 @@ class AdjustOnTableTaskState(TaskStateTracker):
         # finger's distal pad each carrying the possession threshold of accepted object load (the palmar walk's
         # pad_contacts).
         self.current_pad_pair = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-        self.preparation_log = PreparationLog(env.num_envs, env.device)
-        self._fixed_same_side_rule = None
-        # T: C0 / P's explicit preparation bounds (the final bands since 11-25) and this tick's eligibility at them; the
-        # episode tolerance tensors stay final.
-        self._preparation_bounds = PreparationBounds.from_final(self._course_tolerance_bounds)
-        self.preparation_pose_eligible = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
 
     def _make_lifecycle(self, env):
         cfg = self.cfg
@@ -844,8 +803,8 @@ class AdjustOnTableTaskState(TaskStateTracker):
         if term is None:
             for buffer in (self.target_node_way_m, self.target_node_angle_rad, self.target_node_way_max_m,
                            self.target_node_angle_max_rad, self.target_chain_value_m,
-                           self.target_node_excess_max_m,
-                           self.target_approach_angle_rad, self.target_reference_height_m):
+                           self.target_node_excess_max_m, self.target_approach_angle_rad,
+                           self.target_reference_height_m):
                 buffer.fill_(float("nan"))
             return
         term(self)
@@ -856,9 +815,10 @@ class AdjustOnTableTaskState(TaskStateTracker):
         joint and root writes, or a restore's write and forward), before their first observation; nothing is paid.
 
         A native start (``donor_h`` None; ``source`` START_SOURCE_NATIVE_*): h = h0 = its scanned row (ladder.start_top;
-        the user 11-30, layout R's start scan: the start pose by forward kinematics, no contact report, no hold, unpaid -
-        reachable the highest B row its palm and pad bands meet or the switch, otherwise A0, its depth rows anchored at
-        A0's confirmation) with A0's start window open (A0 held from the first interval on passes unpaid) and the episode's
+        the user 11-30, as T5 since 12-07: the start pose by forward kinematics, no contact report, no hold, unpaid -
+        reachable, its effective reference depth D* within 5 mm, the highest B row its palm and pad bands meet or the
+        switch A10 (ladder A passed), otherwise A0, whose confirmation passes the depth rows its interval meets) with
+        A0's start window open (A0 held from the first interval on passes unpaid) and the episode's
         lift command H is drawn (lift.LiftState.draw_rise). A continuation-pool restore (``source`` START_SOURCE_POOL,
         ``donor_h`` (M,) int64 the frame's donor h, 0 .. the final-hold row): h = h0 = donor_h - every row the donor
         passed stays passed, unpaid (the donor's continuation, appendix R2 (3)); the window closed - and the stored H
@@ -900,14 +860,13 @@ class AdjustOnTableTaskState(TaskStateTracker):
         self.bind_row(ids)
 
     def start_errors(self, env_ids) -> tuple[torch.Tensor, torch.Tensor]:
-        """(errors (M, 8), valid (M,)) of the current simulator state of ``env_ids``: the palm position error [m]
+        """(errors (M, 6), valid (M,)) of the current simulator state of ``env_ids``: the palm position error [m]
         (the palm_points metric) and rotation [rad] against the episode's target, the five distal pads' worst way [m]
-        and angle [rad], the reference hand's effective depth D* [m] (the first five in the INTERVAL_COLUMNS order), the
-        object's clearance [m], the reference hand's seated depth D_s [m] and its live depth D [m] at this pose (one
-        node-kernel launch over these rows, hand_nodes.HandNodeWay.gate_errors, for the reference hand's height h; the
-        catalog hull's support for the clearance, object_clearance_now - the tracker's own clearance is zeroed at a
-        reset; D = max(0, -h), reference_depth.live_depth; D_s = max(0, clearance - h), reference_depth.seated_depth;
-        D* reference_depth.effective_depth), and the live-state validity with finite palm errors - the target metrics'
+        and angle [rad] (the INTERVAL_COLUMNS order), the reference hand's effective depth D* [m] (the start scan's) and
+        the object's clearance [m] at this pose (one node-kernel launch over these rows, hand_nodes.HandNodeWay.
+        gate_errors, for the reference hand's height h; the catalog hull's support for the clearance,
+        object_clearance_now - the tracker's own clearance is zeroed at a reset; D* reference_depth.effective_depth of
+        the live depth D = max(0, -h) and the seated depth D_s = max(0, clearance - h)), and the live-state validity with finite palm errors - the target metrics'
         quantities (their reference capture aside) from the link poses the simulator's getters give after a joint write
         (computed on access): the critic's first observation reads them."""
         object_pose = self._asset.data.root_link_pose_w.torch[env_ids]
@@ -937,8 +896,8 @@ class AdjustOnTableTaskState(TaskStateTracker):
         seated = seated_depth_reference(clearance, height.to(position.dtype))
         live = live_depth_reference(height.to(position.dtype))
         effective = self.effective_depth_of(position, rotation, live, seated)
-        return torch.stack((position, rotation, way.to(position.dtype), angle.to(position.dtype), effective, clearance,
-                            seated, live), -1), valid
+        return torch.stack((position, rotation, way.to(position.dtype), angle.to(position.dtype), effective, clearance),
+                           -1), valid
 
     def effective_depth_of(self, position, rotation, live, seated) -> torch.Tensor:
         """D* (reference_depth.effective_depth_reference) of the palm errors ``position`` / ``rotation`` and the depths
@@ -999,18 +958,17 @@ class AdjustOnTableTaskState(TaskStateTracker):
 
     def _ladder_inputs(self, failed: torch.Tensor, timeout: torch.Tensor) -> LadderStepInputs:
         """The event's inputs at this control boundary (the boundary physics tick has been taken: sync_latest): the
-        control interval the physics ticks accumulated (_accumulate_interval) and the lift's latches."""
+        control interval the physics ticks accumulated (_accumulate_interval) and the lift's interval verdict."""
         lift, ladder = self.lift, self.ladder
         return LadderStepInputs(
             interval_max=ladder.interval_max.clone(), interval_clear=ladder.interval_clear.clone(),
             interval_loaded=ladder.interval_loaded.clone(), interval_loaded_any=ladder.interval_loaded_any.clone(),
             interval_supported=ladder.interval_supported.clone(), interval_contact=ladder.interval_contact.clone(),
             interval_pads=ladder.interval_pads.clone(),
-            window_ok=lift.window_ok, strict_ok=lift.strict_ok,
-            lift_active=lift.active.clone(), failed=failed,
+            interval_hold=lift.interval_hold.clone(), lift_active=lift.active.clone(), failed=failed,
             timeout=timeout, s2_qualified_seen=self.contact_memory.ever_qualified.clone(),
             s2_full=self.contact_memory.s2_run >= self.contact_memory.hold_ticks,
-            possession=self.current_possession.clone(), put_back=lift.put_back.clone())
+            possession=self.current_possession.clone())
 
     def _ladder_kernel(self):
         kernel = self._fixed_ladder_kernel
@@ -1022,10 +980,11 @@ class AdjustOnTableTaskState(TaskStateTracker):
 
     def ladder_step(self) -> torch.Tensor:
         """The control boundary's ladder event (once per control step, env.common_step_counter; ladder.py, PLAN_D 2.3):
-        read this step's failure and time-out bits (the termination terms before ``success``) and the lift's latches,
-        advance the ladder (advance_reference: the counting set's counts, the deepest completed row or a window row and
-        its payment), bind the new row where it advanced, restart the success-hold clock where the episode entered P
-        (D10; the strict window's run where it entered the strict row), write the end-of-step snapshot of every
+        read this step's failure and time-out bits (the termination terms before ``success``) and the lift's interval
+        verdict, advance the ladder (advance_reference: the counting set's counts and the current lift row's cumulative
+        count, the deepest completed row or a lift row and its payment), bind the new row where it advanced, start the
+        lift where it confirmed B10 (lift.LiftState.start_lift), pay the rows' spread (LadderState.pay_holds), write
+        the end-of-step snapshot of every
         environment and log the memory coupling on the bound row (_log_memory_coupling). Returns the final success (the
         strict row confirmed on this step without a failure; the success termination). Reading it again in the same
         step changes nothing. On CUDA two launches (ladder_kernel.py), else the torch steps - the same values. (Until
@@ -1041,16 +1000,18 @@ class AdjustOnTableTaskState(TaskStateTracker):
             # The logs count the training lanes 0 .. first - 1 (core/rl/smoothness_lanes.py; a host int, no sync).
             lanes = getattr(env, "smoothness_lanes", None)
             ladder.training_lanes = ladder.h.shape[0] if lanes is None else int(lanes.first)
+            # The step's interval maxima for the best-so-far frontier's first entry (the event restarts them).
+            ladder.step_interval_max.copy_(ladder.interval_max)
             kernel = self._ladder_kernel()
             if kernel is not None and kernel.applies(failed, timeout):
                 switched = kernel.step(failed, timeout)
             else:
                 kernel = None
                 switched = self._ladder_step_reference(failed, timeout)
-            # Row 12's spread payment (ladder.STRICT_ROW_TOTAL, the user 11-27) on the state after the event: its hold
-            # steps where the episode is at row 12 (the run of an episode that entered it here restarted: 0), all of
-            # them where it confirmed it, none on a failure step.
-            self._pay_strict_hold(failed)
+            # The payment, every row's total spread over its hold steps (row 12's ladder.STRICT_ROW_TOTAL since 11-27,
+            # every paid row since 12-07) on the state after the event: the rows' own counts (a lift row's cumulative
+            # count since 12-11), all of them where the row is paid, none on a failure step.
+            ladder.pay_holds(failed)
             # The ended-episode snapshot of the fixed-final certificate (A15 (3)): the boundary tick's reference
             # possession is the episode's own row's (the switch rebinds the level after it).
             self.ended_fixed_final.copy_(self._fixed_final(self.boundary_reference_possession))
@@ -1061,59 +1022,23 @@ class AdjustOnTableTaskState(TaskStateTracker):
                 self._log_memory_coupling()
         return ladder.step_final
 
-    def _pay_strict_hold(self, failed: torch.Tensor) -> None:
-        """Row 12's hold steps s of this boundary into ladder.LadderState.pay_strict_hold:
-        lift.LiftState.strict_hold_steps (at most hold_steps - 1) where the episode stays at the strict row with the
-        lift active and no failure, hold_steps where it confirmed the strict row (step_final), else 0."""
-        ladder, table = self.ladder, self._ladder_table
-        at_strict = (ladder.h == table.strict_row - 1) & self.lift.active & ~failed
-        steps = torch.where(at_strict, self.lift.strict_hold_steps(ladder.hold_steps - 1), 0)
-        ladder.pay_strict_hold(torch.where(ladder.step_final, ladder.hold_steps, steps))
-
     def _ladder_step_reference(self, failed: torch.Tensor, timeout: torch.Tensor) -> torch.Tensor:
         """ladder_step's torch steps (ladder_kernel.py's reference): the event, the row binding and the clocks; returns
-        the switched mask (the row changed, or a put-back returned it to row 11)."""
+        the switched mask (the row changed)."""
         ladder, table = self.ladder, self._ladder_table
         inputs = self._ladder_inputs(failed, timeout)
         event = advance_reference(ladder.h, ladder.c, ladder.confirmed_mask, ladder.paid_mask, inputs, table,
-                                  ladder.hold_steps, ladder.contact_window)
-        # The duration clocks at the step-start h, no failure: the switch hold's (ladder.duration_run) while the switch
-        # is in the step-start counting set (ladder A after A0), on its own
-        # per-interval qualification (the object resting or carried alike; the user 11-29 / 11-30); the reachability
-        # duration's (ladder.reach_run; the hold-break claw-back, the user 11-30 with Codex round 6) through the table
-        # phase (the guidance window: confirming the switch forfeits nothing) - an interval without
-        # ladder.reachable_interval clears it, one not resting on the table at every tick (ladder.interval_resting:
-        # off it or carried; Codex round 2 on f1b9b3e87, #2) pauses it, a resting qualifying one extends it.
-        reach = table.reach_row
-        window = (ladder.h >= 1) & (ladder.h < reach) & ~failed
-        run = duration_run(self.reference_hold_run, window, event.qualified[:, reach - 1],
-                           self.reference_hold_full_steps)
-        self.reference_hold_run.copy_(run)
-        table_phase = (ladder.h < table.guidance_window_end) & ~failed
-        run = reach_run(self.reach_duration_run, table_phase, reachable_interval(inputs, table), ladder.interval_resting,
-                        self.reach_duration_full_steps)
-        self.reach_duration_run.copy_(run)
+                                  ladder.hold_steps, ladder.contact_window, ladder.lift_streak)
         ladder.record(event, inputs, table, self.episode_goal_index, self._env.episode_length_buf)
-        # A put-back (ladder.LadderState.record): C revoked with the latches, the row rebound at row 11.
-        back = ladder.step_put_back
-        self.lift.apply_put_back(back)
-        switched = (ladder.step_delta_paid > 0) | back
+        lift = self.lift
+        switched = ladder.step_delta_paid > 0
+        lifting = lift.active.clone()
         self._bind_switched(switched)
-        current = ladder.band
-        # D10: C0's own 0.2 s - the success-hold clock restarts on entering row 11 only (its best records stay).
-        entered = switched & (current == table.lift_row)
-        count = self.lifecycle.success_hold_steps_count
-        count.copy_(torch.where(entered, torch.zeros_like(count), count))
-        # U12 (the user 11-25): the strict row needs its own window after the last lift row's - its run restarts here
-        # (the palm ring and C stay; the next boundary's judge then reads the fresh run).
-        strict_run = self.lift.strict_run
-        strict_run.copy_(torch.where(switched & (current == table.strict_row), torch.zeros_like(strict_run),
-                                     strict_run))
-        # Each lift row's own window (the user 11-27, sequential 11 -> 11.2 -> ... -> 12): its run restarts on
-        # entering it.
-        window_run = self.lift.window_run
-        window_run.copy_(torch.where(switched & (current >= table.lift_row) & (current < table.strict_row),
-                                     torch.zeros_like(window_run), window_run))
+        # B10's confirmation (a lift row bound from below: h reached the final-hold row, no failure) starts the lift: the
+        # rise T - z_obj and the tilt reference at this boundary (lift.LiftState.start_lift). Until 12-02 the success-
+        # hold clock restarted here for C0's own 0.2 s.
+        palm = self._robot.data.body_link_pose_w.torch[:, self._grasp_palm_body_id]
+        lift.start_lift(lift.active & ~lifting, self.lift_object_height_m, palm[:, 3:7])
         return switched
 
     def _log_memory_coupling(self) -> None:
@@ -1152,19 +1077,18 @@ class AdjustOnTableTaskState(TaskStateTracker):
             self.best_progress.cache_refreshed()
 
     def refresh_seated(self, env_ids) -> None:
-        """A restore's object clearance and the reference hand's seated and live depths at the restored pose (after its
+        """A restore's object clearance and the reference hand's effective depth D* at the restored pose (after its
         forward and refresh_target_cache, so the reference hand's height h is the pose's): the tick buffers that the
-        critic's first observation and the best-so-far install read before the episode's first physics tick (a native start
-        publishes its staged values instead, _reset_stage). The catalog hull's support over every environment (one
-        launch on CUDA), the restored rows written; no host read."""
+        critic's first observation reads before the episode's first physics tick (a native start publishes its staged
+        values instead, _reset_stage). The catalog hull's support over every environment (one launch on CUDA), the
+        restored rows written; no host read."""
         ids = row_index(env_ids)
         clearance = self.object_clearance_now()
         self.object_clearance_m[ids] = clearance[ids]
-        self.target_seated_depth_m[ids] = seated_depth_reference(clearance, self.target_reference_height_m)[ids]
-        self.target_reference_depth_m[ids] = live_depth_reference(self.target_reference_height_m[ids])
+        height = self.target_reference_height_m[ids]
         self.target_effective_depth_m[ids] = self.effective_depth_of(
-            self.target_position_error_m[ids], self.target_rotation_error_rad[ids], self.target_reference_depth_m[ids],
-            self.target_seated_depth_m[ids])
+            self.target_position_error_m[ids], self.target_rotation_error_rad[ids], live_depth_reference(height),
+            seated_depth_reference(clearance[ids], height))
 
     def _target_metrics_kernel(self):
         kernel = self._fixed_target_metrics_kernel
@@ -1376,25 +1300,14 @@ class AdjustOnTableTaskState(TaskStateTracker):
         self.final_pose_eligible_alt.copy_(finite & torch.isfinite(other_error)
                                            & (other_error <= bounds.final_position_m)
                                            & (rotation_error <= bounds.final_rotation_rad) & final_hand)
-        level = self.episode_course_lambda
         finite &= self._reference_valid
         # The full validity of this state's target metrics (the ladder's geometric bands read it; ladder.py).
         self.target_metrics_valid.copy_(finite)
         palm_eligible = ~self.episode_palm_gate | ((position_error <= self.episode_position_tolerance_m)
                                                    & (rotation_error <= self.episode_rotation_tolerance_rad))
+        # The lift and strict rows bind the final bands (ladder.final_row; until 12-02 C0's preparation bands, the same
+        # numbers, overrode them there).
         eligible = finite & palm_eligible & hand_eligible
-        # T: at the final stage 11 C0 / P's pose and hand conditions are the explicit preparation bounds (the hand gate
-        # above is forced to the final band from stage 10 on, so widening the episode limits would not relax it; r7 E3).
-        # final_pose_eligible keeps the canonical final bands (the airborne hold, the fixed-final certificate).
-        preparation = self._preparation_bounds
-        self.preparation_pose_eligible.copy_(
-            finite
-            & (position_error <= preparation.position_m)
-            & (rotation_error <= preparation.rotation_rad)
-            & (way <= preparation.node_position_m)
-            & (angle <= preparation.node_rotation_rad)
-        )
-        eligible = torch.where(final_stage_mask(level), self.preparation_pose_eligible, eligible)
         goal_position_palm, goal_quaternion_palm = subtract_frame_transforms(
             palm_position_object,
             palm_quaternion_object,
@@ -1433,11 +1346,11 @@ class AdjustOnTableTaskState(TaskStateTracker):
 
     def _tick(self, sample):
         # Physical S2 drives the contact memory and the lifecycle; only the lifecycle's contact-required
-        # success hold takes reference-finger possession (gates v2; the signature was sampled this tick). From the
-        # band 11 on that possession also carries the direction condition and, before C, the same-side rule (C0;
-        # preparation.py): the success hold is then C0's window before C and the grasp hold after it.
-        contact = self._sample_preparation_contact(sample)
-        # This tick's reference possession, read by the success gates below and the lift's certificate: its inputs (the
+        # success hold takes reference-finger possession (gates v2; the signature was sampled this tick). Until 12-02
+        # from the band 11 on that possession also carried the direction condition and, before C, the same-side rule
+        # (C0's; removed by the user).
+        self._sample_contact_directions()
+        # This tick's reference possession, read by the success gates below: its inputs (the
         # contact signature, the side-realized fingers just sampled, the band's level, the goal, physical S2) do not
         # change until the tick ends, so it is counted once and every read in the tick takes it
         # (current_reference_possession).
@@ -1445,7 +1358,7 @@ class AdjustOnTableTaskState(TaskStateTracker):
         if getattr(self, "_endpoint_sample", False):
             self.boundary_reference_possession.copy_(self._tick_reference_possession)
         try:
-            self._tick_after_contact(sample, contact)
+            self._tick_after_contact(sample)
         finally:
             self._tick_reference_possession = None
             self._tick_identity_possession = None
@@ -1480,11 +1393,11 @@ class AdjustOnTableTaskState(TaskStateTracker):
             kernels = self._fixed_tick_kernels = TickKernels(self)
         return kernels
 
-    def _fused_tick_after_contact(self, kernels, sample, contact, possession, identity_possession) -> None:
+    def _fused_tick_after_contact(self, kernels, sample, possession, identity_possession) -> None:
         """The steps of _tick_after_contact with its small per-environment steps fused (tick_kernel.py): the same
         values in the same order (the dead intermediate values of the torch steps are not formed)."""
         reference = sample.reference
-        success_gate = kernels.prologue(contact, identity_possession, possession, self.current_identity_possession)
+        success_gate = kernels.prologue(identity_possession, possession, self.current_identity_possession)
         target_quality, target_cost, target_pose_eligible = self._target_metrics()
         self._sample_object_clearance()
         inputs = kernels.support(reference.position_error_m)
@@ -1504,22 +1417,18 @@ class AdjustOnTableTaskState(TaskStateTracker):
             contact_required=self.episode_completion_contact,
             success_possession=success_gate,
         )
-        certified_before, verified_before = kernels.fixed_final_hold(possession, self.current_identity_possession)
+        kernels.fixed_final_hold(possession, self.current_identity_possession)
         self._update_lift(possession)
-        self._record_preparation(sample, contact, identity_possession, certified_before, verified_before)
 
-    def _tick_after_contact(self, sample, contact):
+    def _tick_after_contact(self, sample):
         possession = sample.possession
         identity_possession = self.current_reference_possession
         kernels = self._tick_kernels()
-        if kernels is not None and kernels.applies(contact, identity_possession, possession,
-                                                   sample.reference.position_error_m):
-            self._fused_tick_after_contact(kernels, sample, contact, possession, identity_possession)
+        if kernels is not None and kernels.applies(identity_possession, possession, sample.reference.position_error_m):
+            self._fused_tick_after_contact(kernels, sample, possession, identity_possession)
             return
         # The contact rows' old hold record reads identity S2 (Codex round 3 item 5), the other rows the gate's witnesses.
-        gate_possession = torch.where(self.episode_contact_gate, self.current_identity_possession, identity_possession)
-        success_gate = success_possession(final_stage_mask(self.episode_course_lambda), contact, gate_possession,
-                                          self.lift.certified)
+        success_gate = torch.where(self.episode_contact_gate, self.current_identity_possession, identity_possession)
         # This tick's S2 and safety are sampled; the memory precedes this tick's potential. It runs at every row through
         # the whole episode (plan C 5.2: observed from row 0 on).
         self.contact_memory.update(
@@ -1625,36 +1534,27 @@ class AdjustOnTableTaskState(TaskStateTracker):
         )
         self._update_fixed_final_hold(possession, target_height_ready)
         self._accumulate_interval()
-        certified_before = self.lift.certified.clone()
-        verified_before = self.lift.verified.clone()
         self._update_lift(possession)
-        self._record_preparation(sample, contact, identity_possession, certified_before, verified_before)
 
     def _accumulate_interval(self) -> None:
         """This physics tick's part of the ladder's control interval (ladder.LadderState.accumulate; the fused tick's
-        fixed-final-hold launch writes the same): the tick's four target errors and the reference hand's depth, their
-        validity, the overload latches, the tick's hand load (the largest hand body object force - object_safety.py's
-        reading - at the possession threshold: the load-gated rows, the user 11-29), the object's support
-        (table_support.object_supported, geometric; layout R), its resting on the table by height (the reachability
-        clock), its centre not below the top (the out-of-bounds fall rule), the tick's identity-witness reference
-        possession (B0's and the final hold's S2 whatever possession_semantics) and its thumb-pad pair (A0's condition).
-        Only a real tick counts - refresh_target_cache (observations, restores) does not. The tick's seated depth D_s
-        from the object's clearance (sampled after the node term's h), its live depth D and its effective depth D* (the
-        ladder's depth column)."""
-        self.target_seated_depth_m.copy_(seated_depth_reference(self.object_clearance_m,
-                                                                self.target_reference_height_m))
-        self.target_reference_depth_m.copy_(live_depth_reference(self.target_reference_height_m))
+        fixed-final-hold launch writes the same): the tick's four target errors, their validity, the overload latches,
+        the tick's hand load (the largest hand body object force - object_safety.py's reading - at the possession
+        threshold: the load-gated rows, the user 11-29), the object's support (table_support.object_supported,
+        geometric; layout R), its centre not below the top (the out-of-bounds fall rule), the tick's identity-witness
+        reference possession (B0's and the final hold's S2 whatever possession_semantics) and its thumb-pad pair (A0's
+        condition). Only a real tick counts - refresh_target_cache (observations, restores) does not. First the tick's
+        effective depth D* (the depth rows' and the switch's interval column, the critic's reach closeness) from its
+        live depth D and its seated depth D_s (the object's clearance sampled after the node term's h)."""
         self.target_effective_depth_m.copy_(self.effective_depth_of(
-            self.target_position_error_m, self.target_rotation_error_rad, self.target_reference_depth_m,
-            self.target_seated_depth_m))
+            self.target_position_error_m, self.target_rotation_error_rad,
+            live_depth_reference(self.target_reference_height_m),
+            seated_depth_reference(self.object_clearance_m, self.target_reference_height_m)))
         safety = self.safety
         loaded = safety.hand_object_peak_n >= self.cfg.possession_finger_force_n
         height = self.object_centre_height()
         geometric = object_supported_reference(self.object_centre_xy(), height)
         supported = geometric if self.support_rule else torch.ones_like(geometric)
-        # On the table by height and supported (the reachability clock's earning ticks; whatever the support rule).
-        resting = (geometric & torch.isfinite(self.object_clearance_m)
-                   & (self.object_clearance_m <= ON_TABLE_CLEARANCE_F32))
         # The centre not more than SUPPORT_BELOW_TOP_M under the top (the out-of-bounds fall rule at every tick).
         above = height >= -SUPPORT_F32[4]
         self.ladder.accumulate(
@@ -1662,7 +1562,7 @@ class AdjustOnTableTaskState(TaskStateTracker):
                          self.target_node_angle_max_rad, self.target_effective_depth_m), -1),
             self.target_metrics_valid,
             safety.severe_table_collision_latched | safety.excessive_object_contact_latched,
-            loaded, self.current_identity_possession, supported, self.current_pad_pair, resting, above)
+            loaded, self.current_identity_possession, supported, self.current_pad_pair, above)
 
     def robot_base_height_m(self, env_ids) -> torch.Tensor:
         """(M,) the robot base's (fr3_link0, the articulation's root) world height [m] after the start's write - the
@@ -1907,31 +1807,24 @@ class AdjustOnTableTaskState(TaskStateTracker):
         target_values[f"final_certificate_{metric}_success_rate"] = self.ended_fixed_final[ids]
         target_values[f"final_certificate_{other}_success_rate"] = self.ended_fixed_final_alt[ids]
         # The lift (lift.py), of the episode that just ended: shares over all its target's episodes; times and rises are
-        # 0 where the event did not happen (divide by the matching share). C, P and the hold windows are bands 11 and
-        # 12's; the carry, the lift-off and the height potential every band's.
+        # 0 where the event did not happen (divide by the matching share). The contiguous diagnostic is the lift rows';
+        # the carry, the lift-off and the height every row's.
         lift = self.lift
-        # The episode reached P (the ladder's snapshot: the reset has already bound the next episode's band).
+        if self.lift_event_log is not None:
+            self.lift_event_log.add(row_index(ids))
+        # The episode confirmed B10 (the ladder's snapshot: the reset has already bound the next episode's band).
         lifted = self.ladder.ended_h[ids] >= self._ladder_table.final_hold_row
         success = ended_success
         # The ended episode's last tick (the reset has rebound the object and the target for the next one).
         object_error = lift.height_error[ids]
         target_values.update({
             "lift_episode_rate": lifted,
-            # C (the prepared latch) and P (the physical lift test) at the final stage: P / C = the two rates' ratio.
-            "lift_certified_rate": lift.certified[ids],
-            "lift_verified_rate": lift.verified[ids],
-            # T: P qualifies at the preparation bands; whether its interval also met the final bands, and the endpoint's
-            # pose / hand at either band (a relaxed P is never a final-band pass).
-            "lift_verified_final_rate": lift.verified_final[ids],
-            "preparation_bands_at_end_rate": self.preparation_pose_eligible[ids],
+            # The endpoint's pose / hand at the final bands.
             "final_bands_at_end_rate": self.final_pose_eligible[ids],
-            "lift_verified_after_certificate_s": torch.where(
-                lift.verified[ids], lift.verified_time_s[ids] - lift.certificate_time_s[ids],
-                torch.zeros_like(lift.time_s[ids])),
             # Every stage: the episode's first carry (the object off the table, held through the carry window).
             "lift_off_rate": lift.lifted_off[ids],
             "lift_success_rate": success,
-            "lift_certified_no_success_rate": lift.certified[ids] & ~success,
+            "lift_no_success_rate": lifted & ~success,
             # The final stage's rise dH above the grasp height (every episode draws one; only the final stage's hold
             # requires it).
             "lift_commanded_rise_m": torch.where(lifted, lift.episode_step_rise[ids],
@@ -1942,20 +1835,20 @@ class AdjustOnTableTaskState(TaskStateTracker):
             "lift_best_rise_m": lift.best_rise[ids],
             # The object centre's height error |z_obj - T| [m] at the ending tick (best_progress.py's quantity).
             "lift_height_error_at_end_m": lift.height_error[ids],
-            # The final stage's hold windows at the ending boundary (stage 11's and stage 12's verdicts; at stage 11 the
-            # strict one is the strict pass p).
-            "lift_window_at_end_rate": lift.window_ok[ids] & lifted,
-            "lift_strict_window_at_end_rate": lift.strict_ok[ids] & lifted,
-            # The episode's put-backs (lift.py: back to row 11, C re-earned; the user 11-28).
-            "lift_put_backs": self.ladder.put_backs[ids],
-            "lift_certificate_time_s": lift.certificate_time_s[ids],
-            "lift_success_after_certificate_s": torch.where(
-                success, lift.time_s[ids] - lift.certificate_time_s[ids], torch.zeros_like(lift.time_s[ids])),
+            # The old contiguous judge (the user 12-11, a diagnostic): the success with row 12's 12 qualifying intervals
+            # consecutive.
+            "lift_contiguous_success_rate": self.ladder.ended_final_contiguous[ids],
+            # The episode's charged RETURNs and DROPs by phase (lift.py's return / drop charge; the user 12-07).
+            **{f"lift_{name}": lift.events[ids, column] for column, name in enumerate(LIFT_EVENT_COLUMNS)},
+            # B10's confirmation time and the success's time after it (0 where it did not happen).
+            "lift_start_time_s": torch.where(lifted, lift.start_time_s[ids], torch.zeros_like(lift.time_s[ids])),
+            "lift_success_after_start_s": torch.where(
+                success & lifted, lift.time_s[ids] - lift.start_time_s[ids], torch.zeros_like(lift.time_s[ids])),
             "lift_max_tilt_rad": lift.max_tilt_rad[ids],
             # The end against the episode's height target (row 12's window needs it within the band): the object
-            # centre's |z_obj - (z_obj(C) + dH)| (PLAN_D addendum B 2); 0 without a certificate.
-            "lift_height_error_at_end_m": torch.where(lift.certified[ids], object_error, torch.zeros_like(object_error)),
-            "lift_height_band_at_end_rate": lift.certified[ids] & (object_error <= LIFT_HEIGHT_BAND_M),
+            # centre's |z_obj - T| (PLAN_D addendum B 2); 0 before B10's confirmation.
+            "lift_height_error_at_end_m": torch.where(lifted, object_error, torch.zeros_like(object_error)),
+            "lift_height_band_at_end_rate": lifted & (object_error <= LIFT_HEIGHT_BAND_M),
         })
         # The final stage's episodes (every episode draws a height since 11-20): success by height band = success share /
         # episode share.
@@ -1964,8 +1857,6 @@ class AdjustOnTableTaskState(TaskStateTracker):
             band = (rise > low) & (rise <= high) & lifted
             target_values[f"lift_rise_{name}_episode_rate"] = band
             target_values[f"lift_rise_{name}_success_rate"] = band & success
-        # The final stage's preparation logs (preparation.py; counts per episode - divide by the matching counts).
-        target_values.update(self.preparation_log.metrics(ids, lift))
         # exp/side-lift-20261115: the side-realized witnesses at the ending, every arm and stage (shares over the
         # target's episodes; fingers without reference rows read 0): per finger side-realized, two side-realized
         # reference fingers, a reference finger loaded on the wrong side.
@@ -1991,8 +1882,8 @@ class AdjustOnTableTaskState(TaskStateTracker):
 
     def _reset_stage(self, ids):
         ids = row_index(ids)
-        # Every reset and restore (the pool never stores the memory, the lift, the H samples or the logs: C0, C, P and
-        # every window start again from fresh physics).
+        # Every reset and restore (the pool never stores the memory, the lift, the H samples or the logs: every window
+        # starts again from fresh physics).
         self.contact_memory.reset(ids)
         fill_rows(self.memory_q_previous, ids, False)
         fill_rows(self.fall_clawback_balance, ids, 0.0)
@@ -2000,9 +1891,7 @@ class AdjustOnTableTaskState(TaskStateTracker):
         if self.best_progress is not None:
             self.best_progress.reset(ids)
         self.lift.reset(ids)
-        self.preparation_log.reset(ids)
         for name in ("current_finger_loads_n", "current_direction_score", "current_direction_valid",
-                     "current_direction_possession", "current_same_side_active", "current_same_side_passed",
                      "current_side_realized", "current_pad_pair"):
             fill_rows(getattr(self, name), ids, 0)
         for name in (
@@ -2013,23 +1902,18 @@ class AdjustOnTableTaskState(TaskStateTracker):
             "post_lift_hand_table_contact",
             "_reference_lift_applied",
             "first_contact_latched",
-            # The duration runs and bests (a restore then writes the donor's: state_codec.py).
-            "reference_hold_run",
-            "reach_duration_run",
-            # The reachability memory (restored from the codec after this reset) and its payment.
         ):
             fill_rows(getattr(self, name), ids, 0)
         fill_rows(self.pad_reach_best, ids, -1.0)
-        # The palm errors, the pads' worst way / angle, the effective depth, the object's clearance, the seated and the
-        # live depth: a native start's staged values (start_ladder; the critic's first ladder_context reads them; the
+        # The palm errors, the pads' worst way / angle, the effective depth and the object's clearance: a native start's
+        # staged values (start_ladder; the critic's first ladder_context reads them; the
         # clearance after the core reset's zero), published now that the ending episode's metrics are recorded; a
         # restore's own refreshed values stay (refresh_seated).
         rows = row_index(ids)
         pending = self._start_values_pending[rows]
         for column, buffer in enumerate((self.target_position_error_m, self.target_rotation_error_rad,
                                          self.target_node_way_max_m, self.target_node_angle_max_rad,
-                                         self.target_effective_depth_m, self.object_clearance_m,
-                                         self.target_seated_depth_m, self.target_reference_depth_m)):
+                                         self.target_effective_depth_m, self.object_clearance_m)):
             buffer[rows] = torch.where(pending, self._start_values[rows, column].to(buffer.dtype), buffer[rows])
         fill_rows(self._start_values_pending, rows, False)
         fill_rows(self.target_hand_rms_error_rad, ids, 0.0)
@@ -2050,7 +1934,6 @@ class AdjustOnTableTaskState(TaskStateTracker):
         fill_rows(self.final_hold_steps_count_alt, ids, 0)
         fill_rows(self.final_pose_eligible, ids, False)
         fill_rows(self.final_pose_eligible_alt, ids, False)
-        fill_rows(self.preparation_pose_eligible, ids, False)
         fill_rows(self.target_metrics_valid, ids, False)
         fill_rows(self.boundary_reference_possession, ids, False)
         fill_rows(self._initial_pose_pending, ids, True)
@@ -2105,15 +1988,14 @@ class AdjustOnTableTaskState(TaskStateTracker):
         return self._tick_safety_forces
 
     def _on_control_step_begin(self) -> None:
-        # C becomes visible and P's 50 ms window goes on or restarts (lift.LiftState.begin_control_step).
-        self.lift.begin_control_step()
-        # The table force cost's step mean restarts with the step's first sampled tick.
+        # The table force cost's step mean and the lift's return / drop charge restart with the step's first sampled tick.
         self.table_force_excess.begin_control_step()
+        self.lift.begin_control_step()
         # The best-so-far ledger's episode-start bests at s_0 (best_progress.BestProgress.seed), before any tick.
         if self.best_progress is not None:
             self.best_progress.seed()
 
-    # -- the stage >= 11 contact conditions (preparation.py, core/sensing/reference_direction.py) -------------------
+    # -- the contact directions (core/sensing/reference_direction.py) -------------------------------------------------
     def _get_palmar_contact_tracker(self):
         """The shared palmar contact walk, bound to the reference table's rows and the object: it also reduces each
         finger's contact direction (no host copy, no extra pass)."""
@@ -2134,38 +2016,9 @@ class AdjustOnTableTaskState(TaskStateTracker):
         palmar.sample()
         return palmar.forces_n
 
-    def _same_side_rule(self) -> SameSideRule:
-        if self._fixed_same_side_rule is None:
-            table = self.reference_table()
-            self._fixed_same_side_rule = SameSideRule(table.normals, table.fingers, table.valid, table.covered)
-        return self._fixed_same_side_rule
-
-    def preparation_contact_of(self, signature, scores, valid, goal_ids, physical, object_quaternion_xyzw,
-                               healthy=None, side_realized=None, level=None):
-        """The stage >= 11 contact conditions (PreparationContact) of a tick or a stored state: ``signature`` (N, 5) the
-        possession contact bits, ``scores`` / ``valid`` (N, 5) the direction scores, ``goal_ids`` (N,) target ids,
-        ``physical`` (N,) physical S2, ``object_quaternion_xyzw`` (N, 4) the object's orientation (R's up direction),
-        ``healthy`` (N,) the sample's health (the contact walk's bit on a live tick; else derived from the sample's own
-        fields, reference_direction.sample_health); ``side_realized`` (N, 5) the same sample's side-realized fingers and
-        ``level`` (N,) the frozen level whose witnesses the direction condition counts (possession_witnesses; both read
-        only under a side-realized semantics). Derived from each target's reference rows; nothing per target or per
-        object."""
-        table = self.reference_table()
-        slots, covered = table.slots(goal_ids.to(torch.long))
-        if healthy is None:
-            healthy = sample_health(signature, scores, valid)
-        witnesses = None
-        if self.cfg.possession_semantics != POSSESSION_SEMANTICS:
-            witnesses = self.possession_witnesses(signature, side_realized, level)
-        direction, loaded = direction_possession(signature, scores, valid, table.finger_mask[slots], covered, physical,
-                                                 healthy, witnesses=witnesses)
-        up = rotate_inverse_xyzw(object_quaternion_xyzw.float(), constant_like(object_quaternion_xyzw, WORLD_UP).float())
-        active, passed = self._same_side_rule()(slots, up, finger_bits(loaded))
-        return PreparationContact(direction, covered, loaded, active & covered, passed)
-
-    def _sample_preparation_contact(self, sample) -> PreparationContact:
-        """This tick's direction scores (the palmar walk's reduction), stored for the snapshot, and its conditions with
-        R at the object orientation of the same contact sample."""
+    def _sample_contact_directions(self) -> None:
+        """This tick's direction scores (the palmar walk's reduction; B3's direction-aware recall reads them), stored
+        for the snapshot, with the same walk's side-realized fingers and distal pad pair."""
         palmar = self._get_palmar_contact_tracker()
         loads = palmar.forces_n
         scores = torch.nan_to_num(direction_scores(palmar.direction_sums_n, loads), nan=0.0, posinf=0.0, neginf=0.0)
@@ -2177,23 +2030,6 @@ class AdjustOnTableTaskState(TaskStateTracker):
         self.current_side_realized.copy_(palmar.side_realized)
         # The same walk's distal pads: A0's thumb pad and another finger's pad (its aggregate launch).
         self.current_pad_pair.copy_(palmar.pad_pair)
-        contact = self.preparation_contact_of(sample.finger_contacts, self.current_direction_score, valid,
-                                              self.episode_goal_index, sample.possession,
-                                              palmar.captured_object_poses[:, 3:7], healthy=palmar.direction_valid,
-                                              side_realized=self.current_side_realized, level=self.episode_course_lambda)
-        self.current_direction_possession.copy_(contact.direction)
-        self.current_same_side_active.copy_(contact.same_side_active)
-        self.current_same_side_passed.copy_(contact.same_side_passed)
-        return contact
-
-    @property
-    def current_preparation_contact(self) -> PreparationContact:
-        """The stage >= 11 contact conditions of the latest tick, from the tracker's current (or restored) direction
-        data and the object's current orientation."""
-        return self.preparation_contact_of(self.current_contact_signature, self.current_direction_score,
-                                           self.current_direction_valid, self.episode_goal_index,
-                                           self.current_possession, self._asset.data.root_link_pose_w.torch[:, 3:7],
-                                           side_realized=self.current_side_realized, level=self.episode_course_lambda)
 
     # -- the gates' witnesses (exp/side-lift-20261115; POSSESSION_SEMANTICS_VALUES above) ----------------------------
     def side_witness_mask(self, level: torch.Tensor) -> torch.Tensor:
@@ -2243,60 +2079,6 @@ class AdjustOnTableTaskState(TaskStateTracker):
         return (self.current_side_realized,
                 (wrong >= self.cfg.possession_finger_force_n) & (wrong >= palmar.matched_forces_n))
 
-    def _record_preparation(self, sample, contact, identity_possession, certified_before, verified_before) -> None:
-        kernel = self._preparation_record_kernel()
-        if kernel is not None and kernel.applies(contact, identity_possession, certified_before, verified_before, sample):
-            # The steps below in one launch (preparation_kernel.py), the log updated in place.
-            kernel(contact, identity_possession, certified_before, verified_before, sample)
-            return
-        lifecycle, lift = self.lifecycle, self.lift
-        running = ~(lifecycle.drop_latched | self.safety.severe_table_collision_latched
-                    | self.safety.excessive_object_contact_latched)
-        # C0's pose / possession conditions of this tick (the attempt's base): the preparation bands from stage 11 on
-        # (T), identity possession (the hand side may touch the table: the user 11-26).
-        base = lifecycle.terminal_pose_eligible & identity_possession & running
-        final_c0 = (self.final_pose_eligible & self._reference_valid & contact.passed & running)
-        preparation = self._preparation_bounds
-        # The canonical final bands (the airborne hold's grasp; the episode tolerances stay final, T) and P's own bounds,
-        # the preparation bands (T): the same columns, logged under the hold and the P attempts.
-        failures = self._grasp_failures(contact, self.episode_position_tolerance_m,
-                                        self.episode_rotation_tolerance_rad, self.episode_node_position_tolerance_m,
-                                        self.episode_node_rotation_tolerance_rad)
-        p_failures = self._grasp_failures(contact, preparation.position_m, preparation.rotation_rad,
-                                          preparation.node_position_m, preparation.node_rotation_rad)
-        self.preparation_log.record_tick(
-            stage=lift.active & running, certified_before=certified_before, verified_before=verified_before,
-            newly_certified=lift.certified & ~certified_before, base=base,
-            contact=contact, scores=self.current_direction_score, table_force=self.object_table_contact_force_n,
-            lifted_off_now=lift.off_table_steps >= lift.carry_ticks, failures=failures, p_failures=p_failures,
-            any_loaded=sample.finger_contacts.any(-1), time_s=lift.time_s, final_c0=final_c0,
-            hold_steps=lift.hold_steps)
-
-    def _preparation_record_kernel(self):
-        kernel = self._fixed_preparation_record_kernel
-        if kernel is None and self._fused_tick_kernels and self.preparation_log.in_attempt.is_cuda:
-            from .preparation_kernel import PreparationRecordKernel
-
-            kernel = self._fixed_preparation_record_kernel = PreparationRecordKernel(self)
-        return kernel
-
-    def _grasp_failures(self, contact, position_m, rotation_rad, node_position_m, node_rotation_rad) -> torch.Tensor:
-        """This tick's failing grasp conditions (N, len(POST_C_BOUNDS)) against the given band (the palm's and the gate
-        nodes' own): palm position, palm rotation, a gate node's way beyond the node position limit, its link rotation
-        beyond the node rotation limit (exp/way-potential-20261122; until then any hand joint and the hand RMS beyond the
-        hand band), the direction condition, the object on the table (the hand's table contact is no condition since the
-        user's 11-26 decision)."""
-        # A NaN error fails its column, as the gates reject it (Codex PLAN_D code review 2).
-        failures = torch.stack((
-            ~(self.target_position_error_m <= position_m),
-            ~(self.target_rotation_error_rad <= rotation_rad),
-            ~(self.target_node_way_max_m <= node_position_m),
-            ~(self.target_node_angle_max_rad <= node_rotation_rad),
-            ~contact.direction, self.object_table_contacting), -1)
-        if failures.shape[-1] != len(POST_C_BOUNDS):
-            raise RuntimeError("The post-C bound log and its columns differ.")
-        return failures
-
     @property
     def end_effector_height_m(self) -> torch.Tensor:
         """The end effector's height above the robot base: the FR3's fr3_link8 over fr3_link0, the articulation's root
@@ -2307,59 +2089,45 @@ class AdjustOnTableTaskState(TaskStateTracker):
     @property
     def lift_object_height_m(self) -> torch.Tensor:
         """The object's simulated world height z_obj [m], (N,): the one place that defines the object height the lift
-        reads - C's exact height target, the height error, the windows' tolerances and the critic's lift context
+        reads - the rise at B10's confirmation, the height error, the windows' tolerances and the critic's lift context
         (lift.py; PLAN_D addendum B, user 11-26: the object's centre, its root's z, not its lowest point). A view of the
         object's root pose."""
         return self._asset.data.root_link_pose_w.torch[:, 2]
 
-    def certificate_latch(self) -> torch.Tensor:
-        """The success-latch conditions of the latest physics tick (stages 1-10's success; at the final stage C0's
-        completion, its window carrying the direction and same-side conditions): terminations._success_latch. Nothing in
-        it reads the table under the object: met on the table or in the air alike (11-22)."""
-        from .terminations import _success_latch
-
-        return _success_latch(self)
-
     def _lift_tick_kernel(self):
         kernel = self._fixed_lift_tick_kernel
-        if kernel is None and self._fused_tick_kernels and self.lift.certified.is_cuda:
+        if kernel is None and self._fused_tick_kernels and self.lift.active.is_cuda:
             from .lift_kernel import LiftTickKernel
 
             kernel = self._fixed_lift_tick_kernel = LiftTickKernel(self)
         return kernel
 
     def lift_slip_m(self) -> torch.Tensor:
-        """(N,) the object's slip [m] in the palm frame since the current C (lift.LiftState.slip; the critic's lift
+        """(N,) the object's slip [m] in the palm frame since the lift started (lift.LiftState.slip; the critic's lift
         context, once per observation): the object's position in the palm frame now against the one at the first
-        observation after C, 0 without C. Until 11-28 a per-tick drop rule (b) ended the episode above 3 cm."""
+        observation at a lift row, 0 before. Until 11-28 a per-tick drop rule (b) ended the episode above 3 cm."""
         palm = self._robot.data.body_link_pose_w.torch[:, self._grasp_palm_body_id]
         in_palm = rotate_inverse_xyzw(palm[:, 3:7], self._asset.data.root_link_pose_w.torch[:, :3] - palm[:, :3])
         return self.lift.slip(in_palm)
 
     def _update_lift(self, possession: torch.Tensor) -> None:
         kernel = self._lift_tick_kernel()
-        reference_possession = None if kernel is None else self.current_reference_possession
-        if kernel is not None and kernel.applies(possession, reference_possession):
-            # The steps below in two launches and LiftState.update's two reductions (lift_kernel.py).
-            kernel(possession, reference_possession, boundary=bool(getattr(self, "_endpoint_sample", False)))
+        if kernel is not None and kernel.applies(possession):
+            # The steps below in one launch and LiftState.update's tilt reduction (lift_kernel.py).
+            kernel(possession)
             return
         lifecycle, safety = self.lifecycle, self.safety
         running = ~(lifecycle.drop_latched | safety.severe_table_collision_latched
                     | safety.excessive_object_contact_latched)
         palm_pose = self._robot.data.body_link_pose_w.torch[:, self._grasp_palm_body_id]
-        # C and P are decided at the control boundary: the control step's last physics sample (sync_latest).
-        boundary = bool(getattr(self, "_endpoint_sample", False))
         self.lift.update(
-            certificate=self.certificate_latch(),
-            # The success hold's candidate of this tick: its running count restarts whenever a condition breaks (after
-            # C the preparation bands, reference possession with the direction condition).
-            grasp_held=lifecycle.success_hold_steps_count > 0,
-            # Row 12's window: the same grasp at the canonical final bands; the lift rows' at their airborne palm bands.
+            # Row 12's qualification: the grasp at the canonical final bands; the lift rows' at their airborne palm and
+            # pad bands.
             final_grasp_held=self.final_grasp_now,
             window_grasp_held=self.lift_window_grasp_now,
             window_height_band=self._ladder_table.window_height_m[(self.episode_course_level - 1).clamp(0,
                                                                                           self.ladder.K - 1)],
-            # The lift windows: the hand side (hand, arm, bracket) off the table (the safety's 5 N allowance).
+            # The qualification: the hand side (hand, arm, bracket) off the table (the safety's 5 N allowance).
             hand_off_table=~self.safety.current_table_contacting,
             # The carry: physical S2 (any fingers).
             possession=possession,
@@ -2367,35 +2135,35 @@ class AdjustOnTableTaskState(TaskStateTracker):
             base_height=self.end_effector_height_m,
             object_height=self.lift_object_height_m,
             base_quat=palm_pose[:, 3:7],
-            base_position=palm_pose[:, :3],
             object_table_contact=self.object_table_contacting,
             table_force_n=self.object_table_contact_force_n,
             weight_n=self._object_weight_n(),
-            # The put-back: every hand body's object force of this tick (object_safety.py).
+            # The set-down edge: every hand body's object force of this tick (object_safety.py); with the arm / bracket
+            # bodies' summed object force the return / drop charge's robot contact.
             hand_object_force_n=self.safety.hand_object_peak_n,
-            boundary=boundary,
+            arm_object_force_n=self.arm_contacts.object_total,
         )
 
     @property
     def final_grasp_now(self) -> torch.Tensor:
-        """This tick's grasp at the canonical final bands (the final stage's airborne-hold grasp; T): final palm and
-        hand bands, reference possession with the direction condition (the hand side may touch the table: the user
-        11-26)."""
-        return self.final_pose_eligible & self._reference_valid & self.current_direction_possession
+        """This tick's grasp at the canonical final bands (row 12's window grasp): the final palm band and the five
+        distal pads at their final band, the target's reference valid. No contact condition (the user 12-02: until then
+        reference possession with the direction condition; the pads' band keeps the hand on the grasp; the hand side
+        may touch the table, the user 11-26 - the window itself requires it off)."""
+        return self.final_pose_eligible & self._reference_valid
 
     @property
     def lift_window_grasp_now(self) -> torch.Tensor:
-        """This tick's grasp at the current lift row's airborne palm band (ladder.LadderRow.window_*: B3's
-        airborne_hold_bands, the user 11-27) with the pads at their final band, reference possession with the
-        direction condition: the lift rows' window grasp (final_grasp_now at alpha 1)."""
-        table, bounds = self._ladder_table, self._course_tolerance_bounds
+        """This tick's grasp at the current lift row's airborne palm band and airborne pad band
+        (ladder.LadderRow.window_*: B3's airborne_hold_bands, the user 11-27; the pads' since 12-02,
+        ladder.airborne_pad_band): the lift rows' window grasp (final_grasp_now at alpha 1). One table row per
+        environment for the palm and the pads; no contact condition (the user 12-02)."""
+        table = self._ladder_table
         r = (self.episode_course_level - 1).clamp(0, table.K - 1)
         return (self.target_metrics_valid & (self.target_position_error_m <= table.window_position_m[r])
                 & (self.target_rotation_error_rad <= table.window_rotation_rad[r])
-                & (self.target_node_way_max_m <= bounds.final_node_position_m)
-                & (self.target_node_angle_max_rad <= bounds.final_node_rotation_rad)
-                & self.current_direction_possession)
-
+                & (self.target_node_way_max_m <= table.window_pad_way_m[r])
+                & (self.target_node_angle_max_rad <= table.window_pad_angle_rad[r]))
 
     def _contact_hold_gate(self, ids) -> torch.Tensor:
         """The hold column's gate G_A: the object pressed onto the table at most its weight + the press margin. Until
@@ -2483,7 +2251,8 @@ class AdjustOnTableTaskStateCfg(TaskStateCfg):
     hand_object_soft_cost_rate: float = 0.05
     hand_object_soft_max_cost_rate: float = 3.0
     # The best-so-far shaping's arm (best_progress.ARMS; layout T, the user 11-30): "T" the two ladders' guidance (the palm
-    # to the reference and the object toward reachability in both ladders, the finger part in ladder B) on the
+    # to the reference in both ladders, A0's pad reach, the finger part in ladder B; no reachability guidance since
+    # 12-02) on the
     # region-guidance arm's rules (the user 11-30, "以后在区域引导基础上": the support rule, the table region level, no
     # claw-back). It must name the configured ladder_layout; the stage contract records it with its gates and rules.
     shaping_arm: str = "T"

@@ -1,7 +1,7 @@
 """The FR3 arm action: seven joint-space increments of a held joint target (manipulation/controllers/fr3_joint_delta.py).
 
-Mirrors the hand's held-target structure (``SharpaMITAction``): one bounded latent per joint, the held target in the
-robot's joint space, a reset that holds the measured joints. The PC side, once per control step, reads only what a real
+Mirrors the hand's held-target structure (``SharpaMITAction``): one latent per joint clipped to [-1, 1] (the hand's
+one-dimensional action map), the held target in the robot's joint space, a reset that holds the measured joints. The PC side, once per control step, reads only what a real
 policy process reads - the arm joint reading the actor sees (the sensor model's delayed proprioception) - and the
 simulated state only at a reset: the held target from the latents (the command filter on the bounded joint-speed
 requests, core/control/command_filter.py, then the rate and acceleration limits, the windup bound around that
@@ -54,7 +54,7 @@ FR3_ARM_WINDUP_TORQUE_NM: tuple[float, ...] = (20.0, 20.0, 18.0, 18.0, 6.0, 6.0,
 
 
 class FR3JointDeltaAction(ActionTerm):
-    """Map seven latents into bounded joint-velocity commands of the held FR3 joint target."""
+    """Map seven latents, clipped to [-1, 1], into joint-velocity commands of the held FR3 joint target."""
 
     cfg: FR3JointDeltaActionCfg
     _asset: Articulation
@@ -115,6 +115,9 @@ class FR3JointDeltaAction(ActionTerm):
         self.ramp_velocity = torch.zeros_like(self.held_target)
         self.ramp_ticks = torch.full((self.num_envs,), self._decimation + 1, dtype=torch.int32, device=device)
         self._tick = 0
+        # What the windup bound and the joint limits cut from the requested target, in full steps v_max dt (N, 7): a
+        # persistent buffer (the cached launch keeps its descriptor).
+        self.discard_steps = torch.zeros(self.num_envs, count, device=device)
         cuda = torch.device(device).type == "cuda"
         self._fixed_launch = CachedLaunch(fr3_joint_command_kernel, device) if cuda else None
         self._fixed_drive_launch = CachedLaunch(fr3_joint_drive_kernel, device) if cuda else None
@@ -170,6 +173,15 @@ class FR3JointDeltaAction(ActionTerm):
             wp.launch(kernel, dim=dim, inputs=[wp.from_torch(value) if isinstance(value, torch.Tensor) else value
                                                for value in args], device=str(self.device))
 
+    @property
+    def acceleration_step(self) -> float:
+        """The limiter's bound on the executed velocity's change per step, a_max dt [rad/s]."""
+        return self._acceleration_step
+
+    @property
+    def control_dt(self) -> float:
+        return self._dt
+
     def process_actions(self, actions: torch.Tensor) -> None:
         self._raw_actions.copy_(actions)
         # The controller's target as the reset or restore left it (its ramp end): its pre-episode command until the
@@ -179,10 +191,11 @@ class FR3JointDeltaAction(ActionTerm):
         sensors.arm_begin(self.ramp_end)
         # The arm joints as the actor read them in this step's observation (the delayed proprioception; the read is
         # cached per tick and episode boundary, so this is that observation's reading).
-        self._launch(self._fixed_launch, fr3_joint_command_kernel, (self.num_envs, self.action_dim), (
+        self._launch(self._fixed_launch, fr3_joint_command_kernel, self.num_envs, (
             self._raw_actions, 0, sensors.robot_state(True).joint_pos, self._fixed_joint_ids, self._fixed_lower,
             self._fixed_upper, self._fixed_max_speed, self._fixed_windup, self._acceleration_step, self._dt,
-            self.command_filter.weight, self.held_target, self.velocity, self.command_filter.speed))
+            self.command_filter.weight, self.held_target, self.velocity, self.command_filter.speed,
+            self.discard_steps))
         self._tick = 0
 
     def apply_actions(self) -> None:
@@ -206,6 +219,7 @@ class FR3JointDeltaAction(ActionTerm):
         self.held_target[ids] = joint_pos[ids]
         fill_rows(self.velocity, ids, 0.0)
         fill_rows(self._raw_actions, ids, 0.0)
+        fill_rows(self.discard_steps, ids, 0.0)
         # Every episode starts with the command filter at rest (a continuation restore then installs its frame's state).
         self.command_filter.reset(ids)
         # The controller holds the measured joints: the drive's targets at them, no velocity, no joint effort yet (a

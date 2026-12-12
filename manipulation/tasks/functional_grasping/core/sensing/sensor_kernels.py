@@ -30,8 +30,8 @@ delay. The frames in flight wait in ``arrivals`` ((delay_high + 1, N, 9): the sl
 most one pending due tick per slot - the pose, its exposure tick and its due tick, both episode-relative, due -1: empty,
 its pose and stamp 0;
 a later exposure due at the same tick replaces the earlier one). Frames exposed before a gap still arrive. The read
-gives the actor the delivered pose's age (the observation's tick minus the exposure tick, in seconds, clipped to
-[0, ``age_max``]).
+gives the delivered pose's age (the observation's tick minus the exposure tick, in seconds, clipped to [0, ``age_max``];
+a column of the critic's sensing context, not an actor input).
 
 Tracking loss (``_exposure``, family A; user 11-20, Codex design round 2), state-independent, on the exposure clock.
 Every exposure is FREE (tracking), HIDDEN (in a gap), RELOCK (after a gap, until two usable exposures) or FITTING (a
@@ -105,8 +105,10 @@ FREE = 0
 HIDDEN = 1
 RELOCK = 2
 FITTING = 3
-# The critic's context columns (sensor_model.SENSOR_CONTEXT_COLUMNS): the hold mask starts here.
-_CONTEXT_HOLD_COLUMN = 15
+# The critic's context columns (sensor_model.SENSOR_CONTEXT_COLUMNS): the delivered object pose's age, then the hold
+# mask.
+_CONTEXT_AGE_COLUMN = 15
+_CONTEXT_HOLD_COLUMN = 16
 
 
 @wp.func
@@ -965,10 +967,12 @@ def _context(
     rate: wp.array(dtype=float),
     outage_active: wp.array(dtype=float),
     miss: wp.array(dtype=wp.int32),
+    age: wp.array2d(dtype=float),
     hold_mask: wp.array2d(dtype=float),
     out: wp.array2d(dtype=float),
 ):
-    """The critic's sensing context (sensor_model.SENSOR_CONTEXT_COLUMNS) of every environment."""
+    """The critic's sensing context (sensor_model.SENSOR_CONTEXT_COLUMNS) of every environment: ``age`` is this
+    observation's delivered object pose age (``_read``'s ``out_object_age``)."""
     n = wp.tid()
     out[n, 0] = float(hand_delay[n]) / steps
     out[n, 1] = float(arm_delay[n]) / steps
@@ -982,6 +986,7 @@ def _context(
     out[n, 12] = rate[n]
     out[n, 13] = outage_active[n]
     out[n, 14] = float(miss[n])
+    out[n, _CONTEXT_AGE_COLUMN] = age[n, 0]
     for j in range(hold_mask.shape[1]):
         out[n, _CONTEXT_HOLD_COLUMN + j] = hold_mask[n, j]
 

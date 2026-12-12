@@ -28,7 +28,8 @@ and 61 at solid PLA's 1240 kg/m^3, none at 300. The inertia is the authored iner
 so the centre of mass (untouched), the principal axes and the radii of gyration stay the printed solid's. The critic
 reads log(density / 900 kg/m^3) (core/scene/physics_context.py); the actor never does. A continuation-pool restore
 writes the stored episode's mass - its density and inertia with it - into the restoring environment
-(core/scene/physics_draws.py), which keeps it for its later episodes. Playback sets the authored (nominal) mass
+(core/scene/physics_draws.py) for the restored episode only (its next native episode gets its own back,
+physics_draws.revert). Playback sets the authored (nominal) mass
 properties (``restore_nominal_density``); the nominal mass always lies in its object's training range (m_lo <= 300 V <
 450 V and m_lo <= 0.5 / 3 kg; 450 V <= 2700 V).
 """
@@ -199,7 +200,7 @@ def object_density_contract(env_cfg) -> dict | None:
             "mass_range": "per_object_m_hi_min_of_density_high_x_volume_and_max_object_mass_"
                           "m_lo_min_of_density_low_x_volume_and_m_hi_over_min_ratio",
             "distribution": "log_uniform_mass_in_the_objects_range", "schedule": "per_environment_at_startup",
-            "continuation_restore": "the_stored_episodes_mass_kept_by_the_environment",
+            "continuation_restore": "the_stored_episodes_mass_for_the_restored_episode_then_the_environments_own",
             "density": "mass_over_target_set_volume_m3",
             "authored": {"solid": "unit_scale_watertight_visual_mesh_uniform_solid",
                          "mass": "min_of_print_density_x_volume_x_scale_cubed_and_max_mass",

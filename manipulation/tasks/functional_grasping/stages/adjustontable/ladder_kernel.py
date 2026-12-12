@@ -1,18 +1,18 @@
 """The ladder's control-boundary event (task_state.ladder_step; ladder.py, PLAN_D 2.3) as two Warp launches.
 
 ``_ladder_step`` - one thread per environment, a loop over the K rows - reads the control interval's error maxima and
-its flags (accumulated by the physics ticks: ladder.LadderState.accumulate, the fused tick kernel), P's latch, the
-hold windows and the step's failure and time-out bits; it counts
-the counting set's rows (ladder.counting_set, interval_qualifies: the gates, the hand-load and S2 gates, the reach row's
-witnesses), advances the duration runs (ladder.duration_run: the reference hold's and the reachability duration's;
-tracker.reference_hold_run / reach_duration_run),
-confirms the deepest completed row or a window row and
+its flags (accumulated by the physics ticks: ladder.LadderState.accumulate, the fused tick kernel), the lift's interval
+verdict and the step's failure and time-out bits; it counts
+the counting set's rows (ladder.counting_set, interval_qualifies: the palm, pad and D* gates, the hand-load, S2 and
+thumb-pad gates, the switch's reachability certificate or F) and the current lift row's cumulative count (the user
+12-11), confirms the deepest completed row (A0 and the switch with their anchors, ladder.anchors) or a lift row whose
+count reached the hold and
 pays it (ladder.advance_reference: every confirmed row's units, the paid / confirmed masks), the critic's d / c_d,
-counts the hold attempts per row (ladder.hold_attempts) and the payment size, writes the step
-fields, the first payments, the funnel trackers and the end-of-step snapshot, applies the lift's put-back (back to row
-11, C revoked, a redone lift row unpaid; LadderState.record), opens the next interval, and where the row changed binds
-the new row from the row table (regime level, row id, limits, gates and guidance flags, recall / K length, contact flags, lift active / strict), restarts the success-hold clock on entering row 11 (D10),
-a lift row's window run on entering it and the strict window's run on entering the strict row (U12). ``_memory_coupling_log`` then logs the contact memory's coupling on
+counts the hold attempts per row (ladder.hold_attempts), the lift rows' counting log and the payment size, writes the
+step fields, the first payments, the funnel trackers and the end-of-step snapshot (LadderState.record), opens the next
+interval, and where the row changed binds the new row from the row table (regime level, row id, limits, gates and
+guidance flags, recall / K length, contact flags, lift active / strict) and starts the lift where B10 was confirmed
+(lift.LiftState.start_lift: the rise T - z_obj, the tilt reference and the time). ``_memory_coupling_log`` then logs the contact memory's coupling on
 the bound row (task_state._log_memory_coupling: the new row's flag; Codex PLAN_D code review 1 item 4; no potential
 endpoints since the best-so-far shaping, 11-27, best_progress.py). The attempt, payment-size and coupling logs
 count the training lanes only (``training`` the first lanes; the smoothness lanes are no episode metric).
@@ -27,14 +27,13 @@ CUDA (cached launches) and on the CPU (the same kernels, for the tests and CPU e
 
 from __future__ import annotations
 
-import math
 
 import torch
 import warp as wp
 
 from manipulation.tasks.functional_grasping.core.kernels.warp_math import f32
 
-from .ladder import ATTEMPT_FIELDS, COUPLING_FIELDS, INTERVAL_COLUMNS, REFERENCE_REACH_MARGIN_M
+from .ladder import ATTEMPT_FIELDS, COUPLING_FIELDS, INTERVAL_COLUMNS, LIFT_HOLD_FIELDS, REFERENCE_REACH_MARGIN_M
 
 wp.init()
 wp.set_module_options({"fuse_fp": False, "enable_backward": False})
@@ -43,8 +42,10 @@ wp.set_module_options({"fuse_fp": False, "enable_backward": False})
 _ATTEMPT_COLUMNS = ("started", "completed", "broken_other", "broken_contact", "broken_geometry", "censored_time_out",
                     "censored_failure")
 _COUPLING_COLUMNS = ("gains", "losses", "gain_paid_rows", "loss_paid_rows")
-if (ATTEMPT_FIELDS, COUPLING_FIELDS) != (_ATTEMPT_COLUMNS, _COUPLING_COLUMNS):
-    raise RuntimeError("ladder_kernel's columns are written for ladder.ATTEMPT_FIELDS and COUPLING_FIELDS.")
+_LIFT_HOLD_COLUMNS = ("intervals", "qualified", "passed", "passed_with_break")
+if (ATTEMPT_FIELDS, COUPLING_FIELDS, LIFT_HOLD_FIELDS) != (_ATTEMPT_COLUMNS, _COUPLING_COLUMNS, _LIFT_HOLD_COLUMNS):
+    raise RuntimeError("ladder_kernel's columns are written for ladder.ATTEMPT_FIELDS, COUPLING_FIELDS and "
+                       "LIFT_HOLD_FIELDS.")
 # The interval columns the kernel reads by position.
 if INTERVAL_COLUMNS != ("palm_position", "palm_rotation", "pad_way", "pad_angle", "effective_reference_depth"):
     raise RuntimeError("ladder_kernel reads ladder.INTERVAL_COLUMNS by position.")
@@ -87,8 +88,7 @@ def _ladder_step(
     interval_pads: wp.array(dtype=wp.bool),
     hold_steps: wp.int64,
     training: int,
-    window_ok: wp.array(dtype=wp.bool),
-    strict_ok: wp.array(dtype=wp.bool),
+    interval_hold: wp.array(dtype=wp.bool),
     failed_in: wp.array(dtype=wp.bool),
     timeout_in: wp.array(dtype=wp.bool),
     goal: wp.array(dtype=wp.int64),
@@ -189,9 +189,6 @@ def _ladder_step(
     completion_contact: wp.array(dtype=wp.bool),
     lift_active: wp.array(dtype=wp.bool),
     lift_strict: wp.array(dtype=wp.bool),
-    success_hold_steps: wp.array(dtype=wp.int64),
-    strict_run: wp.array(dtype=wp.int64),
-    window_run: wp.array(dtype=wp.int64),
     table_node: wp.array(dtype=wp.bool),
     memory_ever_qualified: wp.array(dtype=wp.bool),
     memory_s2_run: wp.array(dtype=wp.int64),
@@ -204,20 +201,20 @@ def _ladder_step(
     ended_last_s2: wp.array(dtype=wp.bool),
     ended_last_s2_full: wp.array(dtype=wp.bool),
     switched: wp.array(dtype=wp.bool),
-    put_back_in: wp.array(dtype=wp.bool),
     h_max: wp.array(dtype=wp.int64),
-    step_put_back: wp.array(dtype=wp.bool),
-    lift_certified: wp.array(dtype=wp.bool),
-    lift_prepared_visible: wp.array(dtype=wp.bool),
-    lift_slip_referenced: wp.array(dtype=wp.bool),
-    put_backs: wp.array(dtype=wp.int64),
+    lift_streak: wp.array(dtype=wp.int64),
+    lift_holds: wp.array2d(dtype=wp.float64),
+    step_final_contiguous: wp.array(dtype=wp.bool),
+    ended_final_contiguous: wp.array(dtype=wp.bool),
+    height_target: wp.array(dtype=float),
+    object_pose: wp.array2d(dtype=float),
+    body_pose: wp.array3d(dtype=float),
+    palm: int,
+    lift_time: wp.array(dtype=float),
+    c_rise: wp.array(dtype=float),
+    reference_quat: wp.array2d(dtype=float),
+    start_time: wp.array(dtype=float),
     reach_row: wp.int64,
-    hold_full: wp.int64,
-    hold_run: wp.array(dtype=wp.int64),
-    reach_full: wp.int64,
-    reach_run: wp.array(dtype=wp.int64),
-    interval_resting: wp.array(dtype=wp.bool),
-    guidance_end: wp.int64,
     interval_above: wp.array(dtype=wp.bool),
     step_supported: wp.array(dtype=wp.bool),
     step_new_high: wp.array(dtype=wp.bool),
@@ -245,13 +242,12 @@ def _ladder_step(
     depth = interval_max[n, 4]
     base = clear and supported and (not failed)
     # The reachability criterion (ladder.reach_criterion, its Warp copy): the effective depth D* <= the margin at every
-    # tick; the final grasp F (ladder.final_qualified): the final-hold row's palm and pad limits with reference S2; the
-    # certificate (ladder.reachable_interval) either, the object supported, clear, no failure.
+    # tick; the final grasp F (ladder.final_qualified): the final-hold row's palm and pad limits with reference S2 - the
+    # switch's certificate either.
     reach_ok = depth <= reach_margin
     final_ok = base and contact and _within(position, rotation, way, angle, int(final_row) - 1, table_palm_gate,
                                             table_pad_gate, table_position, table_rotation, table_node_position,
                                             table_node_rotation)
-    reachable = (reach_ok or final_ok) and base
     # The counting set A(h) and the qualified hold rows as bit masks; the deepest completed row k* (advance_reference).
     counting_bits = wp.int64(0)
     qualified_bits = wp.int64(0)
@@ -275,7 +271,6 @@ def _ladder_step(
         if in_set and qualified and c_io[n, k] + one >= hold_steps * table_hold_multiple[k]:
             deepest = row
     held = deepest > wp.int64(0) and (not failed)
-    qualified_switch = (qualified_bits & (one << (reach_row - one))) != wp.int64(0)
     qualified_a0 = (qualified_bits & (one << (a0_row - one))) != wp.int64(0)
     # A0's start window (ladder.advance_reference): at h = 0 it closes where the interval fails A0; once h > 0 it is
     # closed; a failure step keeps it.
@@ -285,23 +280,6 @@ def _ladder_step(
             contact_after = contact_after and qualified_a0
         else:
             contact_after = False
-    # The duration runs (ladder.duration_run), no failure: the switch hold's while the switch is in the step-start
-    # counting set (h >= 1 before the switch), on its qualified intervals; the
-    # reachability duration's clock (ladder.reach_run) through the table phase (the guidance window: confirming the
-    # switch forfeits nothing) - cleared without the certificate (in the air too), paused unless the object rested on the table
-    # at every tick (interval_resting: off it or carried), extended where it did.
-    if (not failed) and h >= one and h < reach_row:
-        run_now = wp.int64(0)
-        if qualified_switch:
-            run_now = wp.min(hold_run[n] + one, hold_full)
-        hold_run[n] = run_now
-    if h < guidance_end and (not failed):
-        reach_now = wp.int64(0)
-        if reachable:
-            reach_now = reach_run[n]
-            if interval_resting[n]:
-                reach_now = wp.min(reach_run[n] + one, reach_full)
-        reach_run[n] = reach_now
     # The anchors (ladder.anchors): A0's - the consecutive prefix of the depth rows the interval qualifies -, the
     # switch's - the highest of B1 .. B9 the interval meets (the consecutive prefix by palm / pad bands, the hand loaded,
     # clear), else B0 (the switch confirms in ladder A, after A0's contact).
@@ -333,9 +311,24 @@ def _ladder_step(
     from_start = held and deepest == a0_row and contact_after
     # B0 passed by a deeper B row: implied, unpaid (ladder.advance_reference).
     implied = held and h < b0_row and deepest > b0_row
-    # The lift rows 11 ... 11.8 confirm one per step on their own windows (ladder.advance_reference), no support rule.
-    window = h >= lift_row - one and h < strict_from_h and lift_active[n] and window_ok[n]
-    strict = h >= strict_from_h and h < rows and lift_active[n] and strict_ok[n]
+    # The lift rows 11 ... 11.8 and 12 (ladder.advance_reference; the user 12-11): a qualifying interval adds one to the
+    # current row's episode count, hold_steps confirm it (one per step), no support rule; the streak of consecutive
+    # qualifying intervals tells a contiguous pass.
+    current = h + one
+    if current > rows:
+        current = rows
+    lift_counted = h >= lift_row - one and h < rows and lift_active[n] and (not failed)
+    credit = lift_counted and interval_hold[n]
+    lift_count = c_io[n, int(current) - 1]
+    if credit:
+        lift_count = lift_count + one
+    lift_pass = credit and lift_count >= hold_steps
+    streak = wp.int64(0)
+    if credit:
+        streak = lift_streak[n] + one
+    contiguous = lift_pass and streak >= hold_steps
+    window = lift_pass and h < strict_from_h
+    strict = lift_pass and h >= strict_from_h
     confirmed = h
     if held:
         confirmed = held_top
@@ -356,11 +349,9 @@ def _ladder_step(
         if from_start:
             payment = 0.0
     if window:
-        # A lift row redone after a put-back (its bit already paid) pays nothing again (ladder.advance_reference).
         payment = table_units[int(h)]
-        if ((paid_mask[n] >> h) & one) != wp.int64(0):
-            payment = 0.0
-    # Row 12 pays no unit here: ladder.LadderState.pay_strict_hold spreads ladder.STRICT_ROW_TOTAL over its window.
+    # Row 12 pays no unit here: ladder.LadderState.pay_holds spreads ladder.STRICT_ROW_TOTAL over its window (and every
+    # paid row's units over its hold steps; the payment below is the record's, the logs').
     if strict or failed:
         payment = 0.0
     paid_top = confirmed
@@ -375,7 +366,7 @@ def _ladder_step(
         new_bits = wp.int64(0)
     delta_paid = confirmed - h
     paid = paid_mask[n] | new_bits
-    # The rows paid for the first time (a lift row redone after a put-back was paid before; LadderState.record).
+    # The rows paid for the first time (LadderState.record).
     fresh_bits = new_bits & (paid_mask[n] ^ wp.int64(-1))
     fresh_count = wp.int64(0)
     passed = confirmed
@@ -399,6 +390,11 @@ def _ladder_step(
                 a0_run[n] = new
             if held and row <= held_top:
                 new = wp.int64(0)
+            # The lift rows keep their counts; the current one gains a qualifying interval.
+            if table_active[k]:
+                new = old
+                if credit and row == current:
+                    new = old + one
             c_io[n, k] = new
         elif row == a0_row:
             a0_run[n] = old
@@ -430,10 +426,31 @@ def _ladder_step(
     c_d = wp.int64(0)
     if d > confirmed and _counted(d, confirmed, rows, table_segment, table_sequential):
         c_d = c_io[n, int(d) - 1]
+    # On the lift rows the current row's count (the row after d = h', the critic's target row).
+    if confirmed >= lift_row - one:
+        after = confirmed + one
+        if after > rows:
+            after = rows
+        c_d = c_io[n, int(after) - 1]
     d_out[n] = d
     c_d_out[n] = c_d
     if logged and fresh_count > wp.int64(0):
         wp.atomic_add(delta_counts, int(fresh_count) - 1, unit)
+    # The lift rows' counting log (LadderState.lift_holds) by the step-start row, and the streak: kept on a failure
+    # step and off the lift rows, restarted by a pass.
+    if lift_counted:
+        j = int(h - (lift_row - one))
+        if logged:
+            wp.atomic_add(lift_holds, j, 0, unit)
+            if credit:
+                wp.atomic_add(lift_holds, j, 1, unit)
+            if lift_pass:
+                wp.atomic_add(lift_holds, j, 2, unit)
+                if not contiguous:
+                    wp.atomic_add(lift_holds, j, 3, unit)
+        if lift_pass:
+            streak = wp.int64(0)
+        lift_streak[n] = streak
     # The funnel (R1).
     seen = loaded_seen[n]
     run = contact_run[n]
@@ -464,21 +481,6 @@ def _ladder_step(
             s2_first = True
     first_paid_finger[n] = finger_first
     first_paid_s2[n] = s2_first
-    # The put-back (lift.py; LadderState.record): back to row 11 - h at most the final hold, d = h, c_d = 0; C revoked
-    # (C0 re-earns it), the paid rows, S_best and h_max kept. Every latch is consumed.
-    back = put_back_in[n] and (not failed)
-    if back:
-        if passed > lift_row - one:
-            passed = lift_row - one
-        d_out[n] = passed
-        c_d_out[n] = wp.int64(0)
-        lift_certified[n] = False
-        lift_prepared_visible[n] = False
-        lift_slip_referenced[n] = False
-    put_back_in[n] = False
-    step_put_back[n] = back
-    if back:
-        put_backs[n] = put_backs[n] + one
     reached = h_max[n]
     # A new episode high (LadderState.record; the user 11-29: the best-so-far records reset in its hold window).
     step_new_high[n] = confirmed > reached and (not failed)
@@ -505,6 +507,7 @@ def _ladder_step(
     step_failed[n] = failed
     step_timeout[n] = timeout
     step_final[n] = is_final
+    step_final_contiguous[n] = is_final and contiguous
     ended_first_paid_finger[n] = finger_first
     ended_first_paid_s2[n] = s2_first
     ended_last_s2[n] = possession[n]
@@ -516,6 +519,7 @@ def _ladder_step(
     ended_confirmed_mask[n] = confirmed_bits
     ended_paid_mask[n] = paid
     ended_final[n] = is_final
+    ended_final_contiguous[n] = is_final and contiguous
     ended_failed[n] = failed
     ended_timeout[n] = timeout
     ended_source[n] = start_source[n]
@@ -531,11 +535,9 @@ def _ladder_step(
     interval_supported[n] = True
     interval_contact[n] = True
     interval_pads[n] = True
-    interval_resting[n] = True
     interval_above[n] = True
-    # The new row's binding where the row changed or a put-back returned it to row 11 (task_state._bind_switched), the
-    # clocks, the hand column.
-    moved = passed != h or back
+    # The new row's binding where the row changed (task_state._bind_switched), the clocks, the hand column.
+    moved = passed != h
     switched[n] = moved
     if moved:
         row_id = passed + one
@@ -558,17 +560,15 @@ def _ladder_step(
         kept[n] = table_kept[q]
         contact_required[n] = table_contact_required[q]
         completion_contact[n] = table_completion[q] or table_contact_gate[q]
+        # B10's confirmation (a lift row bound from below; a failure step confirms nothing) starts the lift
+        # (lift.LiftState.start_lift): the rise T - z_obj, the palm orientation and the time of this boundary.
+        if table_active[q] and not lift_active[n]:
+            c_rise[n] = height_target[n] - object_pose[n, 2]
+            for k in range(4):
+                reference_quat[n, k] = body_pose[n, palm, 3 + k]
+            start_time[n] = lift_time[n]
         lift_active[n] = table_active[q]
         lift_strict[n] = table_strict[q]
-        # D10: C0's own 0.2 s - the success-hold clock restarts on entering the first lift row (11) only.
-        if row_id == lift_row:
-            success_hold_steps[n] = wp.int64(0)
-        # Each lift row's own window (U12): its run restarts on entering it.
-        if row_id >= lift_row and row_id < rows:
-            window_run[n] = wp.int64(0)
-        # U12: the strict row's own window - its run restarts on entering it.
-        if row_id == rows:
-            strict_run[n] = wp.int64(0)
 
 
 @wp.kernel
@@ -646,14 +646,14 @@ class LadderKernel:
             return (isinstance(value, torch.Tensor) and value.dtype == dtype and value.device == self.device
                     and tuple(value.shape) == (count, *shape) and value.is_contiguous())
 
-        lifecycle, lift, ladder = t.lifecycle, t.lift, t.ladder
+        lift, ladder = t.lift, t.ladder
         floats = (t.episode_course_lambda, t.episode_position_tolerance_m, t.episode_rotation_tolerance_rad,
                   t.episode_node_position_tolerance_m, t.episode_node_rotation_tolerance_rad,
-                  t.episode_recall_length_m, ladder.step_payment,
-                  t.target_seated_depth_m)
+                  t.episode_recall_length_m, ladder.step_payment, lift.height_target, lift.time_s, lift.c_rise,
+                  lift.start_time_s)
         flags = (ladder.interval_clear, ladder.interval_loaded, ladder.interval_loaded_any, ladder.interval_supported,
                  ladder.interval_contact, ladder.interval_pads, ladder.step_supported, ladder.step_new_high,
-                 lift.window_ok, lift.strict_ok, failed, timeout,
+                 lift.interval_hold, failed, timeout, ladder.step_final_contiguous, ladder.ended_final_contiguous,
                  ladder.step_final, ladder.step_failed, ladder.step_timeout, ladder.loaded_seen, ladder.geometry_ready,
                  ladder.ended_final, ladder.ended_failed, ladder.ended_timeout, ladder.ended_loaded_seen,
                  ladder.ended_geometry_ready, t.episode_palm_gate, t.episode_pad_gate, t.episode_contact_gate,
@@ -661,40 +661,46 @@ class LadderKernel:
                  t.episode_completion_contact, lift.active, lift.strict, t.contact_memory.qualified,
                  t.memory_q_previous, t.contact_memory.ever_qualified, t.current_possession, ladder.first_paid_finger,
                  ladder.first_paid_s2, ladder.ended_first_paid_finger, ladder.ended_first_paid_s2,
-                 ladder.ended_last_s2, ladder.ended_last_s2_full, lift.put_back, ladder.step_put_back, lift.certified,
-                 lift.prepared_visible, lift.slip_referenced, ladder.contact_window,
-                 ladder.interval_resting, ladder.interval_above)
+                 ladder.ended_last_s2, ladder.ended_last_s2_full, ladder.contact_window, ladder.interval_above)
         longs = (t.episode_goal_index, t._env.episode_length_buf, ladder.h, ladder.d, ladder.c_d,
                  ladder.confirmed_mask, ladder.paid_mask, ladder.paid_count,
                  ladder.h0, ladder.start_source, ladder.step_delta_paid, ladder.step_deepest,
                  ladder.contact_run, ladder.contact_run_max, ladder.ended_target, ladder.ended_h, ladder.ended_h0,
                  ladder.ended_paid, ladder.ended_confirmed_mask, ladder.ended_paid_mask,
                  ladder.ended_source, ladder.ended_contact_run_max, t.episode_course_level,
-                 lifecycle.success_hold_steps_count, lift.strict_run, lift.window_run, t.contact_memory.s2_run,
-                 ladder.h_max, ladder.put_backs, t.reference_hold_run, t.reach_duration_run, ladder.a0_run,
+                 t.contact_memory.s2_run, ladder.h_max, ladder.lift_streak, ladder.a0_run,
                  ladder.step_fresh_paid, ladder.step_h_delta)
         K = ladder.K
+        table_lift_row = t._ladder_table.lift_row
+        body_pose = t._robot.data.body_link_pose_w.torch
         return (all(ok(value, torch.float32) for value in floats) and all(ok(value, torch.bool) for value in flags)
                 and all(ok(value, torch.int64) for value in longs)
+                and ok(lift.reference_quat, torch.float32, 4) and ok(t._asset.data.root_link_pose_w.torch, torch.float32, 7)
+                and isinstance(body_pose, torch.Tensor) and body_pose.dtype == torch.float32 and body_pose.ndim == 3
+                and body_pose.shape[0] == count and body_pose.shape[2] == 7 and body_pose.device == self.device
+                and body_pose.is_contiguous()
                 and ok(ladder.c, torch.int64, K)
                 and ok(ladder.reach_step, torch.int64, K) and ok(ladder.ended_reach_step, torch.int64, K)
                 and ok(ladder.interval_max, torch.float32, len(INTERVAL_COLUMNS))
                 and ok(ladder.coupling, torch.float64, len(COUPLING_FIELDS))
                 and ladder.attempts.shape == (K, len(ATTEMPT_FIELDS)) and ladder.attempts.dtype == torch.float64
                 and ladder.attempts.is_contiguous() and ladder.attempts.device == self.device
+                and ladder.lift_holds.shape == (K - table_lift_row + 1, len(LIFT_HOLD_FIELDS))
+                and ladder.lift_holds.dtype == torch.float64 and ladder.lift_holds.is_contiguous()
+                and ladder.lift_holds.device == self.device
                 and ladder.delta_counts.shape == (K,) and ladder.delta_counts.dtype == torch.float64
                 and ladder.delta_counts.device == self.device)
 
     def step(self, failed: torch.Tensor, timeout: torch.Tensor) -> torch.Tensor:
         """The event of every environment; returns the switched mask (a buffer of this object)."""
         t = self._tracker
-        lifecycle, lift, ladder, table = t.lifecycle, t.lift, t.ladder, t._ladder_table
+        lift, ladder, table = t.lift, t.ladder, t._ladder_table
         count = ladder.h.shape[0]
         _launch(_ladder_step, self._step, count, (
             ladder.interval_max, ladder.interval_clear, ladder.interval_loaded, ladder.interval_loaded_any,
             ladder.interval_supported, ladder.interval_contact, ladder.interval_pads, ladder.hold_steps,
             int(ladder.training_lanes),
-            lift.window_ok, lift.strict_ok, failed, timeout, t.episode_goal_index, t._env.episode_length_buf,
+            lift.interval_hold, failed, timeout, t.episode_goal_index, t._env.episode_length_buf,
             table.K, table.geometric_rows[0] - 1, self._reach_margin, table.lift_row,
             table.strict_from_h, table.contact_rows[0], table.b0_row, table.depth_rows[0], table.depth_rows[-1],
             table.geometric_rows[0], table.geometric_rows[-1], table.final_hold_row,
@@ -714,13 +720,15 @@ class LadderKernel:
             ladder.ended_confirmed_mask, ladder.ended_paid_mask, ladder.ended_final, ladder.ended_failed,
             ladder.ended_timeout, ladder.ended_source, ladder.ended_reach_step, ladder.ended_loaded_seen,
             ladder.ended_contact_run_max, ladder.ended_geometry_ready,
-            *self._row_buffers(), lifecycle.success_hold_steps_count, lift.strict_run, lift.window_run, table.node, t.contact_memory.ever_qualified, t.contact_memory.s2_run, t.contact_memory.hold_ticks,
+            *self._row_buffers(), table.node, t.contact_memory.ever_qualified, t.contact_memory.s2_run,
+            t.contact_memory.hold_ticks,
             t.current_possession, ladder.first_paid_finger, ladder.first_paid_s2, ladder.ended_first_paid_finger,
-            ladder.ended_first_paid_s2, ladder.ended_last_s2, ladder.ended_last_s2_full, self.switched, lift.put_back,
-            ladder.h_max, ladder.step_put_back, lift.certified, lift.prepared_visible, lift.slip_referenced,
-            ladder.put_backs, table.reach_row, t.reference_hold_full_steps, t.reference_hold_run,
-            t.reach_duration_full_steps, t.reach_duration_run, ladder.interval_resting,
-            table.guidance_window_end, ladder.interval_above,
+            ladder.ended_first_paid_s2, ladder.ended_last_s2, ladder.ended_last_s2_full, self.switched,
+            ladder.h_max, ladder.lift_streak, ladder.lift_holds, ladder.step_final_contiguous,
+            ladder.ended_final_contiguous, lift.height_target,
+            t._asset.data.root_link_pose_w.torch, t._robot.data.body_link_pose_w.torch, int(t._grasp_palm_body_id),
+            lift.time_s, lift.c_rise, lift.reference_quat, lift.start_time_s,
+            table.reach_row, ladder.interval_above,
             ladder.step_supported,
             ladder.step_new_high, ladder.contact_window, ladder.a0_run,
             ladder.step_fresh_paid, ladder.step_h_delta), self.device)

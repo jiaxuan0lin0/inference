@@ -10,6 +10,7 @@ from torch.autograd.function import once_differentiable
 from torch.distributions import Normal
 
 from .action_mapping import (
+    ACTION_DISTRIBUTION_ID,
     ACTION_LAYOUTS,
     action_group_sizes,
     action_layout_of_width,
@@ -71,6 +72,12 @@ class _ExpectedLogSquaredNorm(torch.autograd.Function):
 
 
 class SqrtGaussianDistribution(GaussianDistribution):
+    """The task actors' Gaussian over the latent action (the class keeps its name; since 12-11 its one-dimensional groups
+    are clipped, action_mapping.clip_command): PPO's likelihood and entropy are the latent Gaussian's on every clipped
+    group, with the sqrt-map correction on the floating palm's two 3-D balls only."""
+
+    CONTRACT_ID = ACTION_DISTRIBUTION_ID
+    ENTROPY_CONTRACT = "plain_latent_gaussian_entropy_of_the_clipped_latents_sqrt_ball_entropy_of_a_floating_palm"
 
     def __init__(
         self,
@@ -93,8 +100,8 @@ class SqrtGaussianDistribution(GaussianDistribution):
         super().__init__(output_dim, init_std=init_std, std_type="log")
         self.entropy_quadrature_points = entropy_quadrature_points
         self.entropy_quadrature_chunk_size = entropy_quadrature_chunk_size
-        # Required persistent contract: strict loading rejects all old Gaussian
-        # and tanh policies instead of silently changing their executed actions.
+        # Required persistent contract of the action groups (strict loading rejects other layouts); old sqrt-mapped
+        # checkpoints are refused by the checkpoint schema (166).
         self.register_buffer("action_group_sizes", torch.tensor(action_group_sizes(output_dim), dtype=torch.int64))
         nodes, weights = np.polynomial.legendre.leggauss(entropy_quadrature_points)
         self.register_buffer("_entropy_nodes", torch.from_numpy(nodes), persistent=False)
@@ -114,7 +121,7 @@ class SqrtGaussianDistribution(GaussianDistribution):
         )
         if not valid:
             error_msgs.append(
-                f"{key}: checkpoint must contain the exact sqrt action group contract "
+                f"{key}: checkpoint must contain the exact action group contract "
                 f"{list(expected.tolist())}; old or differently mapped policies cannot be loaded."
             )
             return
@@ -145,6 +152,10 @@ class SqrtGaussianDistribution(GaussianDistribution):
         return transform_actions(mlp_output)
 
     def log_prob(self, outputs: torch.Tensor) -> torch.Tensor:
+        # The latent's own Gaussian density; the clipped one-dimensional groups add no map term (PPO scores the unclipped
+        # latent), the floating palm's sqrt balls their log|det|.
+        if not action_layout_of_width(outputs.shape[-1]).vector_groups:
+            return super().log_prob(outputs)
         return super().log_prob(outputs) - log_abs_det_jacobian(outputs).sum(dim=-1)
 
     @property
@@ -152,21 +163,19 @@ class SqrtGaussianDistribution(GaussianDistribution):
         return self.entropy_per_group_of(self.mean, self.std)
 
     def entropy_per_group_of(self, mean: torch.Tensor, std: torch.Tensor) -> torch.Tensor:
-        """The mapped distribution's entropy per action group for this latent mean and std."""
-        nodes = self._entropy_nodes.to(mean)
-        weights = self._entropy_weights.to(mean)
+        """The entropy per action group for this latent mean and std: the plain latent Gaussian entropy of every clipped
+        one-dimensional group (no map term; it does not depend on the mean), the mapped entropy of the floating palm's
+        two 3-D sqrt balls."""
         shape = mean.shape[:-1]
         # The leading 3-D ball groups (the floating palm's two), then one-dimensional groups.
         groups = action_layout_of_width(mean.shape[-1]).vector_groups
         split = 3 * groups
-        scalar_correction = _ExpectedLogSquaredNorm.apply(
-            mean[..., split:].unsqueeze(-1), std[..., split:].unsqueeze(-1),
-            nodes, weights, self.entropy_quadrature_chunk_size,
-        )
         gaussian = Normal(mean, std).entropy()
-        scalars = gaussian[..., split:] - 1.5 * scalar_correction
+        scalars = gaussian[..., split:]
         if not groups:
             return scalars
+        nodes = self._entropy_nodes.to(mean)
+        weights = self._entropy_weights.to(mean)
         vector_correction = _ExpectedLogSquaredNorm.apply(
             mean[..., :split].reshape(*shape, groups, 3),
             std[..., :split].reshape(*shape, groups, 3),

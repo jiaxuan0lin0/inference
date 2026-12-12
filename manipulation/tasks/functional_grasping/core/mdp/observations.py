@@ -41,36 +41,38 @@ from manipulation.tasks.functional_grasping.core.task_state.tracker import (
 
 PROPRIOCEPTION_DIM = 99
 OBJECT_POSE_IN_PALM_DIM = 9
-# The age of the estimator's delivered object pose [s] (ObjectPoseAgeObservation): the state block's last column.
-OBJECT_POSE_AGE_DIM = 1
 GOAL_ERROR_DIM = 31
 ABSOLUTE_ERROR_MAGNITUDE_DIM = 2
+# The critic's goal progress group (GOAL_PROGRESS_KEY; each stage's ReferenceProgressObservation of the simulated
+# state): the palm's progress in distance and angle from a fixed 0.2 m / pi reference to the final tolerance. An actor
+# input from 09-20 (X4, then toward the episode's own curriculum band) to 12-08; since 10-28 (e88e11c50) its reference
+# is fixed, so it is a fixed rescale of goal_error_magnitude's distance and angle and told the actor nothing more (the
+# user 12-08: critic only).
 GOAL_PROGRESS_DIM = 2
+GOAL_PROGRESS_KEY = "goal_progress"
 FEEDFORWARD_COMMAND_DIM = len(SHARPA_JOINT_NAMES)
 FEEDFORWARD_COMMAND_KEY = "feedforward_command"
 OBJECT_INDEX_DIM = 1
 FINAL_GRASP_TARGET_DIM = 3 + 6 + len(SHARPA_JOINT_NAMES)
 FINAL_GRASP_TARGET_CONDITION_DIM = OBJECT_INDEX_DIM + FINAL_GRASP_TARGET_DIM
-STATE_OBSERVATION_DIM = PROPRIOCEPTION_DIM + OBJECT_POSE_IN_PALM_DIM + OBJECT_POSE_AGE_DIM
+STATE_OBSERVATION_DIM = PROPRIOCEPTION_DIM + OBJECT_POSE_IN_PALM_DIM
 POLICY_OBSERVATION_DIM = (
     STATE_OBSERVATION_DIM
     + GOAL_ERROR_DIM
     + FINAL_GRASP_TARGET_CONDITION_DIM
     + ABSOLUTE_ERROR_MAGNITUDE_DIM
 )
-POLICY_OBSERVATION_WITH_PROGRESS_DIM = POLICY_OBSERVATION_DIM + GOAL_PROGRESS_DIM
-# The policy group after its state block (goal error, target condition, magnitudes, progress), common to both robots.
-POLICY_TAIL_DIM = POLICY_OBSERVATION_WITH_PROGRESS_DIM - STATE_OBSERVATION_DIM
+# The policy group after its state block (goal error, target condition, magnitudes), common to both robots.
+POLICY_TAIL_DIM = POLICY_OBSERVATION_DIM - STATE_OBSERVATION_DIM
 # The FR3-mounted hand (AdjustOnTable): palm pose / twist in the FR3 base frame (15), the arm's joint positions,
 # velocities, target errors and executed command velocities (4 x 7), the hand's terms (66); then the object's pose in
-# the palm and in the base frame and the pose's age.
+# the palm and in the base frame.
 ARM_PROPRIOCEPTION_DIM = 15 + 4 * 7 + 3 * len(SHARPA_JOINT_NAMES)
 # The arm proprioception's executed arm velocity columns: the PC's limiter state, a command (computed from the latents and
 # the actor's own measured arm joints, core/control/arm_actions.py), not a sensor reading.
 ARM_EXECUTED_VELOCITY_COLUMNS = (15 + 3 * 7, 15 + 4 * 7)
 OBJECT_POSE_IN_BASE_DIM = 9
-ARM_STATE_OBSERVATION_DIM = (ARM_PROPRIOCEPTION_DIM + OBJECT_POSE_IN_PALM_DIM + OBJECT_POSE_IN_BASE_DIM
-                             + OBJECT_POSE_AGE_DIM)
+ARM_STATE_OBSERVATION_DIM = ARM_PROPRIOCEPTION_DIM + OBJECT_POSE_IN_PALM_DIM + OBJECT_POSE_IN_BASE_DIM
 POLICY_STATE_DIMS = (STATE_OBSERVATION_DIM, ARM_STATE_OBSERVATION_DIM)
 # Base-frame positions (palm, object) over PALM_POSITION_SCALE_M = 1 m, no offset (the running observation
 # normalization removes the constant part; user 11-20): no clamp over the reachable workspace.
@@ -478,26 +480,6 @@ class ObjectPoseInPalmObservation(ManagerTermBase):
         return observation
 
 
-class ObjectPoseAgeObservation(ManagerTermBase):
-    """The age of the object pose the actor reads (user 11-20, Codex design round 2), one column in seconds: the policy
-    time minus the exposure time of the estimator pose delivered to it, clipped to [0, 3] s (core/sensing/sensor_model.py
-    SensorModelAction.object_pose_age_s). A held pose keeps its original exposure stamp, a registration's pose carries
-    the stamp of the frame it was refined on, the reset's reading the reset's tick; a newly delivered pose's age is its
-    delivery delay plus the time since. The actor reads no loss bit. The term has no simulated-state variant: the critic's
-    copy of the policy group (``policy_true``) reads this same column, so it enters the critic once."""
-
-    feature_dim = OBJECT_POSE_AGE_DIM
-    COLUMNS = ("object_pose_age_s",)
-
-    def __init__(self, cfg: ObsTerm, env: ManagerBasedEnv) -> None:
-        super().__init__(cfg, env)
-        self._sensors = get_sensor_model(env)
-
-    def __call__(self, env: ManagerBasedEnv) -> torch.Tensor:
-        del env
-        return self._sensors.object_pose_age_s()
-
-
 class GoalErrorObservation(ManagerTermBase):
     feature_dim = GOAL_ERROR_DIM
 
@@ -656,10 +638,6 @@ class GoalErrorMagnitudeObservation(ManagerTermBase):
         return goal_error_magnitude(pos_error, rot_error, pos_reference_scale_m)
 
 
-def zero_goal_progress(env: ManagerBasedEnv) -> torch.Tensor:
-    return torch.zeros((env.num_envs, 2), device=env.device)
-
-
 class FeedforwardCommandObservation(ManagerTermBase):
     feature_dim = FEEDFORWARD_COMMAND_DIM
 
@@ -760,12 +738,9 @@ def true_policy_group(policy: ObsGroup) -> ObsGroup:
 class PolicyObservationCfg(ObsGroup):
     proprioception = ObsTerm(func=ProprioceptionObservation)
     object_pose_in_palm = ObsTerm(func=ObjectPoseInPalmObservation)
-    # The state block's last column: the delivered object pose's age [s].
-    object_pose_age = ObsTerm(func=ObjectPoseAgeObservation)
     goal_error = ObsTerm(func=GoalErrorObservation)
     target_condition = ObsTerm(func=TargetConditionObservation)
     goal_error_magnitude = ObsTerm(func=GoalErrorMagnitudeObservation)
-    goal_progress = ObsTerm(func=zero_goal_progress)
 
     def __post_init__(self) -> None:
         self.enable_corruption = False
@@ -777,9 +752,7 @@ __all__ = [
     "ARM_PROPRIOCEPTION_DIM",
     "ARM_STATE_OBSERVATION_DIM",
     "ArmProprioceptionObservation",
-    "OBJECT_POSE_AGE_DIM",
     "OBJECT_POSE_IN_BASE_DIM",
-    "ObjectPoseAgeObservation",
     "ObjectPoseInBaseObservation",
     "POLICY_STATE_DIMS",
     "POLICY_TAIL_DIM",
@@ -788,11 +761,12 @@ __all__ = [
     "FeedforwardCommandObservation",
     "FeedforwardCommandObservationCfg",
     "GOAL_ERROR_DIM",
+    "GOAL_PROGRESS_DIM",
+    "GOAL_PROGRESS_KEY",
     "GoalErrorMagnitudeObservation",
     "GoalErrorObservation",
     "ObjectPoseInPalmObservation",
     "POLICY_OBSERVATION_DIM",
-    "POLICY_OBSERVATION_WITH_PROGRESS_DIM",
     "PolicyBlockObservation",
     "PolicyBlockObservationCfg",
     "PolicyObservationCfg",
@@ -806,5 +780,4 @@ __all__ = [
     "rotation_error_6d",
     "stage_progress_from_error",
     "true_policy_group",
-    "zero_goal_progress",
 ]

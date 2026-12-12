@@ -4,15 +4,16 @@ from dataclasses import dataclass
 
 import torch
 
-ACTION_DISTRIBUTION_ID = "sqrt_gaussian"
+ACTION_DISTRIBUTION_ID = "clipped_scalar_gaussian"
 HAND_POSITION_DIM = 22
 HAND_FEEDFORWARD_DIM = 22
 
 
 @dataclass(frozen=True)
 class ActionLayout:
-    """One robot's latent action: the base commands' sqrt groups, then the hand's 22 joint-target and 22 feed-forward
-    increments (one-dimensional groups)."""
+    """One robot's latent action: the base commands' groups (the floating palm's two 3-D sqrt balls or the FR3 arm's seven
+    one-dimensional joint-speed requests), then the hand's 22 joint-target and 22 feed-forward increments (one-dimensional
+    groups). Every one-dimensional group is clipped (clip_command)."""
 
     name: str
     base_groups: tuple[int, ...]
@@ -78,8 +79,13 @@ def sqrt_normalize(vector: torch.Tensor) -> torch.Tensor:
     return scaled / denominator
 
 
-def feedforward_command(feedforward_latent: torch.Tensor) -> torch.Tensor:
-    return sqrt_normalize(feedforward_latent.unsqueeze(-1)).squeeze(-1)
+def clip_command(latent: torch.Tensor) -> torch.Tensor:
+    """The one-dimensional action map (12-11, replacing the sqrt map x / sqrt(1 + x^2)): a channel's unit command is its
+    latent clipped to [-1, 1], one full increment per step (the hand's angle s or torque Kp s, the arm's v_max dt) at
+    |x| >= 1. The one-dimensional channels are the hand's joint-target and feed-forward increments (a D2 actor's net
+    drive) and the FR3 arm's joint-speed requests; PPO scores the unclipped latent (rl_games). The floating palm's two
+    3-D groups keep the sqrt ball map (sqrt_normalize)."""
+    return latent.clamp(-1.0, 1.0)
 
 
 def _log_one_plus_squared_norm(vector: torch.Tensor) -> torch.Tensor:
@@ -94,22 +100,23 @@ def transform_actions(latent_actions: torch.Tensor) -> torch.Tensor:
     if width == 50:
         translation = sqrt_normalize(latent_actions[..., :3])
         rotation = sqrt_normalize(latent_actions[..., 3:6])
-        scalars = sqrt_normalize(latent_actions[..., 6:].unsqueeze(-1)).squeeze(-1)
-        return torch.cat((translation, rotation, scalars), dim=-1)
+        return torch.cat((translation, rotation, clip_command(latent_actions[..., 6:])), dim=-1)
     if width == 51:
-        return sqrt_normalize(latent_actions.unsqueeze(-1)).squeeze(-1)
+        return clip_command(latent_actions)
     raise ValueError("The grasp action map requires 50 (floating hand) or 51 (FR3 arm) latent dimensions.")
 
 
 def log_abs_det_jacobian(latent_actions: torch.Tensor) -> torch.Tensor:
+    """log|det| of the action map per action group: the floating palm's two 3-D sqrt balls; zero for the clipped
+    one-dimensional groups (their latent is scored unclipped)."""
     width = latent_actions.shape[-1]
     if width == 50:
         translation = -2.5 * _log_one_plus_squared_norm(latent_actions[..., :3])
         rotation = -2.5 * _log_one_plus_squared_norm(latent_actions[..., 3:6])
-        scalars = -1.5 * _log_one_plus_squared_norm(latent_actions[..., 6:].unsqueeze(-1))
+        scalars = torch.zeros_like(latent_actions[..., 6:])
         return torch.cat((translation.unsqueeze(-1), rotation.unsqueeze(-1), scalars), dim=-1)
     if width == 51:
-        return -1.5 * _log_one_plus_squared_norm(latent_actions.unsqueeze(-1))
+        return torch.zeros_like(latent_actions)
     raise ValueError("The grasp action map requires 50 (floating hand) or 51 (FR3 arm) latent dimensions.")
 
 
@@ -127,7 +134,7 @@ __all__ = [
     "FEEDFORWARD_ACTION_DIM",
     "HAND_FEEDFORWARD_DIM",
     "action_group_sizes",
-    "feedforward_command",
+    "clip_command",
     "log_abs_det_jacobian",
     "sqrt_normalize",
     "transform_actions",

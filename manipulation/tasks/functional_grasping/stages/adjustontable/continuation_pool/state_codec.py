@@ -9,7 +9,7 @@ from .state_pack import PACK_ROWS
 
 def as_tensor(value):
     return value if isinstance(value, torch.Tensor) else value.torch
-STATE_COLUMNS = (('object_pose', (7,)), ('object_velocity', (6,)), ('robot_pose', (7,)), ('robot_velocity', (6,)), ('joint_position', (29,)), ('joint_velocity', (29,)), ('tracker._final_target_hand_q', (22,)), ('tracker._final_target_palm_position_object', (3,)), ('tracker._final_target_palm_quaternion_object', (4,)), ('tracker._object_reset_position_w', (3,)), ('tracker._sampled_relative_object_height_m', ()), ('tracker._reference_lift_applied', ()), ('tracker._reference_valid', ()), ('tracker._target_object_indices', ()), ('tracker._target_hand_q', (22,)), ('tracker.current_contact_signature', (5,)), ('tracker.current_possession', ()), ('tracker.episode_initial_position_error_m', ()), ('tracker.episode_initial_rotation_error_rad', ()), ('tracker.first_contact_latched', ()), ('tracker.initial_object_z', ()), ('tracker.object_table_contact_after_prelift_time_s', ()), ('tracker.airborne_ready', ()), ('tracker.airborne_time_s', ()), ('tracker.post_lift_time_s', ()), ('tracker.target_hand_abs_error_rad', (22,)), ('tracker.current_finger_loads_n', (5,)), ('tracker.current_direction_score', (5,)), ('tracker.current_direction_valid', (5,)), ('tracker.current_side_realized', (5,)), ('tracker.reach_duration_run', ()), ('tracker.pad_reach_best', (2,)), ('lifecycle.approach_record_initialized', ()), ('lifecycle.best_contact_ready_quality', ()), ('lifecycle.best_grasp_confirmation_quality', ()), ('lifecycle.best_grasp_contact_steps', ()), ('lifecycle.best_grasp_stable_quality', ()), ('lifecycle.best_grasp_stable_steps', ()), ('lifecycle.best_hold_reward_quality', ()), ('lifecycle.best_hold_steps', ()), ('lifecycle.best_lift_quality', ()), ('lifecycle.best_other_finger_contact_quality', ()), ('lifecycle.best_pose_approach_quality', ()), ('lifecycle.best_position_approach_quality', ()), ('lifecycle.best_hand_quality', ()), ('lifecycle.best_prelift_hold_fraction', ()), ('lifecycle.best_target_quality', ()), ('lifecycle.best_thumb_contact_quality', ()), ('lifecycle.both_groups_touching', ()), ('lifecycle.contact_pose_quality', ()), ('lifecycle.contact_ready_latched', ()), ('lifecycle.contact_ready_steps_count', ()), ('lifecycle.current_lift_score', ()), ('lifecycle.drop_latched', ()), ('lifecycle.grasp_contact_steps', ()), ('lifecycle.grasp_established', ()), ('lifecycle.grasp_stable_latched', ()), ('lifecycle.grasp_stable_steps_count', ()), ('lifecycle.hold_steps', ()), ('lifecycle.lift_pose_quality', ()), ('lifecycle.lift_target_reached_latched', ()), ('lifecycle.object_contact_latched', ()), ('lifecycle.other_finger_touching', ()), ('lifecycle.phase', ()), ('lifecycle.physical_grasp_stable_latched', ()), ('lifecycle.pose_gate_latched', ()), ('lifecycle.pose_gate_release_counter', ()), ('lifecycle.pose_within_tolerance', ()), ('lifecycle.retention_loss_steps', ()), ('lifecycle.target_active_latched', ()), ('lifecycle.target_blend', ()), ('lifecycle.success_hold_steps_by_env', ()), ('lifecycle.target_pose_eligible', ()), ('lifecycle.prelift_latched', ()), ('lifecycle.prelift_steps_count', ()), ('lifecycle.target_record_initialized', ()), ('lifecycle.terminal_pose_eligible', ()), ('lifecycle.thumb_touching', ()), ('safety._table_was_contacting', ()), ('safety.excessive_object_contact_latched', ()), ('safety.object_peak_force_n', ()), ('safety.object_sustained_force_steps', ()), ('safety.severe_table_collision_latched', ()), ('safety.step_object_force_max_n', ()), ('safety.step_table_force_max_n', ()), ('safety.table_peak_force_n', ()), ('safety.table_sustained_force_steps', ()), ('manager._action', (51,)), ('manager._prev_action', (51,)), ('reward_thumb_contact_record._previous_best', ()), ('reward_finger_contact_record._previous_best', ()), ('reward_grasp_confirmation_record._previous_best', ()), ('reward_grasp_stability_record._previous_best', ()), ('arm.held_target', (7,)), ('arm.velocity', (7,)), ('arm.ramp_start', (7,)), ('arm.ramp_end', (7,)), ('arm.ramp_velocity', (7,)), ('arm.ramp_ticks', ()), ('hand._command_joint_limits', (22, 2)), ('hand_controller._command_initialized', ()), ('hand_controller._feedforward_effort', (22,)), ('hand_controller._joint_pos_target', (22,)), ('arm_filter.speed', (7,)), ('hand_filter.position', (22,)), ('hand_filter.feedforward', (22,)))
+STATE_COLUMNS = (('object_pose', (7,)), ('object_velocity', (6,)), ('robot_pose', (7,)), ('robot_velocity', (6,)), ('joint_position', (29,)), ('joint_velocity', (29,)), ('tracker._final_target_hand_q', (22,)), ('tracker._final_target_palm_position_object', (3,)), ('tracker._final_target_palm_quaternion_object', (4,)), ('tracker._object_reset_position_w', (3,)), ('tracker._sampled_relative_object_height_m', ()), ('tracker._reference_lift_applied', ()), ('tracker._reference_valid', ()), ('tracker._target_object_indices', ()), ('tracker._target_hand_q', (22,)), ('tracker.current_contact_signature', (5,)), ('tracker.current_possession', ()), ('tracker.episode_initial_position_error_m', ()), ('tracker.episode_initial_rotation_error_rad', ()), ('tracker.first_contact_latched', ()), ('tracker.initial_object_z', ()), ('tracker.object_table_contact_after_prelift_time_s', ()), ('tracker.airborne_ready', ()), ('tracker.airborne_time_s', ()), ('tracker.post_lift_time_s', ()), ('tracker.target_hand_abs_error_rad', (22,)), ('tracker.current_finger_loads_n', (5,)), ('tracker.current_direction_score', (5,)), ('tracker.current_direction_valid', (5,)), ('tracker.current_side_realized', (5,)), ('tracker.pad_reach_best', (2,)), ('lifecycle.approach_record_initialized', ()), ('lifecycle.best_contact_ready_quality', ()), ('lifecycle.best_grasp_confirmation_quality', ()), ('lifecycle.best_grasp_contact_steps', ()), ('lifecycle.best_grasp_stable_quality', ()), ('lifecycle.best_grasp_stable_steps', ()), ('lifecycle.best_hold_reward_quality', ()), ('lifecycle.best_hold_steps', ()), ('lifecycle.best_lift_quality', ()), ('lifecycle.best_other_finger_contact_quality', ()), ('lifecycle.best_pose_approach_quality', ()), ('lifecycle.best_position_approach_quality', ()), ('lifecycle.best_hand_quality', ()), ('lifecycle.best_prelift_hold_fraction', ()), ('lifecycle.best_target_quality', ()), ('lifecycle.best_thumb_contact_quality', ()), ('lifecycle.both_groups_touching', ()), ('lifecycle.contact_pose_quality', ()), ('lifecycle.contact_ready_latched', ()), ('lifecycle.contact_ready_steps_count', ()), ('lifecycle.current_lift_score', ()), ('lifecycle.drop_latched', ()), ('lifecycle.grasp_contact_steps', ()), ('lifecycle.grasp_established', ()), ('lifecycle.grasp_stable_latched', ()), ('lifecycle.grasp_stable_steps_count', ()), ('lifecycle.hold_steps', ()), ('lifecycle.lift_pose_quality', ()), ('lifecycle.lift_target_reached_latched', ()), ('lifecycle.object_contact_latched', ()), ('lifecycle.other_finger_touching', ()), ('lifecycle.phase', ()), ('lifecycle.physical_grasp_stable_latched', ()), ('lifecycle.pose_gate_latched', ()), ('lifecycle.pose_gate_release_counter', ()), ('lifecycle.pose_within_tolerance', ()), ('lifecycle.retention_loss_steps', ()), ('lifecycle.target_active_latched', ()), ('lifecycle.target_blend', ()), ('lifecycle.success_hold_steps_by_env', ()), ('lifecycle.target_pose_eligible', ()), ('lifecycle.prelift_latched', ()), ('lifecycle.prelift_steps_count', ()), ('lifecycle.target_record_initialized', ()), ('lifecycle.terminal_pose_eligible', ()), ('lifecycle.thumb_touching', ()), ('safety._table_was_contacting', ()), ('safety.excessive_object_contact_latched', ()), ('safety.object_peak_force_n', ()), ('safety.object_sustained_force_steps', ()), ('safety.severe_table_collision_latched', ()), ('safety.step_object_force_max_n', ()), ('safety.step_table_force_max_n', ()), ('safety.table_peak_force_n', ()), ('safety.table_sustained_force_steps', ()), ('manager._action', (51,)), ('manager._prev_action', (51,)), ('reward_thumb_contact_record._previous_best', ()), ('reward_finger_contact_record._previous_best', ()), ('reward_grasp_confirmation_record._previous_best', ()), ('reward_grasp_stability_record._previous_best', ()), ('arm.held_target', (7,)), ('arm.velocity', (7,)), ('arm.ramp_start', (7,)), ('arm.ramp_end', (7,)), ('arm.ramp_velocity', (7,)), ('arm.ramp_ticks', ()), ('hand._command_joint_limits', (22, 2)), ('hand_controller._command_initialized', ()), ('hand_controller._feedforward_effort', (22,)), ('hand_controller._joint_pos_target', (22,)), ('arm_filter.speed', (7,)), ('hand_filter.position', (22,)), ('hand_filter.feedforward', (22,)))
 # The stored episode's lift command (lift.LiftState): its H ``step_rise`` (drawn by the native ladder start; T = the
 # robot base's height - the stored robot root pose and table-height draw - + H) and link8's grasp height z_grasp
 # ``grasp_height`` (bound by the reset; the rise diagnostics); a restore installs both (restore_lift_command). The
@@ -32,7 +32,8 @@ EXCLUDED = EXCLUDED | frozenset(("tracker.episode_contact_required",))
 EXCLUDED = EXCLUDED | frozenset(("safety.cumulative_object_force_cost",))
 # The arm monitor's summed arm / bracket object force the backstop reads (written every physics tick).
 EXCLUDED = EXCLUDED | frozenset(("safety.arm_object_total",))
-# The latest tick's largest hand body object force (object_safety.py; the lift's put-back), written every physics tick.
+# The latest tick's largest hand body object force (object_safety.py; the lift's set-down edge), written every physics
+# tick.
 EXCLUDED = EXCLUDED | frozenset(("safety.hand_object_peak_n",))
 # The active band's tensors (the contact flags here, the limits, the level, the label and the hand shaping weights
 # below) follow the restored episode's start band (task_state.start_ladder, after the restore's write and forward);
@@ -42,12 +43,8 @@ EXCLUDED = EXCLUDED | frozenset(("tracker.episode_completion_contact",))
 # ids reach 6.3e8 (11-17, the restore bound a rounded id). The reset assigns the target before plan_reset draws a row
 # of that same target, and the pool keeps every row's target as an exact int64 (ContinuationStates.target).
 EXCLUDED = EXCLUDED | frozenset(("tracker.episode_goal_index",))
-# N8 (11-11): the stage >= 11 contact conditions are derived each tick from the stored loads, direction scores and their
-# validity (STATE_COLUMNS); never restored (until 11-22 also recomputed for a stored state's stage-11.0 gate).
-EXCLUDED = EXCLUDED | frozenset(("tracker.current_direction_possession", "tracker.current_same_side_active",
-                                 "tracker.current_same_side_passed"))
-# T: the preparation-band eligibility is recomputed from the restored pose each tick (like final_pose_eligible).
-EXCLUDED = EXCLUDED | frozenset(("tracker.preparation_pose_eligible",))
+# Until 12-02 also N8's stage >= 11 contact conditions (the direction possession, R) and T's preparation-band
+# eligibility, derived each tick and never restored; removed with C0 by the user.
 # The reference-contact term (K11 / N, 11-12; removed 11-23) never added a column: its ledgers lived in its own objects.
 # The FR3 joint drive's plant gains are a physics draw (core/scene/pd_gains.py), not a codec column: the DR line's
 # physics-draw registry (core/scene/physics_draws.py) installs the donor's draws at a restore.
@@ -59,20 +56,15 @@ EXCLUDED = EXCLUDED | frozenset(("tracker.target_node_way_m", "tracker.target_no
                                  "tracker.target_node_way_max_m", "tracker.target_node_angle_max_rad",
                                  "tracker.target_chain_value_m",
                                  "tracker.target_node_excess_max_m"))
-# The reference approach angle and the reference hand's signed height (the same launch) and the tick's seated and live
-# depths (the fused tick, refresh_seated at a restore) likewise.
+# The reference approach angle and the reference hand's signed height (the same launch) and the tick's effective depth
+# (the fused tick, refresh_seated at a restore) likewise.
 EXCLUDED = EXCLUDED | frozenset(("tracker.target_approach_angle_rad", "tracker.target_reference_height_m",
-                                 "tracker.target_seated_depth_m", "tracker.target_reference_depth_m",
                                  "tracker.target_effective_depth_m"))
-# A native start's eight staged values (published by the tracker reset; a restore never stages them).
+# A native start's six staged values (published by the tracker reset; a restore never stages them).
 EXCLUDED = EXCLUDED | frozenset(("tracker._start_values", "tracker._start_values_pending"))
 # A0's thumb-pad pair of the latest tick (layout T, the user 11-30): the palmar walk recomputes it every tick from the
 # restored physics, and the ladder's interval restarts at a restore.
 EXCLUDED = EXCLUDED | frozenset(("tracker.current_pad_pair",))
-# The switch hold's run (v28, Codex round 5): it mirrors the switch's count, which restarts at a restore with every
-# ladder count - a stored donor run let a restored h = 0 episode splice two holds and pay one it never held; 0 at the
-# reset (its best is no column since v29: the hold's two-way level installs from the clock).
-EXCLUDED = EXCLUDED | frozenset(("tracker.reference_hold_run",))
 # The gate nodes' own band limits (11-24, next to the palm's) follow the restored episode's start band.
 EXCLUDED = EXCLUDED | frozenset(("tracker.episode_node_position_tolerance_m", "tracker.episode_node_rotation_tolerance_rad"))
 # The target metrics' full validity (the ladder's geometric bands) is recomputed from the restored pose each tick.
@@ -93,9 +85,7 @@ EXCLUDED = EXCLUDED | frozenset(("tracker.episode_shape", "tracker.episode_coupl
                                  "tracker.target_palm6_error_m"))
 # C1's other row bindings and diagnostics: the recall / K length and the follower times of the current row (rebound by
 # start_ladder), the wrist's distance (recomputed each tick; the palm error itself on the wrist arm). The best-so-far
-# ledger (tracker.best_progress, best_progress.py) is a plain object, never stored: a restore installs its bests - the
-# duration quantities' levels from their restored clocks (v29; tracker.reach_duration_run a column, the switch hold's
-# restarting at 0).
+# ledger (tracker.best_progress, best_progress.py) is a plain object, never stored: a restore installs its bests.
 EXCLUDED = EXCLUDED | frozenset(("tracker.episode_recall_length_m", "tracker.target_wrist_position_error_m"))
 # Zeroed at a restore: the coupling log's previous q (the memory is cleared too).
 REBASED = REBASED + ("tracker.memory_q_previous",)
@@ -104,6 +94,8 @@ REBASED = REBASED + ("safety.table_force_ema_n",)
 # TargetSet schema 4 (11-26): the episode target's rest up axis and height, set by the reset from the drawn target - a
 # restore replays a state of that same target, so they are already its; never stored.
 EXCLUDED = EXCLUDED | frozenset(("tracker._object_rest_up_axis_object", "tracker._object_rest_height_m"))
+# The arm's windup / limit discard (12-11): recomputed by every control step.
+EXCLUDED = EXCLUDED | frozenset(("arm.discard_steps",))
 EXCLUDED_GROUPS = frozenset()
 # A pool frame's stored errors (ContinuationStateCodec.errors): the palm position [m] and rotation [rad] at the wrist,
 # the worst pad's way [m] and angle [rad], the palm's six-point error m6 [m] (PLAN_C_v2 section 6; appendix R2 (8)).
@@ -136,12 +128,12 @@ class ContinuationStateCodec:
     # with the reference table and the stored object orientation; the restored recall baseline) and the preceding
     # completed interval's H with its valid bit (the table-unloading ledger's restored baseline).
     # v6 (exp/side-lift-20261115): + the per-finger side-realized bits next to the direction data (every arm), so a stored
-    # state's gates count the same witnesses as the live ones and a restore installs them (stored_possession,
-    # stored_preparation_contact).
+    # state's gates count the same witnesses as the live ones and a restore installs them (stored_possession; until
+    # 12-02 also stored_preparation_contact).
     # exp/hz60-baseline-scale1000-20261117 numbered its own v5 (11-17): without tracker.episode_goal_index (the pool's
     # exact target column carries the identity).
     # v7 (the merge of both, 11-17): v6's direction / H / side-realized columns without tracker.episode_goal_index; the
-    # stored-state gates take each row's exact int64 target (stored_possession, stored_preparation_contact).
+    # stored-state gates take each row's exact int64 target (stored_possession).
     # v8 (11-18, feat/dr-additions-20261120): without the episode hand reference (the target's frozen open-hand
     # reference, hand_reference).
     # v8 (11-19, feat/fr3-arm-20261119): the FR3-mounted hand: 29 joints, 51 latent actions, the arm's held target and
@@ -211,7 +203,14 @@ class ContinuationStateCodec:
     # v31 (12-01, exp/fr3-implicit-pd-20261201): without the controller's commanded torque (``arm.torque``, the
     # torque-rate limiter's state): the arm is PhysX's implicit joint PD on the ramp's targets, which the restored ramp
     # gives.
-    VERSION = 31
+    # v32 (12-02, the reachability rows and guidance removed): without the reachability duration's clock
+    # (``tracker.reach_duration_run``); layout T has 18 rows (a donor h of the 28-row layout means another row).
+    # v33 (12-02, C0 / C / P, the direction condition and R removed): the same columns; the snapshot identity no longer
+    # records R's angle, and the pool takes no frame from B10's confirmation on (a v32 pool may hold lift-row frames
+    # bound before C).
+    # v34 (12-07, ladder A restored): the same columns; layout T has 28 rows again (a donor h of the 18-row layout
+    # means another row).
+    VERSION = 34
 
     def __init__(self, env):
         self.env = env
@@ -437,17 +436,17 @@ class ContinuationStateCodec:
         return torch.where(self.tracker.side_witness_mask(level), realized.reshape(shape), identity.reshape(shape))
 
     def state_dict(self):
-        # The stored direction data mean something only with the reference table they were scored against and R's
-        # angle: both are part of the snapshot layout's identity (the table: the TargetSet's, a448410). The stored
-        # side-realized bits (v6) likewise with the side test's offset and cone angle.
+        # The stored direction data mean something only with the reference table they were scored against: part of the
+        # snapshot layout's identity (the table: the TargetSet's, a448410). The stored side-realized bits (v6) likewise
+        # with the side test's offset and cone angle.
         from manipulation.tasks.functional_grasping.core.sensing.reference_direction import (
-            REFERENCE_SIDE_CONE_RAD, REFERENCE_SIDE_OFFSET_M, SAME_SIDE_ANGLE_RAD)
+            REFERENCE_SIDE_CONE_RAD, REFERENCE_SIDE_OFFSET_M)
         from manipulation.tasks.functional_grasping.core.targets.reference_contacts import read_reference_table
 
         table_sha256 = read_reference_table(self.env.cfg.events.reset_scene.params["target_set_path"])[1]
         return dict(version=self.VERSION, layout=self.layout, width=self.width,
-                    reference_table_sha256=table_sha256, same_side_angle_rad=SAME_SIDE_ANGLE_RAD,
-                    reference_side_offset_m=REFERENCE_SIDE_OFFSET_M, reference_side_cone_rad=REFERENCE_SIDE_CONE_RAD)
+                    reference_table_sha256=table_sha256, reference_side_offset_m=REFERENCE_SIDE_OFFSET_M,
+                    reference_side_cone_rad=REFERENCE_SIDE_CONE_RAD)
 
     def validate_state_dict(self, state):
         if state != self.state_dict():

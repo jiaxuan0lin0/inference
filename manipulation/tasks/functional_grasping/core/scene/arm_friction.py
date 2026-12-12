@@ -20,7 +20,7 @@ coefficient, Isaac Lab's write_joint_friction_coefficient_to_sim_index), a model
 written once at startup and by playback's restore, never at a reset. ``friction_nm`` (N, 7) holds the draws, one tensor.
 A continuation-pool restore installs the stored episode's friction in the restoring environment (core/scene/
 physics_draws.py: the articulation's device copies, then PhysX from host copies within the restore's one host
-transfer), which keeps it for its later episodes.
+transfer) for the restored episode only: the environment's next native episode gets its own back (physics_draws.revert).
 Neither the actor nor the critic reads them; the hand's joints are unchanged.
 """
 
@@ -117,7 +117,7 @@ def arm_friction_contract(env_cfg) -> dict | None:
     return {"ranges_nm": [list(pair) for pair in event.params["ranges_nm"]], "model": "coulomb_static_equals_dynamic",
             "viscous": 0.0, "distribution": "uniform_independent_per_joint", "schedule": "per_env_startup",
             "nominal_nm": list(FR3_FRICTION_NM), "critic_context": None, "playback": "nominal",
-            "continuation_restore": "the_stored_episodes_friction_kept_by_the_environment"}
+            "continuation_restore": "the_stored_episodes_friction_for_the_restored_episode_then_the_environments_own"}
 
 
 def restore_nominal_arm_friction(env: ManagerBasedEnv) -> None:

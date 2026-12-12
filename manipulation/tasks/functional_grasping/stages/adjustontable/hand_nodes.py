@@ -282,7 +282,7 @@ def hand_node_terms(
     the shared palm-frame points, the grasps' object-frame points (grasp g's at ``grasp_start[g]`` ..
     ``grasp_start[g + 1]``) and the table top ``origins[n, 2] + table_height`` (the environment origins (envs, 3)). The
     approach angle (``approach_angle``, reference_depth.reference_approach_angle of the row's object-frame approach
-    direction ``approach``; the best-so-far approach excess; until 11-27 also the reference-reachable row's cone)."""
+    direction ``approach``; the two-way approach excess; until 11-27 also the reference-reachable row's cone)."""
     n = wp.tid()
     slot = _target_slot(targets, goal[n])
     oq = wp.quat(objects[n, 3], objects[n, 4], objects[n, 5], objects[n, 6])
@@ -587,8 +587,8 @@ class HandNodeWay:
         self.slot_grasp = device_tensor(points.slot_grasp, torch.int32)
         self.reference_palm_position = device_tensor(points.palm_position)
         self.reference_palm_quaternion = device_tensor(points.palm_quaternion)
-        # The reference approach direction per target row in the object frame (reference_depth.approach_axis_palm by
-        # the reference palm rotation, at load).
+        # The reference approach direction per target row in the object frame (reference_depth.approach_axis_palm by the
+        # reference palm rotation, at load).
         self.reference_approach = device_tensor(points.approach)
         # The seated exposure's points (seated_exposure.py, arm 3): the palm / bracket / link7 subsample in the palm
         # frame and per grasp the five fingers' subsamples in the object frame (grasp g, finger f at (g * 5 + f) * P).

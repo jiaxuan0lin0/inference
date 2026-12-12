@@ -1,10 +1,11 @@
 """The balanced failure tail's per-step ladder bookkeeping as one Warp kernel (core/mdp/balanced_failure.py).
 
 Per environment and control step (after the termination terms; the ladder's end-of-step snapshot ``tracker.ladder`` is
-this step's): the first step of the episode with a paid row is latched; an ending leader episode that failed adds its
-tail and its latched rate to its own environment's row (no atomics: summed once per update); an ending leader episode of
-a native hover start adds 1 to the columns of its start-update cohort it belongs to (TailColumns: the layout's K rows).
-The cohort counts are integers in float32: exact and order-free under atomic adds up to 2^24 per entry.
+this step's): the first step of the episode with a paid row is latched; an ending episode of a SAPG block's training
+lane (``block`` >= 0; the smoothness lanes carry -1) that failed adds its tail and its latched rate to its own
+environment's row (no atomics: summed per block once per update); one of a native hover start adds 1 to the columns of
+its block's start-update cohort (TailColumns: the layout's K rows). The cohort counts are integers in float32: exact
+and order-free under atomic adds up to 2^24 per entry.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ class TailColumns:
 @wp.kernel
 def _ladder_tail_counts(
     done: wp.array(dtype=wp.bool),
-    leader: wp.array(dtype=wp.bool),
+    block: wp.array(dtype=wp.int64),
     source: wp.array(dtype=wp.int64),
     confirmed: wp.array(dtype=wp.int64),
     start_row: wp.array(dtype=wp.int64),
@@ -72,14 +73,14 @@ def _ladder_tail_counts(
     failed_by_row: int,
     failed_by_time: int,
     first_paid: wp.array(dtype=wp.int64),
-    cohorts: wp.array2d(dtype=float),
+    cohorts: wp.array3d(dtype=float),
     failures: wp.array2d(dtype=float),
 ):
     n = wp.tid()
     earned = paid[n] > wp.int64(0)
     if earned and first_paid[n] < wp.int64(0):
         first_paid[n] = elapsed[n]
-    if not (done[n] and leader[n]):
+    if not done[n] or block[n] < wp.int64(0):
         return
     if failure[n]:
         failures[n, 0] = failures[n, 0] - tail[n]
@@ -88,16 +89,17 @@ def _ladder_tail_counts(
     if source[n] != native_hover:
         return
     slot = int(start_update[n] % cohort_slots)
+    b = int(block[n])
     failed = ended_failed[n]
-    wp.atomic_add(cohorts, slot, STARTS, 1.0)
+    wp.atomic_add(cohorts, slot, b, STARTS, 1.0)
     if earned and not failed:
-        wp.atomic_add(cohorts, slot, NUMERATOR, 1.0)
+        wp.atomic_add(cohorts, slot, b, NUMERATOR, 1.0)
     if earned:
-        wp.atomic_add(cohorts, slot, EARNED, 1.0)
+        wp.atomic_add(cohorts, slot, b, EARNED, 1.0)
     if confirmed[n] >= final_hold_row:
-        wp.atomic_add(cohorts, slot, FINAL_HOLD, 1.0)
+        wp.atomic_add(cohorts, slot, b, FINAL_HOLD, 1.0)
     if final[n]:
-        wp.atomic_add(cohorts, slot, FINAL, 1.0)
+        wp.atomic_add(cohorts, slot, b, FINAL, 1.0)
     if not earned:
         return
     start = wp.clamp(int(start_row[n]), 0, rows)
@@ -107,24 +109,25 @@ def _ladder_tail_counts(
     for k in range(rows):
         if ((mask >> wp.int64(k)) & wp.int64(1)) != wp.int64(0):
             highest = k
-    wp.atomic_add(cohorts, slot, earned_by_start + start, 1.0)
-    wp.atomic_add(cohorts, slot, earned_by_row + highest, 1.0)
+    wp.atomic_add(cohorts, slot, b, earned_by_start + start, 1.0)
+    wp.atomic_add(cohorts, slot, b, earned_by_row + highest, 1.0)
     if not failed:
         return
-    wp.atomic_add(cohorts, slot, EARNED_FAILED, 1.0)
-    wp.atomic_add(cohorts, slot, failed_by_start + start, 1.0)
-    wp.atomic_add(cohorts, slot, failed_by_row + highest, 1.0)
+    wp.atomic_add(cohorts, slot, b, EARNED_FAILED, 1.0)
+    wp.atomic_add(cohorts, slot, b, failed_by_start + start, 1.0)
+    wp.atomic_add(cohorts, slot, b, failed_by_row + highest, 1.0)
     waited = elapsed[n] - first_paid[n]
     time_bin = int(0)
     for edge in range(time_edges.shape[0]):
         if waited >= time_edges[edge]:
             time_bin = edge + 1
-    wp.atomic_add(cohorts, slot, failed_by_time + time_bin, 1.0)
+    wp.atomic_add(cohorts, slot, b, failed_by_time + time_bin, 1.0)
 
 
 class LadderTailCounts:
     """The kernel over every environment (CachedLaunch on CUDA, ``wp.launch`` on CPU) for a layout of ``rows`` = K rows
-    with the final-hold row ``final_hold_row`` (1-based)."""
+    with the final-hold row ``final_hold_row`` (1-based): ``cohorts`` is (cohort slots, blocks, TailColumns.count),
+    ``block`` every environment's statistics block (-1 outside every block)."""
 
     def __init__(self, device: torch.device | str, step_dt: float, rows: int, final_hold_row: int) -> None:
         self.device = torch.device(device)
@@ -137,11 +140,11 @@ class LadderTailCounts:
         self.time_edges = torch.tensor(steps, dtype=torch.long, device=self.device)
         self._launch = CachedLaunch(_ladder_tail_counts, self.device) if self.device.type == "cuda" else None
 
-    def __call__(self, *, done, leader, source, confirmed, start, paid, paid_mask, final, ended_failed, failure,
+    def __call__(self, *, done, block, source, confirmed, start, paid, paid_mask, final, ended_failed, failure,
                  elapsed, start_update, tail, kappa, native_hover: int, cohort_slots: int, first_paid, cohorts,
                  failures) -> None:
         columns = self.columns
-        args = (done, leader, source, confirmed, start, paid, paid_mask, final, ended_failed, failure, elapsed,
+        args = (done, block, source, confirmed, start, paid, paid_mask, final, ended_failed, failure, elapsed,
                 start_update, tail, kappa, self.time_edges, int(native_hover), int(cohort_slots), columns.rows,
                 self.final_hold_row, columns.earned_by_start, columns.failed_by_start, columns.earned_by_row,
                 columns.failed_by_row, columns.failed_by_time, first_paid, cohorts, failures)

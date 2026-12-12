@@ -1,7 +1,7 @@
 """The right Sharpa Wave hand (MIT mode) on a Franka FR3 through the 90-degree L-bracket.
 
-The composed asset (the mount's, fr3_sharpa_geometry.HAND_MOUNT.usd: assets/fr3_sharpa/fr3_sharpa_arm.usda for the default
-no-tie-ears adapter; built by scripts/functional_grasping/build_fr3_sharpa_asset.py)
+The composed asset (the mount's, fr3_sharpa_geometry.HAND_MOUNT.usd: for the default V3 AxialNut adapter
+assets/fr3_sharpa/fr3_sharpa_arm_v3_axialnut.usda; built by scripts/functional_grasping/build_fr3_sharpa_asset.py)
 keeps every hand joint, MIT gain, collider, material and body name of the floating asset (FLOATING_SHARPA_RUBBER_USD_PATH)
 and replaces the six virtual base joints by the FR3's seven. The hand's actuator, contact offsets and articulation
 solver settings are the floating configuration's.

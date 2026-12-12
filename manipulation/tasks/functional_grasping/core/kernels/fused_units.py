@@ -46,7 +46,6 @@ one job on one GPU of a compute node (srun from the login node only submits it):
           tests/functional_grasping/adjustontable/test_lift_tick_kernel.py \
           tests/functional_grasping/adjustontable/test_tick_potential_kernel.py \
           tests/functional_grasping/adjustontable/test_target_metrics_kernel.py \
-          tests/functional_grasping/adjustontable/test_preparation_record_kernel.py \
           tests/functional_grasping/adjustontable/test_tick_reference_possession.py
 
    They replay ``<records>/current`` (``FG_FUSED_UNIT_RECORDS`` / ``TICK_CAPTURE_DIR`` choose other record sets): every

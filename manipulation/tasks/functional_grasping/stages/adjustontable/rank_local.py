@@ -250,7 +250,7 @@ class LocalLadderTaskState:
                 digest(tuple(cfg.object_keys)), int(layout["max_local_targets"]), digest(grasps),
                 digest(tuple(sampler.row_labels)),
                 digest(sorted(pool.ladder_identity.items())), digest(runner.metric_schema()),
-                digest(runner.save_schedule()), digest(runner._advantage_scale.parameter_digest()),
+                digest(runner.save_schedule()), digest("none" if runner._advantage_scale is None else runner._advantage_scale.parameter_digest()),
                 digest(json.dumps(runner._contract, sort_keys=True)),
                 digest(json.dumps({"algorithm": runner.cfg["algorithm"], "steps": runner.cfg["num_steps_per_env"]},
                                   sort_keys=True)))

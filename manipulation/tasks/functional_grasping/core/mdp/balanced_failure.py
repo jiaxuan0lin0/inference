@@ -10,20 +10,29 @@ A failure ending (any non-time-out termination except ``success``; a failure win
 
     -kappa_e * dt * sum_{k=1..H-t} gamma^k
 
-to its terminal transition, with the episode's rate ``kappa_e = g * [c_hat - delta]_+`` latched at its reset:
+to its terminal transition, with the episode's rate ``kappa_e = kappa_b`` of its environment's SAPG block ``b``
+latched at its reset, ``kappa_b = g_b * [c_hat_b - delta]_+``. Every block keeps its own schedule (user 12-03:
+"改成各算各的"; until then the leader's statistics set one rate for every block, and in aot_fr3_T5_nt_straight_4g the
+leader's rising waiting cost drove kappa from 0 to 0.89 while the leader collapsed): its statistics come from its own
+training lanes' episodes, and every environment pays its block's rate - the smoothness lanes
+(core/rl/smoothness_lanes.py), which act with their own block's id, pay their block's and feed no block. Without SAPG
+every training lane is one block.
 
-- ``c_hat`` [1/s]: the waiting path's cost rate - an EMA over the completed time-out episodes (neither failure nor
-  success) of the SAPG leader's stochastic training lanes of ``c_i = sum_j gamma^(j-1) cost_ij / (dt sum_j gamma^(j-1))``
-  (cost_ij = minus the weighted per-step reward of the ``*_cost`` terms); per update the counts-weighted EMA
-  ``A = beta A + (1 - beta) sum_i c_i``, ``B = beta B + (1 - beta) n``, ``beta = 2^(-1/20)``; ``c_hat = A / B`` is
-  published only with >= 32 time-outs in the last 20 updates (else held), initially 1.6/s (the 6cb2def waiting path).
-- ``delta = 5 (1 - gamma) / (dt gamma)``: the failure pays its -5 earlier than the time-out.
-- ``g``: a monotone ramp 0 -> 1 on the leader's success share ``S`` over start cohorts of HOVER-start episodes - near
+- ``c_hat_b`` [1/s]: block b's waiting path's cost rate - an EMA over its completed time-out episodes (neither failure
+  nor success) of ``c_i = sum_j gamma^(j-1) cost_ij / (dt sum_j gamma^(j-1))`` (cost_ij = minus the weighted per-step
+  reward of the ``*_cost`` terms); per update the counts-weighted EMA ``A = beta A + (1 - beta) sum_i c_i``,
+  ``B = beta B + (1 - beta) n``, ``beta = 2^(-1/20)``; ``c_hat_b = A / B`` is published only with >= 32 of the block's
+  time-outs in the last 20 updates (else held), initially 1.6/s (the 6cb2def waiting path).
+- ``delta`` [1/s]: the waiting cost rate the surcharge starts above, the term's param ``delta`` (each stage's config).
+  ``early_failure_rate`` = 5 (1 - gamma) / (dt gamma) (0.6012/s at 60 Hz) is the rate at which a failure paying its -5
+  earlier than the time-out breaks even - Contact's delta; AdjustOnTable's is 0.49/s (user 12-11, option C: without
+  the hand over-limit cost's range parts, removed with the clip map, its c_hat stayed below 0.6012).
+- ``g_b``: a monotone ramp 0 -> 1 on block b's success share ``S_b`` over start cohorts of HOVER-start episodes - near
   (wrap) starts and continuation-pool restores are not counted (user 11-11, like the promotion and the Contact stop:
   in drfull_v3 the near starts carried ``S`` to g = 1 while hover starts were at .73 and the hover episodes turned to
   waiting) - grouped by their start update and counted once all of them ended (H steps later),
-  ``S = EMA(successes) / EMA(starts)`` with the same beta; ``h(S) = clip((S - 0.2) / 0.4, 0, 1)``,
-  ``g += min(0.01, [h(S) - g]_+)`` per update. A stage whose reset draws neither kind counts every episode.
+  ``S_b = EMA(successes) / EMA(starts)`` with the same beta; ``h(S) = clip((S - 0.2) / 0.4, 0, 1)``,
+  ``g_b += min(0.01, [h(S_b) - g_b]_+)`` per update. A stage whose reset draws neither kind counts every episode.
   With the in-episode ladder (AdjustOnTable plan B, logs/analysis/fr3_ladder_20261125/PLAN_B_DESIGN.md A7; plan C,
   PLAN_C_v2.md 4.5: a stage whose task state keeps the ladder's end-of-step snapshot ``tracker.ladder`` over its
   layout's K rows) S's numerator is the cohort's episodes that paid a row (``ended_paid > 0``, the paid count) and did
@@ -32,15 +41,20 @@ to its terminal transition, with the episode's rate ``kappa_e = g * [c_hat - del
   the numerator. Alongside (same cohorts, same EMAs, logged only): S_any (paid a row), S_final_hold (the final-hold row
   confirmed), S_final (the strict row), P(failed | paid) overall, by the start row h0, by the highest PAID row
   (``ended_paid_mask``), and the share of those failures by the time from the first paid row to the failure, and per
-  update the mean tail and latched kappa of the leader's failures. ``c_hat`` is unchanged (pure time-outs).
+  update the mean tail and latched kappa of the block's failures. ``c_hat`` is unchanged (pure time-outs).
 
 Early, ``g = 0`` keeps the crash-driven exploration; once most targets succeed a dive costs about what waiting would.
-The statistics are pooled across ranks (one all-reduce and one host transfer per update); the tail applies to every
-block. Updates are ``update_steps`` environment steps (the PPO rollout length). The term returns ``delta_r / dt`` at
-weight 1. Horizon: ``H = max_episode_length`` (plan B removed AdjustOnTable's stage 0, the only episodes shorter than
-their environment's).
+The statistics of every block are pooled across ranks (one all-reduce of a vector over the blocks and one host transfer
+per update; the schedule itself is updated on the device). Updates are ``update_steps`` environment steps (the PPO
+rollout length). The term returns ``delta_r / dt`` at weight 1. Horizon: ``H = max_episode_length`` (plan B removed
+AdjustOnTable's stage 0, the only episodes shorter than their environment's).
+Logs (``Metrics/balanced_failure/``): ``g``, ``cost_rate``, ``kappa``, ``success_share`` and ``time_outs_20`` of every
+block (suffix ``_block<b>``; with the ladder also its share diagnostics, failure tail and failure kappa); ``g``,
+``cost_rate`` and ``kappa`` without a suffix are the means over the training lanes (each block weighted by its lanes),
+the other names without a suffix are the leader's (the last block), as before the per-block schedule.
 Pilot limitation: the schedule state (g, c_hat, EMAs, cohorts) is not checkpointed; a resume restarts it from the
-params ``initial_g`` / ``initial_cost_rate`` (defaults 0 and 1.6/s), set to the logged values when continuing a run.
+params ``initial_g`` / ``initial_cost_rate`` (defaults 0 and 1.6/s; a number for every block or one value per block),
+set to the logged per-block values when continuing a run.
 
 11-13: exp/sapg-hover-ramp-20261113 carries a8401e6's hover-start rule (feat/domain-randomization-20261110) onto the new
 SAPG recipe line; logs/analysis/kl_collapse_20261111/codex_dialog/CLAUDE_ANALYSIS.md sections 67 and 70 re-derived its
@@ -53,6 +67,7 @@ ladder's snapshot names the start kind (``ended_source``), the same kinds as the
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from types import SimpleNamespace
 
 import torch
@@ -61,6 +76,7 @@ from isaaclab.managers import ManagerTermBase, RewardTermCfg
 from manipulation.tensor_rows import fill_rows, row_index
 
 from ..constants import DISCOUNT
+from ..rl.sapg import POLICY_BLOCK_GROUP
 from ..rl.smoothness_lanes import training_lanes
 from ..targets.target_sampling import LADDER_START_SOURCE_NATIVE_HOVER
 from ..task_state.tracker import get_task_state
@@ -74,6 +90,11 @@ HALF_LIFE_UPDATES = 20
 MIN_TIME_OUTS = 32
 RAMP = (0.20, 0.60)
 RAMP_STEP = 0.01
+LOG_PREFIX = "Metrics/balanced_failure/"
+# The per-block schedule values logged with a ``_block<b>`` suffix, in the order of the schedule's log rows.
+BLOCK_LOG_NAMES = ("g", "cost_rate", "kappa", "success_share", "time_outs_20")
+# The ones logged without a suffix as the means over the training lanes (the other names: the leader's).
+LANE_MEAN_LOG_NAMES = ("g", "cost_rate", "kappa")
 
 
 def early_failure_rate(gamma: float, dt: float, penalty: float = FAILURE_PENALTY) -> float:
@@ -85,13 +106,20 @@ def early_failure_rate(gamma: float, dt: float, penalty: float = FAILURE_PENALTY
     return penalty * (1.0 - gamma) / (dt * gamma)
 
 
-def ramp_target(success_share: float) -> float:
+def ramp_target(success_share: torch.Tensor) -> torch.Tensor:
+    """g's target ``h(S) = clip((S - 0.2) / 0.4, 0, 1)`` of every block's success share."""
     low, high = RAMP
-    return min(max((success_share - low) / (high - low), 0.0), 1.0)
+    return ((success_share - low) / (high - low)).clamp(0.0, 1.0)
+
+
+def policy_blocks(env) -> int:
+    """The number of SAPG blocks: the policy block observation's ``blocks`` (core/mdp/observations.py), 1 without it."""
+    group = getattr(getattr(env.cfg, "observations", None), POLICY_BLOCK_GROUP, None)
+    return 1 if group is None else int(group.block.params["blocks"])
 
 
 class BalancedFailureTail(ManagerTermBase):
-    """Reward term ``balanced_failure_tail`` (weight 1, params ``update_steps``)."""
+    """Reward term ``balanced_failure_tail`` (weight 1, params ``update_steps`` and ``delta`` [1/s])."""
 
     def __init__(self, cfg: RewardTermCfg, env) -> None:
         super().__init__(cfg, env)
@@ -102,14 +130,18 @@ class BalancedFailureTail(ManagerTermBase):
         self.update_steps = int(cfg.params["update_steps"])
         self.horizon = int(env.max_episode_length)
         self.dt = float(env.step_dt)
-        self.delta = early_failure_rate(DISCOUNT, self.dt)
+        self.delta = float(cfg.params["delta"])
+        if not (math.isfinite(self.delta) and self.delta >= 0.0):
+            raise ValueError("balanced_failure_tail's delta must be a finite cost rate >= 0 [1/s].")
         self.beta = 2.0 ** (-1.0 / HALF_LIFE_UPDATES)
+        self.blocks = policy_blocks(env)
         self.failure_names = failure_termination_names(env.termination_manager)
         self.time_out_names = tuple(name for name in env.termination_manager.active_terms
                                     if env.termination_manager.get_term_cfg(name).time_out)
         # Constants (the _fixed prefix keeps them out of continuation snapshots).
         self._fixed_unit_tail = discounted_tail_table(self.horizon, self.dt, DISCOUNT, 1.0, device=env.device)
         self._fixed_discount_powers = DISCOUNT ** torch.arange(self.horizon + 1, device=env.device, dtype=torch.float32)
+        self._fixed_block_ids = torch.arange(self.blocks, device=env.device)
         # Cohorts: an episode starting in update b has ended by the end of update b + ceil(H / update_steps).
         self.cohort_delay = math.ceil(self.horizon / self.update_steps) + 1
         self.cohort_slots = self.cohort_delay + 2
@@ -124,34 +156,51 @@ class BalancedFailureTail(ManagerTermBase):
             self._ladder_counts = cohort.LadderTailCounts(env.device, float(env.step_dt), layout.K,
                                                           layout.final_hold_row)
             self._ladder_labels = layout.labels()
-        # Per-environment episode state and the global schedule, in plain objects (not continuation state).
+        # Per-environment episode state and the per-block schedule, in plain objects (not continuation state).
         self.episodes = SimpleNamespace(kappa=torch.zeros(n, device=env.device),
                                         start_update=torch.zeros(n, dtype=torch.long, device=env.device),
                                         cost_num=torch.zeros(n, device=env.device),
                                         cost_den=torch.zeros(n, device=env.device),
                                         first_paid=torch.full((n,), -1, dtype=torch.long, device=env.device))
-        initial_g = float(cfg.params.get("initial_g", 0.0))
-        if not 0.0 <= initial_g <= 1.0:
+        initial_g = self._block_values(cfg.params.get("initial_g", 0.0), "initial_g")
+        if not bool(((initial_g >= 0.0) & (initial_g <= 1.0)).all()):
             raise ValueError("initial_g must lie in [0, 1].")
         columns = self._ladder_counts.columns.count if self._ladder is not None else 2
-        self.schedule = SimpleNamespace(g=initial_g, cost_rate=float(cfg.params.get("initial_cost_rate", INITIAL_COST_RATE)),
-                                        cost_a=0.0, cost_b=0.0,
-                                        success_a=0.0, success_b=0.0, success_share=0.0,
-                                        time_out_window=[0.0] * HALF_LIFE_UPDATES, update=0, steps=0,
-                                        # The ladder diagnostics' EMAs (cohort columns 2..) and the last update's
-                                        # mean failure tail and latched kappa.
-                                        ladder_a=[0.0] * (columns - 2), failure_tail=0.0, failure_kappa=0.0)
-        # (numerator, starts[, ladder columns]) per start update; this update's (time-out cost sum, time-out count);
-        # with the ladder each environment's (tail, latched kappa, count) sums of its leader failures this update.
-        self.counters = SimpleNamespace(cohorts=torch.zeros(self.cohort_slots, columns, device=env.device),
-                                        pending=torch.zeros(2, device=env.device),
+        blocks = self._block_values(0.0, "")
+        # Every field a float64 tensor over the blocks (the time-out window: updates x blocks; the ladder diagnostics'
+        # EMAs, cohort columns 2..: blocks x columns), updated on the device; ``lanes`` are the blocks' training lanes
+        # over every rank (the weights of the logged lane means).
+        self.schedule = SimpleNamespace(g=initial_g,
+                                        cost_rate=self._block_values(cfg.params.get("initial_cost_rate",
+                                                                                    INITIAL_COST_RATE),
+                                                                     "initial_cost_rate"),
+                                        cost_a=blocks.clone(), cost_b=blocks.clone(),
+                                        success_a=blocks.clone(), success_b=blocks.clone(),
+                                        success_share=blocks.clone(),
+                                        time_out_window=blocks.new_zeros(HALF_LIFE_UPDATES, self.blocks), update=0,
+                                        steps=0, ladder_a=blocks.new_zeros(self.blocks, columns - 2),
+                                        failure_tail=blocks.clone(), failure_kappa=blocks.clone(),
+                                        lanes=self._block_membership().sum(0).double())
+        # Per start update and block (numerator, starts[, ladder columns]); each environment's (time-out rate sum,
+        # time-out count) this update; with the ladder each environment's (tail, latched kappa, count) sums of its
+        # failures this update.
+        self.counters = SimpleNamespace(cohorts=torch.zeros(self.cohort_slots, self.blocks, columns, device=env.device),
+                                        waits=torch.zeros(n, 2, device=env.device),
                                         failures=None if self._ladder is None else torch.zeros(n, 3, device=env.device))
         self._cost_ids = None
         # The reset term whose start-kind markers select g's hover-start episodes (_hover_start_episodes).
         self._reset_term = None
+        self._block_kappa = self.kappa().float()
         self._schedule_log = self._build_schedule_log()
 
     # -- helpers -------------------------------------------------------------------------------------------------
+    def _block_values(self, value, name: str) -> torch.Tensor:
+        """A schedule parameter as a float64 tensor over the blocks: one number for every block, or one per block."""
+        values = [float(value)] * self.blocks if isinstance(value, (int, float)) else [float(v) for v in value]
+        if len(values) != self.blocks:
+            raise ValueError(f"{name} needs one number or one value per SAPG block ({self.blocks}), got {value!r}.")
+        return torch.tensor(values, dtype=torch.float64, device=self._env.device)
+
     def _hover_start_episodes(self) -> torch.Tensor:
         """(N,) whether each environment's current episode began at a hover start: not a near (wrap) start of the
         reset (its ``contact_start``) and not a continuation-pool restore (``continuation_pool.kind``). Rewards run
@@ -177,13 +226,21 @@ class BalancedFailureTail(ManagerTermBase):
                 hover &= pool.kind == 0
         return hover
 
-    def _leader_lanes(self) -> torch.Tensor:
-        """The leader block's training lanes (every training lane without SAPG); the smoothness lanes, which act with
-        the leader's id, are not among them (core/rl/smoothness_lanes.py)."""
+    def _policy_blocks(self) -> torch.Tensor:
+        """(N,) every environment's SAPG block (sapg.bind_policy_blocks; 0 without SAPG): the block whose rate its
+        episodes pay. The smoothness lanes carry their own block's (sapg.BlockLayout)."""
         env = self._env
         ids = getattr(env, "policy_block_ids", None)
-        leader = torch.ones(env.num_envs, dtype=torch.bool, device=env.device) if ids is None else ids == ids.max()
-        return leader & training_lanes(env)
+        return torch.zeros(env.num_envs, dtype=torch.long, device=env.device) if ids is None else ids
+
+    def _statistics_blocks(self) -> torch.Tensor:
+        """(N,) the block whose statistics each environment's episodes feed: its block on a training lane, -1 on a
+        smoothness lane (in no block's statistics, core/rl/smoothness_lanes.py)."""
+        return torch.where(training_lanes(self._env), self._policy_blocks(), -1)
+
+    def _block_membership(self) -> torch.Tensor:
+        """(N, blocks) bool: the training lanes of every block."""
+        return self._statistics_blocks()[:, None] == self._fixed_block_ids
 
     def _step_cost(self) -> torch.Tensor:
         """Minus this step's weighted reward of the *_cost terms (computed before this term) [reward units]."""
@@ -204,8 +261,8 @@ class BalancedFailureTail(ManagerTermBase):
         return values
 
     # -- reward -------------------------------------------------------------------------------------------------
-    def __call__(self, env, update_steps: int | None = None, initial_g: float | None = None,
-                 initial_cost_rate: float | None = None) -> torch.Tensor:
+    def __call__(self, env, update_steps: int | None = None, initial_g: float | Sequence[float] | None = None,
+                 initial_cost_rate: float | Sequence[float] | None = None, delta: float | None = None) -> torch.Tensor:
         manager = env.termination_manager
         elapsed = env.episode_length_buf
         failed = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
@@ -221,25 +278,26 @@ class BalancedFailureTail(ManagerTermBase):
         self.episodes.cost_num += weight * self._step_cost()
         self.episodes.cost_den += weight * self.dt
         done = manager.dones
-        leader = self._leader_lanes()
-        ended = done & leader
+        blocks = self._statistics_blocks()
+        ended = done & (blocks >= 0)
         remaining = (self.horizon - elapsed).clamp(0, self.horizon)
         tail = torch.where(failed, self.episodes.kappa * self._fixed_unit_tail[remaining], torch.zeros_like(remaining,
                                                                                                           dtype=torch.float32))
         if self._ladder is None:
             # g's success share: hover-start episodes only; the waiting path's cost (c_hat) keeps every time-out. The
-            # cohort counts are sums of 0 / 1 (exact in any order): every environment adds its share, 0 unless it ended
-            # counted (no host selection).
+            # cohort counts are sums of 0 / 1 (exact in any order): every environment adds its share to its block's
+            # row, 0 unless it ended counted (no host selection).
             counted = (ended & self._hover_start_episodes()).float()
             slots = self.episodes.start_update % self.cohort_slots
-            self.counters.cohorts.index_put_((slots, torch.zeros_like(slots)), succeeded.float() * counted,
+            rows = blocks.clamp_min(0)
+            self.counters.cohorts.index_put_((slots, rows, torch.zeros_like(slots)), succeeded.float() * counted,
                                              accumulate=True)
-            self.counters.cohorts.index_put_((slots, torch.ones_like(slots)), counted, accumulate=True)
+            self.counters.cohorts.index_put_((slots, rows, torch.ones_like(slots)), counted, accumulate=True)
         else:
             # The ladder's cohorts (native hover starts; g's numerator: paid a row, did not fail), its diagnostics
-            # and the failures' tails: one launch, no host read.
+            # and the failures' tails, by block: one launch, no host read.
             ladder = self._ladder
-            self._ladder_counts(done=done, leader=leader, source=ladder.ended_source, confirmed=ladder.ended_h,
+            self._ladder_counts(done=done, block=blocks, source=ladder.ended_source, confirmed=ladder.ended_h,
                                 start=ladder.ended_h0, paid=ladder.ended_paid, paid_mask=ladder.ended_paid_mask,
                                 final=ladder.ended_final, ended_failed=ladder.ended_failed, failure=failed,
                                 elapsed=elapsed,
@@ -247,11 +305,11 @@ class BalancedFailureTail(ManagerTermBase):
                                 native_hover=LADDER_START_SOURCE_NATIVE_HOVER, cohort_slots=self.cohort_slots,
                                 first_paid=self.episodes.first_paid, cohorts=self.counters.cohorts,
                                 failures=self.counters.failures)
-        # One selection (one host read of its size) for both gathers. The time-outs' rate sum keeps its compacted
-        # order (a float sum).
-        waits = (ended & timed_out).nonzero().flatten()
-        rates = self.episodes.cost_num.index_select(0, waits) / self.episodes.cost_den.index_select(0, waits).clamp_min(1e-9)
-        self.counters.pending += torch.stack((rates.sum(), torch.full((), float(rates.numel()), device=env.device)))
+        # Every environment's ending time-out adds its episode's cost rate to its own row (summed per block once per
+        # update; no host selection).
+        waits = ended & timed_out
+        rates = self.episodes.cost_num / self.episodes.cost_den.clamp_min(1e-9)
+        self.counters.waits += torch.stack((torch.where(waits, rates, 0.0), waits.float()), dim=1)
         self.schedule.steps += 1
         if self.schedule.steps % self.update_steps == 0:
             self._end_update()
@@ -262,56 +320,85 @@ class BalancedFailureTail(ManagerTermBase):
         state.update += 1
         complete = state.update - self.cohort_delay
         slot = complete % self.cohort_slots
-        columns = self.counters.cohorts.shape[1]
-        parts = [self.counters.cohorts[slot] if complete >= 0 else self.counters.cohorts.new_zeros(columns),
-                 self.counters.pending]
-        if self._ladder is not None:
-            parts.append(self.counters.failures.sum(0))
-        # One all-reduce, one host transfer.
-        totals = self._all_reduce(torch.cat(parts)).tolist()
+        columns = self.counters.cohorts.shape[2]
+        member = self._block_membership()
+        # Every block's sums of the environments' time-out (and failure) rows and its training lanes.
+        rows = (self.counters.waits if self._ladder is None
+                else torch.cat((self.counters.waits, self.counters.failures), dim=1))
+        sums = (rows[:, None, :] * member[:, :, None]).sum(0)
+        cohorts = (self.counters.cohorts[slot] if complete >= 0
+                   else self.counters.cohorts.new_zeros(self.blocks, columns))
+        # One all-reduce of every block's (cohort row, time-out sums[, failure sums], lanes).
+        totals = self._all_reduce(torch.cat((cohorts, sums, member.sum(0, dtype=torch.float32)[:, None]), dim=1))
+        totals = totals.double()
         if complete >= 0:
             self.counters.cohorts[slot] = 0.0
-            successes, starts = totals[cohort.NUMERATOR], totals[cohort.STARTS]
+            successes, starts = totals[:, cohort.NUMERATOR], totals[:, cohort.STARTS]
             state.success_a = self.beta * state.success_a + (1 - self.beta) * successes
             state.success_b = self.beta * state.success_b + (1 - self.beta) * starts
-            if state.success_b > 0:
-                state.success_share = state.success_a / state.success_b
-            state.ladder_a = [self.beta * value + (1 - self.beta) * total
-                              for value, total in zip(state.ladder_a, totals[2:columns], strict=True)]
-        cost_sum, count = totals[columns], totals[columns + 1]
-        self.counters.pending.zero_()
+            state.success_share = torch.where(state.success_b > 0, state.success_a / state.success_b,
+                                              state.success_share)
+            state.ladder_a = self.beta * state.ladder_a + (1 - self.beta) * totals[:, 2:columns]
+        cost_sum, count = totals[:, columns], totals[:, columns + 1]
+        self.counters.waits.zero_()
         if self._ladder is not None:
-            tail_sum, kappa_sum, failures = totals[columns + 2:columns + 5]
+            tail_sum, kappa_sum, failures = totals[:, columns + 2], totals[:, columns + 3], totals[:, columns + 4]
             self.counters.failures.zero_()
-            if failures > 0:
-                state.failure_tail, state.failure_kappa = tail_sum / failures, kappa_sum / failures
+            state.failure_tail = torch.where(failures > 0, tail_sum / failures, state.failure_tail)
+            state.failure_kappa = torch.where(failures > 0, kappa_sum / failures, state.failure_kappa)
+        state.lanes = totals[:, -1]
         state.cost_a = self.beta * state.cost_a + (1 - self.beta) * cost_sum
         state.cost_b = self.beta * state.cost_b + (1 - self.beta) * count
-        state.time_out_window = state.time_out_window[1:] + [count]
-        if sum(state.time_out_window) >= MIN_TIME_OUTS and state.cost_b > 0:
-            state.cost_rate = state.cost_a / state.cost_b
-        state.g += min(RAMP_STEP, max(ramp_target(state.success_share) - state.g, 0.0))
+        state.time_out_window = torch.cat((state.time_out_window[1:], count[None]))
+        published = (state.time_out_window.sum(0) >= MIN_TIME_OUTS) & (state.cost_b > 0)
+        state.cost_rate = torch.where(published, state.cost_a / state.cost_b, state.cost_rate)
+        state.g = state.g + (ramp_target(state.success_share) - state.g).clamp(0.0, RAMP_STEP)
+        self._block_kappa = self.kappa().float()
         self._schedule_log = self._build_schedule_log()
 
-    def kappa(self) -> float:
-        return self.schedule.g * max(self.schedule.cost_rate - self.delta, 0.0)
+    def kappa(self) -> torch.Tensor:
+        """(blocks,) float64: every block's rate ``g_b [c_hat_b - delta]_+`` [1/s]."""
+        return self.schedule.g * (self.schedule.cost_rate - self.delta).clamp_min(0.0)
 
     def _build_schedule_log(self) -> dict[str, float]:
-        """The schedule's log entries (they change once per update): g, c_hat, kappa, S, the time-outs; with the ladder
-        its diagnostics - ratios of the cohort EMAs, an entry only once its denominator is positive."""
+        """The schedule's log entries (they change once per update; the update's one host transfer): every block's g,
+        c_hat, kappa, S and time-outs, the lane means of g, c_hat and kappa, the leader's S and time-outs; with the
+        ladder every block's share diagnostics, failure tail and failure kappa and the leader's diagnostics under the
+        unsuffixed names - ratios of the cohort EMAs, an entry only once its denominator is positive."""
         state = self.schedule
-        log = {"Metrics/balanced_failure/g": state.g, "Metrics/balanced_failure/cost_rate": state.cost_rate,
-               "Metrics/balanced_failure/kappa": self.kappa(),
-               "Metrics/balanced_failure/success_share": state.success_share,
-               "Metrics/balanced_failure/time_outs_20": float(sum(state.time_out_window))}
+        values = [state.g, state.cost_rate, self.kappa(), state.success_share, state.time_out_window.sum(0),
+                  state.lanes]
+        if self._ladder is not None:
+            values += [state.failure_tail, state.failure_kappa, state.success_a, state.success_b]
+        host = torch.cat((torch.stack(values, dim=1), state.ladder_a), dim=1).tolist()
+        lanes = [row[5] for row in host]
+        weights = [lane / sum(lanes) for lane in lanes]
+        log = {}
+        for index, name in enumerate(BLOCK_LOG_NAMES):
+            for block, row in enumerate(host):
+                log[f"{LOG_PREFIX}{name}_block{block}"] = row[index]
+            if name in LANE_MEAN_LOG_NAMES:
+                log[LOG_PREFIX + name] = sum(weight * row[index] for weight, row in zip(weights, host))
+            else:
+                log[LOG_PREFIX + name] = host[-1][index]
         if self._ladder is None:
             return log
-        ema = [state.success_a, state.success_b] + state.ladder_a  # the cohort EMAs by column
-        prefix = "Metrics/balanced_failure/"
+        for block, row in enumerate(host):
+            suffix = f"_block{block}"
+            log[f"{LOG_PREFIX}failure_tail{suffix}"], log[f"{LOG_PREFIX}failure_kappa{suffix}"] = row[6], row[7]
+            # The cohort EMAs by column: (numerator, starts, ladder columns 2..).
+            ema = row[8:]
+            for name, numerator, denominator in (("share_earned", cohort.EARNED, cohort.STARTS),
+                                                 ("share_final_hold", cohort.FINAL_HOLD, cohort.STARTS),
+                                                 ("share_final", cohort.FINAL, cohort.STARTS),
+                                                 ("failed_given_earned", cohort.EARNED_FAILED, cohort.EARNED)):
+                if ema[denominator] > 0:
+                    log[f"{LOG_PREFIX}{name}{suffix}"] = ema[numerator] / ema[denominator]
+        ema = host[-1][8:]  # the leader's
 
         def share(name, numerator, denominator):
             if ema[denominator] > 0:
-                log[prefix + name] = ema[numerator] / ema[denominator]
+                log[LOG_PREFIX + name] = ema[numerator] / ema[denominator]
 
         columns, labels = self._ladder_counts.columns, self._ladder_labels
         share("share_earned", cohort.EARNED, cohort.STARTS)
@@ -329,13 +416,14 @@ class BalancedFailureTail(ManagerTermBase):
         for index in range(len(edges) - 1):
             share(f"earned_failure_time_{edges[index]}_{edges[index + 1]}s", columns.failed_by_time + index,
                   cohort.EARNED_FAILED)
-        log[prefix + "failure_tail"] = state.failure_tail
-        log[prefix + "failure_kappa"] = state.failure_kappa
+        log[LOG_PREFIX + "failure_tail"] = host[-1][6]
+        log[LOG_PREFIX + "failure_kappa"] = host[-1][7]
         return log
 
     def reset(self, env_ids=None) -> None:
         ids = row_index(env_ids)
-        fill_rows(self.episodes.kappa, ids, self.kappa())
+        # Every environment latches its block's rate.
+        self.episodes.kappa[ids] = self._block_kappa[self._policy_blocks()[ids]]
         fill_rows(self.episodes.start_update, ids, self.schedule.update)
         fill_rows(self.episodes.cost_num, ids, 0.0)
         fill_rows(self.episodes.cost_den, ids, 0.0)
@@ -355,18 +443,22 @@ def balanced_failure_contract(env) -> dict | None:
         raise ValueError("balanced_failure_tail must be the BalancedFailureTail term at weight 1.")
     tracker = get_task_state(env) if getattr(env, "action_manager", None) is not None else None
     if getattr(tracker, "ladder", None) is None:
-        statistic = ("leader success share over hover-start cohorts (EMA counts; near starts and continuation-pool "
-                     "restores excluded)")
+        statistic = ("the block's success share over its hover-start cohorts (EMA counts; near starts and "
+                     "continuation-pool restores excluded)")
     else:
-        statistic = ("leader share of paid-row episodes that did not fail (ended_paid > 0 and not ended_failed) over "
-                     "native-hover start cohorts (EMA counts; tracker.ladder.ended_source)")
-    return {"kind": "balanced_absorbing_failure_tail", "gamma": float(DISCOUNT), "failure_penalty": FAILURE_PENALTY,
-            "kappa": "g * max(c_hat - 5(1-gamma)/(dt gamma), 0), latched at reset",
-            "c_hat": {"samples": "completed time-out episodes of the SAPG leader's stochastic training lanes",
+        statistic = ("the block's share of paid-row episodes that did not fail (ended_paid > 0 and not ended_failed) "
+                     "over its native-hover start cohorts (EMA counts; tracker.ladder.ended_source)")
+    return {"kind": "balanced_absorbing_failure_tail", "gamma": float(DISCOUNT),
+            "blocks": "every SAPG block its own schedule from its own training lanes (one block without SAPG); every "
+                      "environment pays its block's kappa (a smoothness lane its own block's)",
+            "kappa": "g_b * max(c_hat_b - delta, 0) of the environment's block, latched at reset",
+            "delta": float(term.params["delta"]),
+            "c_hat": {"samples": "completed time-out episodes of the block's stochastic training lanes",
                       "rate": "discounted mean of the *_cost terms per second", "half_life_updates": HALF_LIFE_UPDATES,
                       "min_time_outs_20_updates": MIN_TIME_OUTS, "initial": INITIAL_COST_RATE},
             "g": {"statistic": statistic, "ramp": list(RAMP), "step_per_update": RAMP_STEP, "monotone": True},
             "update_steps": int(term.params["update_steps"]), "checkpointed": False, "weight": 1.0}
 
 
-__all__ = ["BalancedFailureTail", "TERM_NAME", "balanced_failure_contract", "early_failure_rate", "ramp_target"]
+__all__ = ["BalancedFailureTail", "TERM_NAME", "balanced_failure_contract", "early_failure_rate", "policy_blocks",
+           "ramp_target"]

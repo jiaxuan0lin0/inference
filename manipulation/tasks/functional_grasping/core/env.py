@@ -80,16 +80,18 @@ class FunctionalGraspingEnv(ManagerBasedRLEnv):
         # The dataset objects' variants by the object-balanced strategy (core/scene/clone_strategy.py; the user 11-25).
         from manipulation.tasks.functional_grasping.core.scene.clone_strategy import (ObjectBalancedClone,
                                                                                       object_balanced_cloning,
-                                                                                      scene_leader_lanes)
+                                                                                      scene_training_lanes)
         slots = tuple(getattr(cfg, "object_spawn_slots", ()))
         keys = tuple(getattr(cfg, "object_keys", ()))
-        # The runner's leader training lanes (cfg.sapg_blocks and cfg.smoothness_lanes, bound from the agent by
-        # train.py; the runner checks its layout against them): every object on one of them.
-        reserve = scene_leader_lanes(cfg)
-        strategy = ObjectBalancedClone(tuple(keys[slot] for slot in slots), reserve) if len(slots) > 1 else None
+        # The runner's training lanes (cfg.smoothness_lanes, bound from the agent by train.py; the runner checks its
+        # layout against them): every object on one of them.
+        reserve = scene_training_lanes(cfg)
+        quotas = tuple(getattr(cfg, "object_lane_quotas", ())) or None
+        strategy = (ObjectBalancedClone(tuple(keys[slot] for slot in slots), reserve, quotas) if len(slots) > 1
+                    else None)
         with object_balanced_cloning(strategy):
             super().__init__(cfg, *args, **kwargs)
-        self.clone_leader_lanes = None if strategy is None else reserve
+        self.clone_training_lanes = None if strategy is None else reserve
 
     def load_managers(self) -> None:
         """Isaac Lab's managers, then their resets (and the termination rows) without host synchronizations

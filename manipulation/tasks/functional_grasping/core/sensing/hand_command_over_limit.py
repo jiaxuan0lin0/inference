@@ -23,8 +23,9 @@ fraction, the same at any control rate. The two parts of the held state (u, b) a
 ``s0`` = velocity limit x ``HAND_STATE_COST_UNIT_S`` (0.075 rad; ``Kp s0`` for a torque), the 20 Hz increment the
 weights were set at (60 Hz line, 2026-11-15; the user's fixed physical cost units of 11-05):
 
-* range: the executed action's position request ``r = q_ref + s a / sqrt(1 + a^2)`` beyond the joint's command range,
-  ``c = ([r - hi]+ + [lo - r]+) / s`` per control step (recorded by SharpaMITController at its clamp);
+* range: the executed action's position request ``r = q_ref + s a`` (``a`` the executed request, its latent clipped to
+  [-1, 1] and filtered) beyond the joint's command range, ``c = ([r - hi]+ + [lo - r]+) / s`` per control step (recorded
+  by SharpaMITController at its clamp);
 * feed-forward range (user 11-05, anti-windup): the held feed-forward plus this step's increment beyond the effort bound
   ``+-E``, ``d = |f_req - clip(f_req, -E, E)| / A`` per control step (recorded by SharpaMITAction at its clamp; < 1);
 * torque: the explicit actuator's unclipped PD + feed-forward effort beyond its effort limit ``E``,
@@ -33,12 +34,13 @@ weights were set at (60 Hz line, 2026-11-15; the user's fixed physical cost unit
   that a joint's own held feed-forward drives (FF cancelling the boundary pull-back; always charged) plus the drive a hard
   stop blocks (exempt for a finger with an Object/Table load: the object and the stop cannot be told apart), ``b = a / s0``.
 
-Cost of a control step: ``sum_j [mean_ticks H(u_j) + rho (H(c_j) + H(d_j))] + rho sum_fingers mean_ticks sum_j H(b_j)``
-with the unit pseudo-Huber ``H(x) = sqrt(1 + x^2) - 1``
-(about x^2 / 2 near the limit, about |x| - 1 for a deep excess, no bound) and the range-part scale ``rho = 1 + sqrt 2``
-(``RANGE_SCALE``). The reward term ``hand_over_limit_cost`` returns it as a positive cost rate; Contact and Grasp
-charge it with weight -0.15 (the RewardManager multiplies the control dt once), so one fully discarded increment on one
-joint costs 0.15 per second (``rho H(1) = 1``), 1.5 per 10 s episode. Only the Contact and Grasp stages meter it.
+Cost of a control step (12-11): ``sum_j mean_ticks H(u_j) + rho sum_fingers mean_ticks sum_j H(b_j)`` with the unit
+pseudo-Huber ``H(x) = sqrt(1 + x^2) - 1`` (about x^2 / 2 near the limit, about |x| - 1 for a deep excess, no bound) and
+the scale ``rho = 1 + sqrt 2`` (``RANGE_SCALE``). The two discard parts c and d are metered and logged but not charged:
+the PPO bounds loss's state term prices the discard of the policy mean instead (core/rl/ppo.py, core/control/
+command_chain.py); until 12-11 the cost added ``rho sum_j (H(c_j) + H(d_j))``. The reward term ``hand_over_limit_cost``
+returns it as a positive cost rate; the stages charge it with weight -0.15 (the RewardManager multiplies the control dt
+once).
 Not charged: a PD offset inside the effort limit (force, statically the same as tau_ff: equilibrium q* + tau_ff / Kp),
 a command exactly at the limit, a held feed-forward at +-E without a further push, a joint resting on its range bound
 without a further push, a joint pushed out by a contact or a neighbour, and feed-forward pressing a supported finger's
@@ -100,9 +102,8 @@ class HandOverLimitMeter:
 
     The state lives in this plain object rather than in tracker tensor attributes, so replay snapshots never bind
     it; the tracker reset clears the episode integrals, and an episode restored from the continuation pool integrates
-    from its restore point. Episode tensors: ``torque_cost_s`` / ``range_cost_s`` (N,) cost x seconds of the two parts
-    (``torque_cost_s + RANGE_SCALE range_cost_s`` times the reward weight is the episode's penalty) and the torque part
-    after the prelift latch;
+    from its restore point. Episode tensors: ``torque_cost_s`` / ``range_cost_s`` (N,) cost x seconds of the torque part
+    and of the (uncharged) range part and the torque part after the prelift latch;
     ``torque_ticks`` (N, J) ticks with u > 0, ``u_max`` (N, J), ``range_steps`` (N, J) control steps with c > 0,
     ``range_sum`` (N, J) the summed c; ``ff_range_cost_s`` (N,), ``ff_range_steps`` / ``ff_range_sum`` (N, J) the same for
     the feed-forward range part d; ``ticks`` / ``steps`` (N,) the sampled ticks and control steps.
@@ -179,9 +180,9 @@ class HandOverLimitMeter:
 
     @property
     def step_cost(self) -> torch.Tensor:
-        """Cost of the current control step: torque part plus ``RANGE_SCALE`` times the two range parts and the bias part."""
-        return self.torque_step_cost + RANGE_SCALE * (self.range_step_cost + self.ff_range_step_cost
-                                                      + self.bias.step_cost)
+        """Cost of the current control step: the torque part plus ``RANGE_SCALE`` times the bias part (the two range
+        parts c and d are metered only: range_step_cost / ff_range_step_cost)."""
+        return self.torque_step_cost + RANGE_SCALE * self.bias.step_cost
 
     def reset(self, env_ids) -> None:
         env_ids = row_index(env_ids)

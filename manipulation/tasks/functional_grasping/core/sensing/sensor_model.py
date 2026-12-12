@@ -42,11 +42,11 @@ One zero-width action term (``sensors``, the last action term) owns, per environ
   delay (the user 11-30, Codex logs/analysis/delay_sampling_20261130/reply1.md): the episode's base delay B
   (``object_pose_delay``) plus the exposure's jitter U1 - U2 (U1, U2 independent uniform on {0..H},
   ``object_pose_delay_jitter_ticks``) where that stays in the delay range, else B; the actor holds the delivered frame
-  with the newest exposure stamp (an older exposure arriving later never replaces a newer one; zero-order hold) and
-  reads its age (``object_pose_age_s``: the observation's time minus the pose's exposure time, clipped to [0, 3] s; a
-  held pose keeps its exposure stamp, the reset's reading carries the reset's tick - an exposure on the reset's tick is
-  that reading itself). The bias is a fixed episode part (camera extrinsics, drawn at the reset) composed with a fit
-  residual (the registration's own error), drawn at the reset and again at every registration;
+  with the newest exposure stamp (an older exposure arriving later never replaces a newer one; zero-order hold); the
+  critic reads its age (``object_pose_age_s``: the observation's time minus the pose's exposure time, clipped to
+  [0, 3] s; a held pose keeps its exposure stamp, the reset's reading carries the reset's tick - an exposure on the
+  reset's tick is that reading itself). The bias is a fixed episode part (camera extrinsics, drawn at the reset)
+  composed with a fit residual (the registration's own error), drawn at the reset and again at every registration;
 * the tracking loss (family A; user 11-20, Codex design round 2: logs/analysis/tracking_loss_design_20261120/
   round2_reply.md) - state-independent, from the episode's first exposure through the hold, no certificate gate. One
   gap onset rate per episode; on each free exposure (the estimator tracking: not in a gap, not re-locking, not fitting)
@@ -71,13 +71,13 @@ the restored episode reads, sends and draws its events from there as the stored 
 state, the course and the critic read the simulated state; the actor's policy group and the D2 split state read the
 measured state (``measured=True``); the commands the host composes (held targets, feed-forward, the arm's held joint
 target, the base pose command) are its own and are never delayed or altered for the actor. The critic reads the
-simulated state (``policy_true``; its copy of the actor's pose age is the actor's own column) and this term's draws and
-event state (``sensor_context``: the delays, the current composed bias, the frame clock, the gap onset rate, whether
-the estimator is not tracking - in a gap, re-locking or fitting -, the miss flag, the hold mask). The actor has no loss
-bit. The work is batched: one Warp launch per physics tick records, one per hand / base command per tick sends and
-delays the commands (hand, arm or base), one per control step and command term begins the step (the hand's draws the
-command events), one per observation reads (the pose age included), one per context read and one per reset draws
-(core/sensing/sensor_kernels.py).
+simulated state (``policy_true``) and this term's draws and event state (``sensor_context``: the delays, the current
+composed bias, the frame clock, the gap onset rate, whether the estimator is not tracking - in a gap, re-locking or
+fitting -, the miss flag, the delivered object pose's age, the hold mask). The actor reads neither a loss bit nor the
+pose's age (the user 12-08: the age is a critic input only). The work is batched: one Warp launch per physics tick
+records, one per hand / base command per tick sends and delays the commands (hand, arm or base), one per control step
+and command term begins the step (the hand's draws the command events), one per observation reads (the pose age
+included), one per context read and one per reset draws (core/sensing/sensor_kernels.py).
 """
 
 
@@ -130,7 +130,8 @@ TRAINING_COMMAND_MISS_PROBABILITY = 0.01
 # gap onset rate U(0, 0.20) / s per episode on the free 30 Hz exposures; 90 % short gaps of U{3..12} hidden exposures,
 # 10 % long ones of U{15..30}; the 15th missed exposure requests a registration (the Sharpa-FR3 assembly system's 15
 # low-confidence frames), whose fit takes U(1.0, 1.5) s (FoundationPose's 1.3 s registration); two usable exposures re-lock
-# after a gap. The actor's pose age is clipped to 3 s (the longest scheduled gap and fit reach 2.5 s before delivery).
+# after a gap. The delivered pose's age (the critic's) is clipped to 3 s (the longest scheduled gap and fit reach 2.5 s
+# before delivery).
 TRAINING_OBJECT_OUTAGE_RATE_PER_S = (0.0, 0.20)
 TRAINING_OBJECT_LONG_GAP_PROBABILITY = 0.10
 TRAINING_OBJECT_SHORT_GAP_FRAMES = (3, 12)
@@ -144,14 +145,15 @@ SENSOR_CONTEXT_KEY = "sensor_context"
 # The critic's view of the episode's draws and the sensing events: the four delays and the estimator's period and phase
 # in control steps, the current bias (the fixed part composed with the current fit residual) translation in cm and its
 # rotation vector in units of 5 deg, the gap onset rate per second, whether the estimator is not tracking after the
-# latest tick (in a gap, re-locking or fitting), whether the latest control step's command was missed, and the hand joints
-# its hold kept (sensor_kernels._context).
+# latest tick (in a gap, re-locking or fitting), whether the latest control step's command was missed, the age [s] of
+# the object pose delivered to the actor at this observation (object_pose_age_s; the actor does not read it, the user
+# 12-08), and the hand joints its hold kept (sensor_kernels._context).
 SENSOR_CONTEXT_COLUMNS = (
     "hand_action_delay_steps", "arm_action_delay_steps", "proprioception_delay_steps", "object_pose_delay_steps",
     "object_bias_x_cm", "object_bias_y_cm", "object_bias_z_cm",
     "object_bias_rotation_x_5deg", "object_bias_rotation_y_5deg", "object_bias_rotation_z_5deg",
     "object_frame_period_steps", "object_frame_phase_steps",
-    "object_outage_rate_per_s", "object_outage_active", "command_miss_active",
+    "object_outage_rate_per_s", "object_outage_active", "command_miss_active", "object_pose_age_s",
     *(f"hand_hold_{name}" for name in SHARPA_JOINT_NAMES),
 )
 SENSOR_CONTEXT_DIM = len(SENSOR_CONTEXT_COLUMNS)
@@ -343,13 +345,15 @@ class SensorModelAction(ActionTerm):
         return self._count
 
     def context(self) -> torch.Tensor:
-        """(N, 37) the critic's view of the episode's draws and the sensing events (SENSOR_CONTEXT_COLUMNS), one launch."""
+        """(N, 38) the critic's view of the episode's draws, the sensing events and the delivered object pose's age
+        (SENSOR_CONTEXT_COLUMNS), one launch (the age from this observation's read)."""
+        age = self.object_pose_age_s()
         b = self._ensure()
         self._launches["context"](self.num_envs, (
             self.hand_action_delay, self.arm_action_delay, self.proprioception_delay, self.object_pose_delay,
             float(self.decimation), self.bias, self.bias_rotation_vector, BIAS_POSITION_CONTEXT_SCALE_M,
             BIAS_ROTATION_CONTEXT_SCALE_RAD, self.frame_period, self.frame_phase, self.outage_rate, self.outage_active,
-            self.command_miss, self.hold_mask, b["context"]))
+            self.command_miss, age, self.hold_mask, b["context"]))
         return b["context"]
 
     # -- buffers ------------------------------------------------------------------------------------------------
@@ -475,9 +479,11 @@ class SensorModelAction(ActionTerm):
 
     def object_pose_age_s(self) -> torch.Tensor:
         """(N, 1) the age [s] of the object pose the actor reads (object_pose_w(True)): the observation's time minus the
-        exposure time of the delivered pose, clipped to [0, OBJECT_POSE_AGE_MAX_S] (user 11-20, Codex design round 2). A
-        held pose keeps its exposure stamp, a registration's pose carries its refined frame's, the reset's reading the
-        reset's tick; zero without an estimator model (the live pose)."""
+        exposure time of the delivered pose, clipped to [0, OBJECT_POSE_AGE_MAX_S]. A held pose keeps its exposure
+        stamp, a registration's pose carries its refined frame's, the reset's reading the reset's tick; zero without an
+        estimator model (the live pose). A critic input (``context``), not an actor input: from 11-20 to 12-08 the
+        actor read it on Claude's proposal (logs/analysis/tracking_loss_design_20261120/claude_round1_design.md item 4,
+        which Codex's round 2 seconded), which the user never approved."""
         if not self.records:
             return self._ensure()["object_age"]
         return self._read()["object_age"]
@@ -800,10 +806,11 @@ def sensor_model_contract(cfg: SensorModelActionCfg, physics_dt: float) -> dict:
                            "jitter_streams_command_events_and_reading_noise_per_tick",
             "actor_reads": "delayed joints (arm and hand), palm and end effector; the hand joints with per-observation "
                            "reading noise, the arm joints without; estimator object pose (in the palm and in the robot "
-                           "base frame) and its age in seconds clipped to [0, 3] (no loss bit); held commands live",
+                           "base frame) without its age and without a loss bit; held commands live",
             "end_effector_body": cfg.end_effector_body_name,
-            "critic_reads": "simulated state (policy_true, with the actor's own pose age column) and the episode draws "
-                            "and sensing events (sensor_context: the composed bias, the gap onset rate, not tracking)",
+            "critic_reads": "simulated state (policy_true) and the episode draws and sensing events (sensor_context: "
+                            "the composed bias, the gap onset rate, not tracking, the delivered object pose's age in "
+                            "seconds clipped to [0, 3])",
             "continuation_restore": "the_stored_episodes_draws_seed_event_state_deadlines_bias_parts_rings_object_"
                                     "frames_in_flight_and_held_pose_with_its_exposure_stamp_at_its_episode_tick"}
 
@@ -920,8 +927,8 @@ def get_sensor_model(env: ManagerBasedEnv) -> SensorModelAction:
 
 
 class SensorContextObservation(ManagerTermBase):
-    """(N, 37): the episode's sensing draws and events (SENSOR_CONTEXT_COLUMNS) - the critic's view of what the actor
-    reads and what the actuators receive."""
+    """(N, 38): the episode's sensing draws and events and the delivered object pose's age (SENSOR_CONTEXT_COLUMNS) -
+    the critic's view of what the actor reads and what the actuators receive."""
 
     feature_dim = SENSOR_CONTEXT_DIM
     COLUMNS = SENSOR_CONTEXT_COLUMNS

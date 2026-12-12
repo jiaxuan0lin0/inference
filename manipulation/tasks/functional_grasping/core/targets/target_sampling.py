@@ -499,7 +499,7 @@ class LadderTargetSampler:
                 "mastered_mass": LADDER_MASTERED_MASS,
                 "uniform_mix": TARGET_SAMPLING_UNIFORM_MIX, "progress_scale": TARGET_SAMPLING_PROGRESS_SCALE,
                 "final_reach_scale": TARGET_SAMPLING_CURRICULUM_FAILURE_SCALE,
-                "cohort": "sapg_leader_training_lanes_native_hover_starts", "update": "ordered_per_ppo_update",
+                "cohort": "every_sapg_blocks_training_lanes_native_hover_starts", "update": "ordered_per_ppo_update",
                 "keyed_by": "parent_grasp_its_rows_pooled", "row_share": "grasp_probability_over_its_rows"}
 
     def state_dict(self) -> dict:

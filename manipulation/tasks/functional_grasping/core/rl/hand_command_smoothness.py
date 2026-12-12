@@ -9,8 +9,7 @@ from torch import nn
 
 from ..constants import POLICY_FREQUENCY_HZ
 from ..control.command_filter import replay_executed_requests, validate_command_ema_weight
-from .model.action_mapping import (ACTION_DIM, FEEDFORWARD_ACTION_DIM, action_layout_of_width, feedforward_command,
-                                   sqrt_normalize)
+from .model.action_mapping import ACTION_DIM, FEEDFORWARD_ACTION_DIM, action_layout_of_width, clip_command, sqrt_normalize
 
 HAND_MEAN_HIGHPASS_KIND = "mean_hand_drive_request_fir_highpass_l1_budget"
 # The filters and the averaging window are physical (user 2026-11-15, the 60 Hz line): the same command signal costs the
@@ -91,25 +90,36 @@ def window_rate(residual: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     return (mask[..., None] * residual.abs()).sum(-2) / residual.shape[-2]
 
 
+def hand_window_rates(residual: torch.Tensor, mask: torch.Tensor, *, net_drive: bool) -> torch.Tensor:
+    """Physical joint and feed-forward rates, followed by the D2 net-drive rates when requested.
+
+    Both channels pass identical linear command filters. Average their signed residuals before taking magnitude
+    so an ownership transfer between channels has zero net cost.
+    """
+    if net_drive:
+        position, feedforward = residual.split(HAND_JOINTS, dim=-1)
+        residual = torch.cat((residual, (position + feedforward) * 0.5), dim=-1)
+    return window_rate(residual, mask)
+
+
 def budget_cost(rate: torch.Tensor, tolerance: float) -> torch.Tensor:
     safe = torch.where(rate > tolerance, rate, torch.full_like(rate, tolerance))
     return (safe / tolerance - 1.0).square()
 
 
 def drive_requests(mean: torch.Tensor) -> torch.Tensor:
+    """The hand's joint-target and feed-forward requests of a mean action, each latent clipped to [-1, 1]."""
     layout = action_layout_of_width(mean.shape[-1])
-    position = sqrt_normalize(mean[..., layout.base_dim:layout.position_dim].unsqueeze(-1)).squeeze(-1)
-    feedforward = feedforward_command(mean[..., layout.position_dim:])
-    return torch.cat((position, feedforward), dim=-1)
+    return clip_command(mean[..., layout.base_dim:])
 
 
 def wrist_drive_requests(mean: torch.Tensor) -> torch.Tensor:
     """The base commands as transform_actions bounds them: the floating palm's translation and rotation (two 3-D balls,
-    6 columns) or the FR3 arm's seven joint-speed commands (scalar maps)."""
+    6 columns) or the FR3 arm's seven joint-speed commands (clipped latents)."""
     layout = action_layout_of_width(mean.shape[-1])
     if layout.vector_groups:
         return torch.cat((sqrt_normalize(mean[..., :3]), sqrt_normalize(mean[..., 3:6])), dim=-1)
-    return sqrt_normalize(mean[..., :layout.base_dim].unsqueeze(-1)).squeeze(-1)
+    return clip_command(mean[..., :layout.base_dim])
 
 
 def episode_bounds(dones: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -195,7 +205,7 @@ def hand_mean_highpass_contract(config: HandCommandSmoothnessLossConfig,
     contract = {"kind": HAND_MEAN_HIGHPASS_KIND,
             "data": "smoothness_lanes_only_noise_free_actor_mean_actions_their_observations",
             "lanes_per_rank_requested": config.lanes,
-            "requests": "drive_increments_sqrt_map_position_and_gain_1_incremental_feedforward",
+            "requests": "drive_increments_clipped_position_and_gain_1_incremental_feedforward",
             "request_unit": "commanded_speed_over_the_velocity_limit",
             "feedforward_mode": "increment",
             "fir": "identity_minus_normalized_hamming_sinc_lowpass",
@@ -215,7 +225,7 @@ def hand_mean_highpass_contract(config: HandCommandSmoothnessLossConfig,
     if config.wrist_weight > 0 and not action_layout_of_width(action_dim).vector_groups:
         # The FR3 arm: its seven joint-speed commands, one cutoff (the translation one) for all of them.
         contract["wrist"] = {
-            "requests": "fr3_arm_seven_joint_speed_commands_scalar_sqrt_maps",
+            "requests": "fr3_arm_seven_joint_speed_commands_clipped",
             "statistic": "mean_abs_highpass_residual_over_window_per_joint",
             "tolerance": float(config.wrist_tolerance), "weight": float(config.wrist_weight),
             "aggregation": "independent_mean_over_seven_joints_added_to_original_hand_loss",
@@ -240,10 +250,14 @@ def hand_mean_highpass_contract(config: HandCommandSmoothnessLossConfig,
 class HandCommandSmoothnessLoss:
     """The hand mean high-pass on the smoothness lanes ``lane_ids`` (core/rl/smoothness_lanes.py; their environment
     indices): the policy mean's requests along the lanes' noise-free history, which they act with the mean. ``lanes``
-    (the rank's SmoothnessLanes) adds their contract."""
+    (the rank's SmoothnessLanes) adds their contract. Under SAPG each lane acts with its own block's identity (its
+    recorded observations carry the block id), so its endpoints train that block's mean; ``lane_blocks`` (per lane its
+    block, of ``blocks``) only labels the per-block cost readouts (``hand_highpass_l1_cost_block<b>``)."""
 
     def __init__(self, actor, lane_ids: torch.Tensor, configuration: dict, *, command_ema_weight: float, rank: int = 0,
-                 world_size: int = 1, lanes=None, action_dim: int = FEEDFORWARD_ACTION_DIM) -> None:
+                 world_size: int = 1, lanes=None, action_dim: int = FEEDFORWARD_ACTION_DIM,
+                 hand_smoothness_basis: str = "actuator_channels", lane_blocks: torch.Tensor | None = None,
+                 blocks: int = 1) -> None:
         self.cfg = HandCommandSmoothnessLossConfig(**configuration)
         # The wrist requests: the floating palm's two 3-D groups (translation, rotation) or the FR3 arm's seven joints.
         self.action_dim = action_dim
@@ -254,12 +268,22 @@ class HandCommandSmoothnessLoss:
         # then the FR3 arm's joint-speed channels (the floating palm is unfiltered).
         self.command_ema_weight = validate_command_ema_weight(command_ema_weight)
         self.command_columns = 2 * HAND_JOINTS + (0 if self.wrist_groups else layout.base_dim)
+        if hand_smoothness_basis not in ("actuator_channels", "d2_net_drive"):
+            raise ValueError(f"Unknown hand smoothness basis {hand_smoothness_basis!r}")
+        self.net_drive = hand_smoothness_basis == "d2_net_drive"
+        if self.net_drive and getattr(actor, "split_head", None) is None:
+            raise ValueError("The d2_net_drive hand smoothness budget requires a D2 split actor")
         self.actor = actor
         # A recurrent actor replays each window from the lanes' own memory before its first observation.
         self.recurrent = bool(actor.is_recurrent)
         self._hidden_states = []
         self.lane_ids = lane_ids
         self.lanes = lanes
+        # Each lane's SAPG block (one block without SAPG) and this update's per-block (cost sum, endpoints).
+        self.blocks = int(blocks)
+        self.lane_blocks = (torch.zeros_like(lane_ids, dtype=torch.long) if lane_blocks is None
+                            else lane_blocks.to(device=lane_ids.device, dtype=torch.long))
+        self._block_costs = torch.zeros(self.blocks, 2, dtype=torch.float64, device=lane_ids.device)
         self.groups = tuple(actor.obs_groups)
         # The run's control rate: the FIR half width and the window in control steps follow from their seconds.
         self.frequency_hz = POLICY_FREQUENCY_HZ
@@ -286,6 +310,8 @@ class HandCommandSmoothnessLoss:
     def contract(self) -> dict:
         contract = {**hand_mean_highpass_contract(self.cfg, self.action_dim, command_ema_weight=self.command_ema_weight),
                     "seed": self.cfg.seed}
+        if self.net_drive:
+            contract["hand_budget_input"] = "d2_net_drive"
         if self.lanes is not None:
             contract["lanes"] = self.lanes.contract()
         if self.recurrent:
@@ -404,22 +430,26 @@ class HandCommandSmoothnessLoss:
                             half_width=offsets)  # (count, window, J)
         centres = endpoint[:, None] - (window - 1) + torch.arange(window, device=endpoint.device)
         mask = (centres >= (episode_first + offsets)[:, None]).to(residual)
-        rate = window_rate(residual, mask)
-        cost = budget_cost(rate, self.cfg.tolerance)
+        rates = hand_window_rates(residual, mask, net_drive=self.net_drive)
+        costs = budget_cost(rates, self.cfg.tolerance)
+        cost = costs[..., width:] if self.net_drive else costs
+        objective = cost.mean()
         with torch.no_grad():
-            active = rate > self.cfg.tolerance
-            position, feedforward = slice(0, HAND_JOINTS), slice(HAND_JOINTS, None)
-            # Sums for the pooled population (cost, elements, active, rate), the local p90, F's gradient norm (filled
-            # by backward_minibatch), then the same cost / elements / active sums for the position and FF requests.
-            self._metrics.append([cost.sum().double(), float(cost.numel()), active.sum().double(), rate.sum().double(),
-                                  torch.quantile(rate.flatten().float(), 0.9).double(), None,
-                                  cost[:, position].sum().double(), float(cost[:, position].numel()),
-                                  active[:, position].sum().double(),
-                                  cost[:, feedforward].sum().double(), float(cost[:, feedforward].numel()),
-                                  active[:, feedforward].sum().double()])
-            # The optimized term of this minibatch on this rank (before the multi-GPU mean): its rank-weighted mean.
-            self._metrics[-1].append((span["rank_weight"] * cost.mean()).double())
-        loss = self.cfg.weight * span["rank_weight"] * cost.mean()
+            rate = rates[..., width:] if self.net_drive else rates
+            active = rates > self.cfg.tolerance
+            scored_active = active[..., width:] if self.net_drive else active
+            position, feedforward = slice(0, HAND_JOINTS), slice(HAND_JOINTS, width)
+            # Population statistics for the optimized signal and separate telemetry for the two actuator channels.
+            self._metrics.append([cost.sum().double(), float(cost.numel()), scored_active.sum().double(),
+                                  rate.sum().double(), torch.quantile(rate.flatten().float(), 0.9).double(), None,
+                                  costs[:, position].sum().double(), float(costs[:, position].numel()),
+                                  active[:, position].sum().double(), costs[:, feedforward].sum().double(),
+                                  float(costs[:, feedforward].numel()), active[:, feedforward].sum().double()])
+            self._metrics[-1].append((span["rank_weight"] * objective).double())
+            endpoint_cost = cost.mean(-1).double()
+            self._block_costs.index_add_(0, self.lane_blocks[lane],
+                                         torch.stack((endpoint_cost, torch.ones_like(endpoint_cost)), dim=1))
+        loss = self.cfg.weight * span["rank_weight"] * objective
         if wrist_requests is not None:
             if wrist_requests.shape[-1] == 6:
                 wrist_residual = torch.cat((
@@ -458,7 +488,7 @@ class HandCommandSmoothnessLoss:
 
     def finish_update(self) -> dict[str, float]:
         device = self.lane_ids.device
-        local = torch.zeros(26, dtype=torch.float64, device=device)
+        local = torch.zeros(26 + 2 * self.blocks, dtype=torch.float64, device=device)
         if self._metrics:
             for slot, index in ((0, 0), (1, 1), (2, 2), (3, 3), (9, 6), (10, 7), (11, 8), (12, 9), (13, 10), (14, 11)):
                 local[slot] = sum(m[index] for m in self._metrics)
@@ -471,7 +501,8 @@ class HandCommandSmoothnessLoss:
         local[7] = self._endpoints
         local[8] = float(len(self.lane_ids))
         if self._wrist_metrics:
-            local[17:] = torch.stack(self._wrist_metrics).sum(0)
+            local[17:26] = torch.stack(self._wrist_metrics).sum(0)
+        local[26:] = self._block_costs.flatten()
         if self.world_size > 1:
             torch.distributed.all_reduce(local, op=torch.distributed.ReduceOp.SUM)
         total = local.cpu().tolist()
@@ -488,6 +519,9 @@ class HandCommandSmoothnessLoss:
                    "hand_highpass_l1_cost_feedforward": total[12] / max(total[13], 1.0),
                    "hand_highpass_l1_active_position": total[11] / max(total[10], 1.0),
                    "hand_highpass_l1_active_feedforward": total[14] / max(total[13], 1.0)}
+        # Every block's mean endpoint cost over its lanes' sampled endpoints (pooled over the ranks).
+        metrics.update({f"hand_highpass_l1_cost_block{block}": total[26 + 2 * block] / max(total[27 + 2 * block], 1.0)
+                        for block in range(self.blocks)})
         wrist_elements = max(total[18], 1.0)
         wrist_group_elements = max(total[18] / 2, 1.0)
         wrist_cost = total[25] / max(total[16], 1.0)
@@ -508,6 +542,7 @@ class HandCommandSmoothnessLoss:
             })
         self._endpoints = 0.0
         self._calls = 0
+        self._block_costs.zero_()
         keep = min(self.history, len(self._observations))
         self._observations, self._dones = self._observations[-keep:], self._dones[-keep:]
         self._hidden_states = self._hidden_states[-keep:]

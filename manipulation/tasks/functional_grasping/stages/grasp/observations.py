@@ -21,7 +21,7 @@ from manipulation.tasks.functional_grasping.core.sensing.sensor_model import (
 from manipulation.tasks.functional_grasping.core.mdp.observations import (
     GOAL_PROGRESS_DIM,
     GRASP_POS_MAGNITUDE_REFERENCE_SCALE_M,
-    POLICY_OBSERVATION_WITH_PROGRESS_DIM,
+    POLICY_OBSERVATION_DIM,
     GoalErrorMagnitudeObservation,
     PolicyObservationCfg,
     FeedforwardCommandObservationCfg,
@@ -56,7 +56,8 @@ GRASP_CRITIC_CONTEXT_KEY = "grasp_critic_context"
 
 
 GRASP_CRITIC_OBSERVATION_DIM = (
-    POLICY_OBSERVATION_WITH_PROGRESS_DIM
+    POLICY_OBSERVATION_DIM
+    + GOAL_PROGRESS_DIM
     + POSE_PROGRESS_DIM
     + COURSE_HAND_PROGRESS_DIM
     + GRASP_CRITIC_CONTEXT_DIM
@@ -79,9 +80,11 @@ def reference_progress_from_error(
 
 
 class ReferenceProgressObservation(GoalErrorMagnitudeObservation):
-    """Fixed 0.2 m / pi progress channels, enabled after prelift."""
+    """Fixed 0.2 m / pi progress channels, enabled after prelift: the critic's goal progress (the goal_progress group),
+    not an actor input since 12-08 (a fixed rescale of the goal error magnitude's distance and angle)."""
 
     feature_dim = GOAL_PROGRESS_DIM
+    COLUMNS = ("reference_position_progress", "reference_rotation_progress")
     REFERENCE_POSITION_M = 0.2
     REFERENCE_ROTATION_RAD = math.pi
     MINIMUM_POSITION_SPAN_M = 1.0e-3
@@ -330,17 +333,29 @@ class GraspCriticContextObservationCfg(ObsGroup):
 
 
 @configclass
+class GoalProgressCfg(ObsGroup):
+    """The critic's reference progress of the simulated state (ReferenceProgressObservation)."""
+
+    progress = ObsTerm(func=ReferenceProgressObservation, params={"measured": False})
+
+    def __post_init__(self) -> None:
+        self.enable_corruption = False
+        self.concatenate_terms = True
+
+
+@configclass
 class GraspObservationsCfg:
-    """Grasp's actor reads the policy group (and the feed-forward command); its critic also the pose and hand
-    progress and the context (remaining time, hand/table and hand/object forces)."""
+    """Grasp's actor reads the policy group (and the feed-forward command); its critic also the reference, pose and
+    hand progress and the context (remaining time, hand/table and hand/object forces)."""
 
     policy: PolicyObservationCfg = PolicyObservationCfg(
         goal_error_magnitude=ObsTerm(
             func=GoalErrorMagnitudeObservation,
             params={"pos_reference_scale_m": GRASP_POS_MAGNITUDE_REFERENCE_SCALE_M},
         ),
-        goal_progress=ObsTerm(func=ReferenceProgressObservation),
     )
+    # The critic's reference progress of the simulated state (not an actor input since 12-08).
+    goal_progress: GoalProgressCfg = GoalProgressCfg()
     feedforward_command: FeedforwardCommandObservationCfg = (
         FeedforwardCommandObservationCfg()
     )
