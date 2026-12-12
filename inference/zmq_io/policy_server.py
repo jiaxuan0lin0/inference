@@ -18,6 +18,13 @@ Beyond policy_node: an episode ends early when an arm or hand state has not arri
 receive time on this PC's steady clock, so clock offsets between the PCs do not matter), and a runtime error ends the
 episode (reported in its result) instead of the server. Either way the server stops publishing and the low-level PC
 holds the last targets.
+
+Object pose age (``--require-hardware``): training delivers each 30 Hz frame after a delay of up to 150 ms and drops
+2.5 % of the frames, so the actor reads poses up to 150 ms + two frame periods = 217 ms old
+(``object_age_training_max_s``). At a policy tick whose newest pose is older, the actor is not stepped: its memory and
+the runtime's command state stay, and the step publishes the held command again with the tick's stamp (a held step,
+``held`` in its ``policy_step``; ``held_steps`` in the result). The robot keeps its joint targets and hand
+feed-forward, and the next pose inside the range continues from exactly that command.
 """
 
 from __future__ import annotations
@@ -59,7 +66,9 @@ class ServerConfig:
     diagnostics_port: int = p.DIAGNOSTICS_PORT
     control_port: int = p.CONTROL_PORT
     episode_length_s: float = 15.0
-    object_age_training_max_s: float = 0.17
+    object_age_training_max_s: float = 0.2167
+    """The oldest object pose training's actor reads [s]: the 150 ms delay range plus two 30 Hz frame periods (a
+    dropped frame). Hardware mode holds the command at policy ticks whose pose is older."""
     input_timeout_s: float = 0.1
     """End the episode when no arm or hand state arrived for this long [s] (0: never)."""
     require_hardware: bool = False
@@ -123,6 +132,8 @@ class Step:
     reading: Reading
     arm_age: float
     hand_age: float
+    hold: bool = False
+    """The step publishes the held command again instead of stepping the runtime (module docstring)."""
     inference_s: float = 0.0
     arm_sent: float = 0.0
     hand: list[bytes] | None = None
@@ -180,6 +191,10 @@ class StepWorker:
             return
         finally:
             prepared.set()
+        # The command the robot holds before the episode's first step: the reset's (the measured joints, no
+        # feed-forward).
+        command = RobotCommand(arm_q_target=np.asarray(reading.arm_q), hand_q_target=np.asarray(reading.hand_q),
+                               hand_qd_target=np.zeros(p.HAND_JOINTS), hand_tau_ff=np.zeros(p.HAND_JOINTS))
         while True:
             with self.condition:
                 while self.waiting is None and not self.stopping:
@@ -189,7 +204,8 @@ class StepWorker:
                 step, self.waiting = self.waiting, None
             try:
                 started = time.monotonic()
-                command: RobotCommand = self.runtime.step(step.reading)
+                if not step.hold:
+                    command = self.runtime.step(step.reading)
                 step.inference_s = time.monotonic() - started
                 self.arm_socket.send_multipart(p.message(p.ARM_TARGET, {
                     "stamp": step.stamp, "seq": step.seq, "q_target": np.asarray(command.arm_q_target)}))
@@ -211,6 +227,7 @@ class EpisodeResult:
     end_reason: str = END_EPISODE_LENGTH
     steps: int = 0
     skipped_steps: int = 0
+    held_steps: int = 0
     object_age_beyond_training_steps: int = 0
     duration_s: float = 0.0
     error: str = ""
@@ -321,8 +338,12 @@ class PolicyServer:
                 missing.append(topic)
         return missing
 
+    def age_in_training(self, age_s: float) -> bool:
+        """Whether an object pose of this age [s] is one training's actor reads (``object_age_training_max_s``)."""
+        return -0.01 <= age_s <= self.config.object_age_training_max_s
+
     def pose_is_fresh(self, pose: p.ObjectPose | None) -> bool:
-        return pose is not None and -0.01 <= time.time() - pose.stamp <= self.config.object_age_training_max_s
+        return pose is not None and self.age_in_training(time.time() - pose.stamp)
 
     def status(self) -> dict:
         inputs = {topic: (None if self.inbox.take(topic) is None else round(self.inbox.silence(topic), 4))
@@ -384,8 +405,9 @@ class PolicyServer:
         self.last_result = result
         self.diagnostics.send_multipart(p.message(p.EPISODE, {"event": "end", "stamp": time.time(), **vars(result)}))
         self.log(f"episode ended: {result.end_reason}, {result.steps} steps, {result.skipped_steps} skipped, "
-                 f"{result.object_age_beyond_training_steps} with an object pose older than "
-                 f"{self.config.object_age_training_max_s * 1e3:.0f} ms" + (f", {result.error}" if result.error else ""))
+                 f"{result.held_steps} held, {result.object_age_beyond_training_steps} with an object pose older "
+                 f"than {self.config.object_age_training_max_s * 1e3:.0f} ms"
+                 + (f", {result.error}" if result.error else ""))
         return result
 
     def check_hardware_start(self) -> None:
@@ -427,13 +449,6 @@ class PolicyServer:
             self.inbox.drain()
             if self.config.require_hardware:
                 stale = self.hardware_inputs_missing()
-                if not self.pose_is_fresh(self.inbox.take(p.OBJECT_POSE)):
-                    if self.config.continuous and not stale:
-                        # Keep the reviewed task and actor memory. Resume stepping on the next fresh capture.
-                        hand = None
-                        previous_reading = time.monotonic()
-                        continue
-                    stale.append(p.OBJECT_POSE)
             else:
                 stale = [topic for topic in (p.ARM_STATE, p.HAND_STATE)
                          if timeout > 0.0 and self.inbox.silence(topic) > timeout]
@@ -441,19 +456,22 @@ class PolicyServer:
                 result.end_reason, result.stale_topics = END_STALE_INPUT, stale
                 break
             reading, now, arm_age, hand_age = self.reading()
+            # Hardware mode: a pose older than training's range holds the command (module docstring).
+            hold = self.config.require_hardware and not self.age_in_training(reading.object_age_s)
             read = time.monotonic()
             worker.submit(Step(seq=tick // HAND_TICKS_PER_STEP, scheduled=scheduled, read=read,
                                period=read - previous_reading, stamp=now, reading=reading, arm_age=arm_age,
-                               hand_age=hand_age))
+                               hand_age=hand_age, hold=hold))
             previous_reading = read
         result.duration_s = time.monotonic() - start
 
     def record(self, result: EpisodeResult, step: Step, hand_sent: float, tick_delay_max: float) -> None:
         beyond = step.reading.object_age_s > self.config.object_age_training_max_s
         result.steps += 1
+        result.held_steps += int(step.hold)
         result.object_age_beyond_training_steps += int(beyond)
         self.diagnostics.send_multipart(p.message(p.POLICY_STEP, {
-            "stamp": step.stamp, "seq": step.seq, "episode_time_s": step.seq / CONTROL_HZ,
+            "stamp": step.stamp, "seq": step.seq, "episode_time_s": step.seq / CONTROL_HZ, "held": step.hold,
             "object_age_s": step.reading.object_age_s, "object_age_beyond_training": bool(beyond),
             "arm_state_age_s": step.arm_age, "hand_state_age_s": step.hand_age,
             "start_delay_s": step.read - step.scheduled, "period_s": step.period, "inference_s": step.inference_s,

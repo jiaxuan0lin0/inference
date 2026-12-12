@@ -109,4 +109,5 @@ policy:
   device: cuda
   torch_threads: 1                                 # the runtime's CPU threads
   episode_length_s: 15.0
-  object_age_training_max_s: 0.17
+  # The oldest object pose training's actor reads: the 150 ms delay range + two 30 Hz frame periods (a dropped frame).
+  object_age_training_max_s: 0.2167

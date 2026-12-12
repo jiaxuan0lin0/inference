@@ -43,11 +43,9 @@ def velocity(state: dict, joints: int, q: np.ndarray, previous: np.ndarray | Non
 
 
 class GraspBridge:
-    def __init__(self, link: RobotLink, diagnostics: zmq.Socket, settings: dict,
-                 object_max_age_s: float, *, execute: bool = False):
+    def __init__(self, link: RobotLink, diagnostics: zmq.Socket, settings: dict, *, execute: bool = False):
         self.link, self.diagnostics = link, diagnostics
         self.execute = execute
-        self.object_max_age_s = object_max_age_s
         self.arm_limits = np.asarray(settings["fr3"]["pc_command"]["held_target_limits_rad"])
         self.hand_limits = np.asarray(settings["sharpa"]["command_range_rad"])
         self.hand_effort = p.vector(settings["sharpa"], "effort_limit_nm", p.HAND_JOINTS)
@@ -143,7 +141,7 @@ class GraspBridge:
         if np.any(hand_dq != 0) or np.any(np.abs(hand_tau) > self.hand_effort + LIMIT_TOLERANCE):
             raise ValueError("policy requested an unsupported Sharpa velocity or torque")
         stamp = p.number(step, "stamp")
-        return stamp, stamp - p.number(step, "object_age_s"), reply(arm_q, hand_q, hand_tau)
+        return stamp, stamp - p.number(step, "object_age_s"), step.get("held") is True, reply(arm_q, hand_q, hand_tau)
 
     def _policy_reply(self, now: float) -> dict | None:
         self._read_diagnostics(now)
@@ -165,20 +163,17 @@ class GraspBridge:
         if self.command is None:
             self.reply_reason = "awaiting_step"
             return None
-        stamp, pose_stamp, command = self.command
+        stamp, pose_stamp, held, command = self.command
         self.command_age_ms = 1000 * (now - stamp)
         self.pose_age_ms = 1000 * (now - pose_stamp)
-        fresh_command = -CLOCK_TOLERANCE_S <= now - stamp <= COMMAND_TIMEOUT_S
-        fresh_pose = -CLOCK_TOLERANCE_S <= now - pose_stamp <= self.object_max_age_s
-        if fresh_command and fresh_pose:
-            self.reply_reason = "policy" if self.execute else "preview"
+        # The policy server judges the object pose's age at its policy step, on its own clock, and holds the command
+        # while the pose is older than training's range (a held step). Here only the command's freshness is checked.
+        if -CLOCK_TOLERANCE_S <= now - stamp <= COMMAND_TIMEOUT_S:
+            self.reply_reason = "preview" if not self.execute else "policy_hold" if held else "policy"
             return command
         if not self.continuous:
             self.disarm()
-        if not fresh_pose and not fresh_command:
-            self.reply_reason = "stale_command_and_pose"
-        else:
-            self.reply_reason = "stale_pose" if fresh_command else "stale_command"
+        self.reply_reason = "stale_command"
         return None
 
     def handle(self, request: dict) -> dict:
@@ -224,9 +219,6 @@ def serve_bridge(bind: str, policy_host: str, *, policy_config: Path = DEFAULT_P
                  settings_path: Path = DEFAULT_SETTINGS, execute: bool = False) -> None:
     config = yaml.safe_load(policy_config.read_text())
     ports = config.get("zmq", {})
-    object_max_age = float(config.get("policy", {}).get("object_age_training_max_s", 0.17))
-    if not math.isfinite(object_max_age) or object_max_age <= 0.0:
-        raise ValueError("object_age_training_max_s must be finite and positive")
     settings = yaml.safe_load(settings_path.read_text())
     with zmq.Context() as context, context.socket(zmq.REP) as socket, context.socket(zmq.SUB) as diagnostics:
         socket.linger = diagnostics.linger = 0
@@ -238,7 +230,7 @@ def serve_bridge(bind: str, policy_host: str, *, policy_config: Path = DEFAULT_P
                          arm_port=ports.get("arm_port", p.ARM_PORT), hand_port=ports.get("hand_port", p.HAND_PORT),
                          hardware_enabled=execute)
         try:
-            bridge = GraspBridge(link, diagnostics, settings, object_max_age, execute=execute)
+            bridge = GraspBridge(link, diagnostics, settings, execute=execute)
             mode = "policy targets enabled" if execute else "measured-position replies with zero feedforward"
             print(f"Controller endpoint {bind} ({mode})", flush=True)
             counts = Counter()

@@ -69,6 +69,9 @@ Python 的底层进程可以直接用 `RobotLink`；C++ 用 cppzmq + msgpack-c�
 
 - 输入超时：回合中 arm / hand state 超过 `input_timeout_s`（默认 0.1 s，按策略 PC 的接收时刻算，不受两机时钟偏差影响）
   没到，回合提前结束（`stale_input`）。
+- 物体位姿过期（`--require-hardware`）：策略步读到的位姿超过 `object_age_training_max_s`（217 ms = 训练的 150 ms
+  延迟范围 + 两个相机帧周期）时，这一步不跑策略，原样重发上一条指令（`policy_step` 里 `held: true`，结果里
+  `held_steps`）；手臂目标和手部前馈保持不变，位姿回到范围内后从这条指令继续。
 - 推理线程出错只结束当前回合（结果里带 `error`），服务端继续运行。
 - `run_grasp` 的回复在物体编码完成、回合真正开始时才发（网格有问题会直接在回复里报错）。
 

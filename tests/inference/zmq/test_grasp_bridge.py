@@ -49,7 +49,7 @@ def start_episode(clock, messages, *, continuous=False):
     messages.append(p.message(p.EPISODE, {"event": "start", "stamp": clock.now + 0.001, "continuous": continuous}))
 
 
-def queue_step(clock, link, messages, request, *, seq=0, pose_age=0.05):
+def queue_step(clock, link, messages, request, *, seq=0, pose_age=0.05, held=False):
     stamp = clock.now + 0.002
     arm_target = request["arm_state"]["position"].copy()
     arm_target[-1] += 0.01
@@ -58,12 +58,12 @@ def queue_step(clock, link, messages, request, *, seq=0, pose_age=0.05):
         "seq": seq, "stamp": stamp, "q": [0.01] * p.HAND_JOINTS,
         "qd": [0.0] * p.HAND_JOINTS, "tau_ff": [0.01] * p.HAND_JOINTS,
     }
-    messages.append(p.message(p.POLICY_STEP, {"seq": seq, "stamp": stamp, "object_age_s": pose_age}))
+    messages.append(p.message(p.POLICY_STEP, {"seq": seq, "stamp": stamp, "object_age_s": pose_age, "held": held}))
 
 
 def test_preview_publishes_derived_velocities_and_returns_measured_positions(setup_bridge):
     clock, link, diagnostics, settings, messages, request = setup_bridge
-    bridge = g.GraspBridge(link, diagnostics, settings, 0.17)
+    bridge = g.GraspBridge(link, diagnostics, settings)
     tick(bridge, clock, request)
     link.publish_arm_state.assert_not_called()
     request["arm_state"]["position"][0] += 0.004
@@ -77,7 +77,7 @@ def test_preview_publishes_derived_velocities_and_returns_measured_positions(set
 
 def test_execute_only_uses_matching_step_from_current_episode(setup_bridge):
     clock, link, diagnostics, settings, messages, request = setup_bridge
-    bridge = g.GraspBridge(link, diagnostics, settings, 0.17, execute=True)
+    bridge = g.GraspBridge(link, diagnostics, settings, execute=True)
     request["arm_state"]["velocity"] = [0.0] * p.ARM_JOINTS
     request["hand_state"]["velocities"] = [0.0] * p.HAND_JOINTS
     start_episode(clock, messages)
@@ -98,13 +98,13 @@ def test_execute_only_uses_matching_step_from_current_episode(setup_bridge):
     assert not any(tick(bridge, clock, request)["hand_tau_ff"])
 
 
-@pytest.mark.parametrize("fault", ["command timeout", "pose timeout", "out of limits", "new session"])
+@pytest.mark.parametrize("fault", ["command timeout", "out of limits", "new session"])
 def test_hold_on_fault_until_next_episode(setup_bridge, fault):
     clock, link, diagnostics, settings, messages, request = setup_bridge
-    bridge = g.GraspBridge(link, diagnostics, settings, 0.17, execute=True)
+    bridge = g.GraspBridge(link, diagnostics, settings, execute=True)
     tick(bridge, clock, request)
     start_episode(clock, messages)
-    queue_step(clock, link, messages, request, pose_age=0.14 if fault == "pose timeout" else 0.05)
+    queue_step(clock, link, messages, request)
     assert any(tick(bridge, clock, request)["hand_tau_ff"])
 
     if fault == "out of limits":
@@ -112,7 +112,7 @@ def test_hold_on_fault_until_next_episode(setup_bridge, fault):
         link.take_hand_command.return_value["tau_ff"][0] = 100.0
     if fault == "new session":
         request["session_id"] = "second"
-    dt = {"command timeout": 0.055, "pose timeout": 0.016}.get(fault, 0.004)
+    dt = 0.055 if fault == "command timeout" else 0.004
     tick(bridge, clock, request, dt)
     assert not any(tick(bridge, clock, request, dt)["hand_tau_ff"])
     queue_step(clock, link, messages, request, seq=2)
@@ -122,15 +122,30 @@ def test_hold_on_fault_until_next_episode(setup_bridge, fault):
     assert any(tick(bridge, clock, request)["hand_tau_ff"])
 
 
+def test_old_pose_keeps_the_command_and_held_steps_are_reported(setup_bridge):
+    """The policy server judges the pose age; a fresh command passes whatever its pose's age."""
+    clock, link, diagnostics, settings, messages, request = setup_bridge
+    bridge = g.GraspBridge(link, diagnostics, settings, execute=True)
+    tick(bridge, clock, request)
+    start_episode(clock, messages)
+    queue_step(clock, link, messages, request, pose_age=0.5)
+    assert tick(bridge, clock, request)["hand_tau_ff"] == [0.01] * p.HAND_JOINTS
+    assert bridge.reply_reason == "policy" and bridge.pose_age_ms > 500
+    queue_step(clock, link, messages, request, seq=1, pose_age=0.6, held=True)
+    assert tick(bridge, clock, request)["hand_tau_ff"] == [0.01] * p.HAND_JOINTS
+    assert bridge.reply_reason == "policy_hold"
+
+
 def test_continuous_bridge_resumes_fresh_commands_and_reports_hard_faults(setup_bridge):
     clock, link, diagnostics, settings, messages, request = setup_bridge
-    bridge = g.GraspBridge(link, diagnostics, settings, 0.17, execute=True)
+    bridge = g.GraspBridge(link, diagnostics, settings, execute=True)
     tick(bridge, clock, request)
     start_episode(clock, messages, continuous=True)
-    queue_step(clock, link, messages, request, pose_age=0.16)
+    queue_step(clock, link, messages, request)
     assert any(tick(bridge, clock, request)["hand_tau_ff"])
-    assert not any(tick(bridge, clock, request, dt=0.02)["hand_tau_ff"])
-    assert not any(tick(bridge, clock, request)["hand_tau_ff"])
+    assert any(tick(bridge, clock, request, dt=0.05)["hand_tau_ff"])
+    assert not any(tick(bridge, clock, request, dt=0.05)["hand_tau_ff"])
+    assert bridge.reply_reason == "stale_command"
     queue_step(clock, link, messages, request, seq=1)
     assert any(tick(bridge, clock, request)["hand_tau_ff"])
 
@@ -147,12 +162,13 @@ def test_continuous_bridge_resumes_fresh_commands_and_reports_hard_faults(setup_
 
 def test_recovery_limits_reentry_and_holds_immediately_on_second_dropout(setup_bridge):
     clock, link, diagnostics, settings, messages, request = setup_bridge
-    bridge = g.GraspBridge(link, diagnostics, settings, .17, execute=True)
+    bridge = g.GraspBridge(link, diagnostics, settings, execute=True)
     tick(bridge, clock, request)
     start_episode(clock, messages, continuous=True)
-    queue_step(clock, link, messages, request, pose_age=.16)
+    queue_step(clock, link, messages, request)
     assert any(tick(bridge, clock, request)["hand_tau_ff"])
-    assert not any(tick(bridge, clock, request, .015)["hand_tau_ff"])
+    tick(bridge, clock, request, .05)
+    assert not any(tick(bridge, clock, request, .05)["hand_tau_ff"])
     queue_step(clock, link, messages, request, seq=1)
     link.take_arm_target.return_value["q_target"][0] = .05
     link.take_hand_command.return_value["q"][0] = .1
@@ -163,7 +179,7 @@ def test_recovery_limits_reentry_and_holds_immediately_on_second_dropout(setup_b
         assert response["hand_q"][0] == pytest.approx(.025 * step)
         assert response["hand_tau_ff"][0] == pytest.approx(min(step * settings["sharpa"]["feedforward_increment_nm"][0], 1.))
     assert tick(bridge, clock, request, .06)["hand_tau_ff"] == [0.] * 22
-    assert bridge.reply_reason == "stale_command_and_pose"
+    assert bridge.reply_reason == "stale_command"
 
 
 def test_multipart_streams_one_policy_step_apart(setup_bridge):
@@ -187,7 +203,7 @@ def test_multipart_streams_one_policy_step_apart(setup_bridge):
         link.state = context.socket(zmq.PUB)
         link.hardware_enabled = True
         try:
-            bridge = g.GraspBridge(link, diag_sub, settings, 0.17, execute=True)
+            bridge = g.GraspBridge(link, diag_sub, settings, execute=True)
             tick(bridge, clock, request)
             start = clock.now
             diag_pub.send_multipart(p.message(p.EPISODE, {"event": "start", "stamp": start + .001}))

@@ -23,5 +23,6 @@ policy:
   device: cpu                         # batch 1: CPU 11 ms median / 0 skipped, CUDA 15 ms / 6 % skipped (RTX 4070 laptop, 2026-12-08)
   torch_threads: 1
   episode_length_s: 15.0
-  object_age_training_max_s: 0.17
+  # The oldest object pose training's actor reads: the 150 ms delay range + two 30 Hz frame periods (a dropped frame).
+  object_age_training_max_s: 0.2167
   input_timeout_s: 0.1                # end the episode when no arm / hand state arrived for this long (0: never)

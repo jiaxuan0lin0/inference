@@ -29,6 +29,15 @@ class FailingRuntime(HoldRuntime):
         return super().step(reading)
 
 
+class DriftRuntime(HoldRuntime):
+    """Every step moves the first arm joint's target by 0.1 mrad: a held step repeats the previous target."""
+
+    def step(self, reading):
+        command = super().step(reading)
+        command.arm_q_target[0] += 1e-4 * self.steps
+        return command
+
+
 @pytest.fixture
 def mesh(tmp_path):
     path = tmp_path / "object.obj"
@@ -155,9 +164,10 @@ def test_hardware_mode_requires_live_telemetry_and_reviewed_pose(mesh):
         reply = operator.run_grasp(mesh, **TASK, preview_pose=outdated)
         assert not reply["ok"] and "object moved" in reply["error"]
         assert operator.run_grasp(mesh, **TASK, preview_pose=robot.object_pose) == {"ok": True}
-        robot.object_pose = None
+        robot.object_pose = None  # The camera stops: the episode holds its command to its end.
         result = operator.wait(0.05)
-        assert result["end_reason"] == END_STALE_INPUT and result["stale_topics"] == [p.OBJECT_POSE]
+        assert result["end_reason"] == END_EPISODE_LENGTH and result["stale_topics"] == [], result
+        assert result["held_steps"] > 90 and result["steps"] >= 115, result
     finally:
         close_robot()
         close_server()
@@ -186,7 +196,7 @@ def test_preview_session_rejects_other_pick_requests(mesh):
 
 
 def test_continuous_run_survives_horizon_motion_and_camera_gap(mesh):
-    runtime = HoldRuntime()
+    runtime = DriftRuntime()
     _, close_server, context = start_server(runtime, episode_length_s=0.15, require_hardware=True, continuous=True)
     robot, close_robot = start_robot(context)
     try:
@@ -198,18 +208,22 @@ def test_continuous_run_survives_horizon_motion_and_camera_gap(mesh):
         pose = robot.object_pose.copy()
         assert operator.run_grasp(mesh, **TASK, preview_pose=pose)["ok"]
         robot.object_pose = None
-        time.sleep(0.35)
+        time.sleep(0.35)  # The last pose is now older than training's range.
         status = operator.status()
         assert status["running"] and status["object_pose"] is None
-        count = len(robot.arm_targets)
+        steps, count = runtime.steps, len(robot.arm_targets)
         time.sleep(0.1)
-        assert len(robot.arm_targets) == count
+        held = [message["q_target"][0] for _, message in robot.arm_targets[count:]]
+        # The actor is not stepped and the held command keeps arriving at the policy rate.
+        assert runtime.steps == steps and len(held) >= 4 and len(set(held)) == 1, (runtime.steps, steps, held)
         pose[0] += 0.05
         robot.object_pose = pose
         deadline = time.monotonic() + 1.0
-        while len(robot.arm_targets) <= count + 3 and time.monotonic() < deadline:
+        while runtime.steps <= steps + 3 and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert len(robot.arm_targets) > count + 3 and runtime.objects == [mesh]
+        assert runtime.steps > steps + 3 and runtime.objects == [mesh]
+        time.sleep(0.05)
+        assert robot.arm_targets[-1][1]["q_target"][0] > held[0]
         assert operator.cancel()["running"]
         assert operator.wait(0.02)["end_reason"] == END_CANCELED
     finally:

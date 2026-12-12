@@ -40,7 +40,8 @@ Messages (payload fields):
 ``hand_command``  policy -> low-level, every 240 Hz tick (the newest step's command, repeated until the next one)
     ``stamp``, ``seq``, ``q`` (22) [rad], ``qd`` (22, zeros) [rad/s], ``tau_ff`` (22) [N m]:
     ``set_mit_control(q, qd, tau_ff)`` with the training's MIT gains, set once before the episode (ROBOT_SETTINGS.md)
-``policy_step``   policy -> diagnostics, per computed step: the ages, delays and step time (``PolicyStep.msg``)
+``policy_step``   policy -> diagnostics, per computed step: the ages, delays and step time (``PolicyStep.msg``);
+    ``held``: the step repeated the previous command (the object pose was older than training's range)
 ``episode``       policy -> diagnostics: ``{"event": "start" | "end", ...}`` (the end carries the result)
 
 Control (REQ -> REP, one reply per request):

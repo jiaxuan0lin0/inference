@@ -20,7 +20,8 @@ steps that hold the lock throughout (tests/inference/ros2/test_policy_node.py) a
 LSTM memory, the command filters) in the node's process and needs no transport; the tick delays are reported in
 PolicyStep. ``torch_threads`` sets the runtime's CPU threads (main; one measured best on four cores).
 
-Object age: an age beyond ``object_age_training_max_s`` (training's delay range and a frame) is outside training. It is
+Object age: an age beyond ``object_age_training_max_s`` (training's delay range and two frame periods: a dropped
+frame) is outside training. It is
 reported (PolicyStep, the result's count, a warning after the episode) and the episode goes on: the e-stop is the
 safety.
 
@@ -96,7 +97,7 @@ class PolicyNode(Node):
             return self.declare_parameter(name, default).value
 
         self.episode_steps = round(parameter("episode_length_s", 15.0) * CONTROL_HZ)
-        self.object_age_training_max_s = parameter("object_age_training_max_s", 0.17)
+        self.object_age_training_max_s = parameter("object_age_training_max_s", 0.2167)
         self.torch_threads = parameter("torch_threads", 1)
         self.arm_joint_names = list(parameter("arm_joint_names", Parameter.Type.STRING_ARRAY))
         self.hand_joint_names = list(parameter("hand_joint_names", Parameter.Type.STRING_ARRAY))
