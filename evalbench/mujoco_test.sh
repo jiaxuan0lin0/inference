@@ -5,7 +5,7 @@
 #
 # perception: gt | gt_noise | fp_oracle_mask (also FOUNDATIONPOSE=<FoundationPose checkout>, CAMERAS=1|2, default 2).
 # IDS: the episode subset (default $EVALBENCH_DATA/ids/gate6.ids.jsonl; IDS=all runs the whole manifest).
-# LANES (default 6) lanes in one process; DEVICE (default cuda:0); BLOCK the SAPG block (default 1).
+# LANES (default 6) lanes in one process; DEVICE (default cuda:0); BLOCK the SAPG block (default 2).
 # Runner args, e.g. --horizon 60 --limit 2 --video 2 (python -m evalbench.runner.cli --help).
 set -euo pipefail
 
@@ -14,7 +14,7 @@ shift 3
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA="$(cd "${EVALBENCH_DATA:?set EVALBENCH_DATA to the mujoco_test bundle}" && pwd)"
 IDS="${IDS:-$DATA/ids/gate6.ids.jsonl}"
-LANES="${LANES:-6}" DEVICE="${DEVICE:-cuda:0}" BLOCK="${BLOCK:-1}"
+LANES="${LANES:-6}" DEVICE="${DEVICE:-cuda:0}" BLOCK="${BLOCK:-2}"
 
 # The training's rest-mode target set: the stage's configuration loads it by name from the training code's target-set
 # directory at import (core/targets/target_set.py TARGET_SET_ROOT), so the bundle's copy is linked there.

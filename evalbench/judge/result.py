@@ -50,12 +50,14 @@ import torch
 from manipulation.tasks.functional_grasping.stages.adjustontable.hand_nodes import FINGERS
 from manipulation.tasks.functional_grasping.stages.adjustontable.hand_rope import CHAIN_POINTS
 from manipulation.tasks.functional_grasping.stages.adjustontable.ladder import STRICT_HEIGHT_BAND_M
-from manipulation.tasks.functional_grasping.stages.adjustontable.lift import LIFT_HOLD_RADIUS_M
 from manipulation.tasks.functional_grasping.stages.adjustontable.out_of_bounds import CAUSES
 
 from evalbench.core.types import JudgeResult
 
 WINDOW_TICKS = 48
+# The lift curve's steady rule (module docstring): the palm within 1 cm of the window's first frame, the benchmark's own
+# value (the training's lift rows read no steadiness since 436c133bc).
+LIFT_CURVE_PALM_RADIUS_M = 0.01
 FUNNEL = ("contact", "two_finger_hold", "C", "height_band", "final")
 CURVES = ("grasp", "lift")
 LOAD_N = 0.1
@@ -226,7 +228,7 @@ class EpisodeScorer:
         full = self.filled >= WINDOW_TICKS
         score = self.ratio.amax(-1)
         oldest = self.palm[:, self.slot]
-        steady = (self.palm - oldest[:, None]).norm(dim=-1).amax(-1) <= LIFT_HOLD_RADIUS_M
+        steady = (self.palm - oldest[:, None]).norm(dim=-1).amax(-1) <= LIFT_CURVE_PALM_RADIUS_M
         window = self.ring.amax(1)
         window[:, -5:] = self.ring[:, :, -5:].mean(1)
         for c in CURVES:

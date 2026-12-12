@@ -4,13 +4,16 @@ Exactly the action terms' per-control-step processing (core/control/arm_actions.
 core/control/actions.SharpaMITAction.process_actions), on the policy process's own state:
 
 * arm (7 latents): the repository's ``fr3_joint_command_kernel`` (manipulation/controllers/fr3_joint_delta.py, the
-  same Warp kernel training launched; ``wp.launch`` on the tensors' device as the action term does off CUDA) - the
-  bounded request, the command filter (EMA weight w from the checkpoint), the acceleration limit, the held target's
-  windup projection around the actor's own measured arm joints (the delayed reading of this step's observation) and
-  the joint limits minus the margin; the executed velocity;
-* hand (22 + 22 latents): the command filter on each channel's bounded request (torch.lerp_, w), the held feed-forward
-  moved by Kp s u_f within +-E (Kp the nominal stiffness, s the per-step increment = velocity limit x control step), the
-  joint target by the repository's SharpaMITController (projection into the command range, the increment, the clamp).
+  same Warp kernel training launched, one thread per lane; ``wp.launch`` on the tensors' device as the action term does
+  off CUDA) - the request clipped to [-1, 1], the command filter (EMA weight w from the checkpoint), the acceleration
+  limit, the held target's windup projection around the actor's own measured arm joints (the delayed reading of this
+  step's observation) and the joint limits minus the margin; the executed velocity (and the discard, which only the
+  training's bounds loss reads);
+* hand (22 + 22 latents): the command filter on each channel's request clipped to [-1, 1] (clip_command, torch.lerp_,
+  w), the held feed-forward moved by Kp s u_f and clipped to +-E (clamp_effort; Kp the nominal stiffness, s the
+  per-step increment = velocity limit x control step), the joint target by the repository's SharpaMITController
+  (projection into the command range, the increment, the clamp). No force unloading: the action terms read no contact
+  force.
 
 The robot side (the arm command delay, hold and miss, the ramp, the implicit joint drive, the hand's FIFO and MIT PD) is
 builder A's (evalbench/control): it receives ``RobotCommand`` once per control step. Reset: the held targets are the
@@ -23,10 +26,10 @@ import torch
 import warp as wp
 
 from manipulation.controllers.fr3_joint_delta import fr3_joint_command_kernel
-from manipulation.controllers.sharpa_mit import SharpaMITController
+from manipulation.controllers.sharpa_mit import SharpaMITController, clamp_effort
 from manipulation.robots import FR3_JOINT_NAMES, SHARPA_JOINT_NAMES
 from manipulation.tasks.functional_grasping.core.control.command_filter import CommandFilterState
-from manipulation.tasks.functional_grasping.core.rl.model.action_mapping import feedforward_command, sqrt_normalize
+from manipulation.tasks.functional_grasping.core.rl.model.action_mapping import clip_command
 from manipulation.tensor_rows import fill_rows
 
 ARM = len(FR3_JOINT_NAMES)
@@ -60,6 +63,7 @@ class CommandSide:
         self.joint_ids = torch.arange(ARM, dtype=torch.int32, device=device)
         self.held_target = torch.zeros(num_lanes, ARM, device=device)
         self.velocity = torch.zeros_like(self.held_target)
+        self.arm_discard = torch.zeros_like(self.held_target)
         self.arm_filter = CommandFilterState(num_lanes, device, self.weight, speed=ARM)
         # The hand (SharpaMITAction): the per-step increment s = velocity limit x control step, the command range (the
         # soft working range under the mechanical stops), Kp s and the effort bound E.
@@ -105,17 +109,16 @@ class CommandSide:
         actions = actions.to(self.device, torch.float32).contiguous()
         measured = measured_joint_pos.to(self.device, torch.float32).contiguous()
         arm = actions[:, :ARM].contiguous()
-        wp.launch(fr3_joint_command_kernel, dim=(arm.shape[0], ARM), inputs=[
+        wp.launch(fr3_joint_command_kernel, dim=arm.shape[0], inputs=[
             wp.from_torch(arm), 0, wp.from_torch(measured), wp.from_torch(self.joint_ids), wp.from_torch(self.lower),
             wp.from_torch(self.upper), wp.from_torch(self.max_speed), wp.from_torch(self.windup), self.acceleration_step,
             self.dt, self.weight, wp.from_torch(self.held_target), wp.from_torch(self.velocity),
-            wp.from_torch(self.arm_filter.speed)], device=str(self.device))
+            wp.from_torch(self.arm_filter.speed), wp.from_torch(self.arm_discard)], device=str(self.device))
         latents = actions[:, ARM:]
-        position = self.hand_filter.position.lerp_(sqrt_normalize(latents[:, :HAND].unsqueeze(-1)).squeeze(-1),
-                                                   self.hand_filter.weight)
-        executed_ff = self.hand_filter.feedforward.lerp_(feedforward_command(latents[:, HAND:]), self.hand_filter.weight)
+        position = self.hand_filter.position.lerp_(clip_command(latents[:, :HAND]), self.hand_filter.weight)
+        executed_ff = self.hand_filter.feedforward.lerp_(clip_command(latents[:, HAND:]), self.hand_filter.weight)
         requested = self.controller.feedforward_effort + self.feedforward_increment * executed_ff
-        feedforward = torch.minimum(torch.maximum(requested, -self.feedforward_bound), self.feedforward_bound)
+        feedforward, _ = clamp_effort(requested, self.feedforward_bound)
         self.controller.set_bounded_command(position, measured[:, ARM:], self.command_limits)
         self.controller.set_feedforward_effort(feedforward)
 

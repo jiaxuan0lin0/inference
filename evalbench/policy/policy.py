@@ -5,7 +5,7 @@ side of the action terms (actions.CommandSide), the lift command source (lift_co
 (observations.py). Per control step and lane batch:
 
     policy.reset(lanes, targets, start_joint_pos, lift_target)   # an episode start (after the reset's write)
-    command = policy.act(sensed, root_pose, root_vel, native_target=..., prelift=...)
+    command = policy.act(sensed, root_pose, root_vel, native_target=...)
 
 ``act`` builds the actor groups from the tier's reading (sensing/tiers.Sensed) and the PC state, runs the actor's
 deterministic D2 mean (``[mean latents, load estimates]``, its memory advanced), maps the env actions through the PC side
@@ -26,7 +26,7 @@ from .lift_command import DeployableLift
 from .observations import ActorObservations, Reading, TaskInputs
 
 # The actor groups' widths (the term classes' feature dims; hand_object_geometry the raw snapshot).
-GROUP_WIDTHS = {"policy": 195, "feedforward_command": 22, "lift_command": 1, "object_shape": 30,
+GROUP_WIDTHS = {"policy": 192, "feedforward_command": 22, "lift_command": 1, "object_shape": 30,
                 "hand_object_geometry": 275, "hand_split": 110, "policy_block": 1}
 
 
@@ -73,7 +73,6 @@ class CheckpointPolicy:
         f = lambda *shape: torch.zeros(*shape, device=self.device)  # noqa: E731
         self.palm_position, self.palm_quaternion, self.hand_q = f(n, 3), f(n, 4), f(n, 22)
         self.object_index = torch.zeros(n, dtype=torch.long, device=self.device)
-        self.steps = torch.zeros(n, dtype=torch.long, device=self.device)
         self.actor.ensure_memory(n)
 
     def reset(self, lanes, targets, object_index, start_joint_pos: torch.Tensor, lift_target_m: torch.Tensor) -> None:
@@ -87,7 +86,6 @@ class CheckpointPolicy:
         self.palm_quaternion[ids] = q / torch.linalg.vector_norm(q, dim=-1, keepdim=True)
         self.hand_q[ids] = f([t.hand_q_rad for t in targets])
         self.object_index[ids] = torch.as_tensor(object_index, dtype=torch.long, device=self.device)
-        self.steps[ids] = 0
         self.commands.reset(ids, start_joint_pos)
         self.deployable.reset(ids, lift_target_m)
         done = torch.zeros(self.num_lanes, dtype=torch.bool, device=self.device)
@@ -96,13 +94,13 @@ class CheckpointPolicy:
 
     def task_inputs(self, lift_target, root_pose, root_vel) -> TaskInputs:
         return TaskInputs(self.palm_position, self.palm_quaternion, self.hand_q, self.object_index, lift_target,
-                          self.steps > 0, root_pose.to(self.device), root_vel.to(self.device))
+                          root_pose.to(self.device), root_vel.to(self.device))
 
     @torch.inference_mode()
     def act(self, sensed, root_pose, root_vel, *, native_target: torch.Tensor | None = None) -> PolicyStep:
         reading = Reading(sensed.joint_pos.to(self.device), sensed.joint_vel.to(self.device),
                           sensed.palm_pose.to(self.device), sensed.palm_vel.to(self.device),
-                          sensed.object_pose.to(self.device), sensed.object_age.to(self.device))
+                          sensed.object_pose.to(self.device))
         task = self.task_inputs(None, root_pose, root_vel)
         if self.lift_source is LiftCommandSource.NATIVE_TRUE_T:
             if native_target is None:
@@ -115,7 +113,6 @@ class CheckpointPolicy:
         raw = self.actor(obs)
         action = self.actor.env_actions(raw, obs)
         self.commands.step(action, reading.joint_pos)
-        self.steps += 1
         arm, hand, ff = self.commands.command()
         return PolicyStep(arm, hand, ff, obs, raw, action, target.clone())
 

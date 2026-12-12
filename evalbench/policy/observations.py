@@ -7,14 +7,13 @@ core/mdp/hand_object_geometry.py, core/mdp/split_observations.py) with its ``mea
 are IsaacLab ManagerTermBase objects welded to the environment (scene articulations, the action terms and the sensor
 model by isinstance), so their ``__call__`` bodies are restated here line for line on the same repository helpers
 (_normalize_position, _rotation_6d_from_quat, _relative_twist, rotation_error_6d, goal_error_magnitude,
-reference_progress_from_error, remaining_height_column, the shape table, the token table's snapshot kernel and the
-hand's link kinematics); gates/obs_compare.py checks every column against IsaacLab on recorded inputs.
+remaining_height_column, the shape table, the token table's snapshot kernel and the hand's link kinematics). The
+object pose's age and the reference progress are not actor inputs (critic only since schema 160).
 
 ``Reading``: what the actor reads at a control step - the delayed joints (arm and hand, the hand with its reading noise),
-the delayed palm pose and twist, the delivered object pose and its age (the perception tier's; sensing/). ``TaskInputs``:
-the episode's target (the final palm pose in the object frame, the grasp hand, the object's catalog slot), the lift
-target T (native) or T-hat (deployable) and whether a physics tick has run in the episode (the course's prelift latch:
-the lifecycle latches it at the first tick without an overload, i.e. from the second observation of an episode on).
+the delayed palm pose and twist, the delivered object pose (the perception tier's; sensing/). ``TaskInputs``: the
+episode's target (the final palm pose in the object frame, the grasp hand, the object's catalog slot) and the lift
+target T (native) or T-hat (deployable).
 """
 from __future__ import annotations
 
@@ -57,16 +56,7 @@ from manipulation.tasks.functional_grasping.shape.point_tokens import (
     launch_snapshot,
 )
 from manipulation.tasks.functional_grasping.shape.policy_table import PolicyShapeTable
-from manipulation.tasks.functional_grasping.stages.adjustontable.course.tolerances import (
-    COURSE_REFERENCE_POSITION_M,
-    COURSE_REFERENCE_ROTATION_RAD,
-)
 from manipulation.tasks.functional_grasping.stages.adjustontable.lift import remaining_height_column
-from manipulation.tasks.functional_grasping.stages.adjustontable.observations import (
-    ReferenceProgressObservation,
-    reference_progress_from_error,
-)
-from manipulation.tasks.functional_grasping.stages.adjustontable.task_state import course_tolerance_bounds
 
 from evalbench.judge.shim import ShimArticulation
 
@@ -77,29 +67,27 @@ from .actions import ARM, HAND, CommandSide
 class Reading:
     """The actor's readings at a control step (every lane): ``joint_pos`` / ``joint_vel`` (N, 29) canonical order,
     ``palm_pose`` (N, 7) and ``palm_vel`` (N, 6) world [m, xyzw; m/s, rad/s], ``object_pose`` (N, 7) the delivered
-    object pose (root origin, world), ``object_age`` (N, 1) [s]."""
+    object pose (root origin, world)."""
 
     joint_pos: torch.Tensor
     joint_vel: torch.Tensor
     palm_pose: torch.Tensor
     palm_vel: torch.Tensor
     object_pose: torch.Tensor
-    object_age: torch.Tensor
 
 
 @dataclass
 class TaskInputs:
     """The episode's task as the actor reads it (every lane): ``palm_position`` (N, 3) / ``palm_quaternion`` (N, 4) the
     final palm pose in the object frame, ``hand_q`` (N, 22) the grasp hand, ``object_index`` (N,) the object's configured
-    catalog slot, ``lift_target`` (N,) T or T-hat [world z, m], ``prelift`` (N,) bool (a tick has run: module
-    docstring), ``root_pose`` (N, 7) / ``root_vel`` (N, 6) the FR3 base's (fixed) pose and twist."""
+    catalog slot, ``lift_target`` (N,) T or T-hat [world z, m], ``root_pose`` (N, 7) / ``root_vel`` (N, 6) the FR3
+    base's (fixed) pose and twist."""
 
     palm_position: torch.Tensor
     palm_quaternion: torch.Tensor
     hand_q: torch.Tensor
     object_index: torch.Tensor
     lift_target: torch.Tensor
-    prelift: torch.Tensor
     root_pose: torch.Tensor
     root_vel: torch.Tensor
 
@@ -158,7 +146,6 @@ class ActorObservations:
         self.position_smoothing = float(state.goal_position_smoothing_m)
         self.rotation_smoothing = float(state.goal_rotation_smoothing_rad)
         self.target_scale = float(state.target_position_input_scale_m)
-        self.bounds = course_tolerance_bounds(state)
         self.block = float(block)
         # The frozen shape table and the point-token table of the configured catalog objects (core/mdp/object_shape.
         # policy_shape_table, hand_object_geometry.hand_object_token_table, with their checks), each run of slots from
@@ -269,19 +256,6 @@ class ActorObservations:
         p, q = self._palm_error(r, task)
         return goal_error_magnitude(p, axis_angle_from_quat(q), GRASP_POS_MAGNITUDE_REFERENCE_SCALE_M)
 
-    def goal_progress(self, r: Reading, task: TaskInputs) -> torch.Tensor:
-        """observations.ReferenceProgressObservation (measured; the prelift latch)."""
-        p, q = self._palm_error(r, task)
-        distance = torch.linalg.vector_norm(p, dim=-1, keepdim=True)
-        theta = torch.linalg.vector_norm(axis_angle_from_quat(q), dim=-1, keepdim=True)
-        latched = task.prelift.unsqueeze(-1)
-        cls = ReferenceProgressObservation
-        return torch.cat((
-            reference_progress_from_error(distance, COURSE_REFERENCE_POSITION_M, self.bounds.final_position_m,
-                                          cls.MINIMUM_POSITION_SPAN_M, latched),
-            reference_progress_from_error(theta, COURSE_REFERENCE_ROTATION_RAD, self.bounds.final_rotation_rad,
-                                          cls.MINIMUM_ROTATION_SPAN_RAD, latched)), dim=-1)
-
     def hand_object_geometry(self, r: Reading, task: TaskInputs) -> torch.Tensor:
         """hand_object_geometry.HandObjectGeometryObservation (measured): the links by the hand's forward kinematics of
         the measured joints on the measured palm, the token snapshot at the delivered object pose."""
@@ -303,9 +277,8 @@ class ActorObservations:
     # -- the groups ------------------------------------------------------------------------------------------------------
     def build(self, r: Reading, task: TaskInputs, pc: CommandSide) -> TensorDict:
         policy = torch.cat((self.proprioception(r, task, pc), self.object_pose_in_palm(r),
-                            self.object_pose_in_base(r, task), r.object_age, self.goal_error(r, task),
-                            self.target_condition(task), self.goal_error_magnitude(r, task),
-                            self.goal_progress(r, task)), dim=-1)
+                            self.object_pose_in_base(r, task), self.goal_error(r, task), self.target_condition(task),
+                            self.goal_error_magnitude(r, task)), dim=-1)
         n = policy.shape[0]
         groups = {
             "policy": policy,
