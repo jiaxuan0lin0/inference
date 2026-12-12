@@ -278,7 +278,8 @@ def main() -> None:
             policy.extend(["--preview-session", preview_session])
         camera = [str(args.fp_python), "-m", "inference.perception.fp_viewer", "--mesh", str(mesh),
                   "--calibration", str(args.calibration), "--serial", args.serial, "--policy-host", LOCALHOST,
-                  "--state-port", str(ports.get("state_port", p.STATE_PORT))]
+                  "--state-port", str(ports.get("state_port", p.STATE_PORT)),
+                  "--diagnostics-port", str(ports.get("diagnostics_port", p.DIAGNOSTICS_PORT))]
         with ExitStack() as stack:
             if args.mujoco_ui:
                 from inference.perception.twin_stream import subscribe_frames

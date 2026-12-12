@@ -43,6 +43,7 @@ from inference.perception.fp_tracking import pose_matrix
 from inference.perception.fp_viewer import TargetNotVisible, detect_box, masked_crop, register
 from inference.perception.sam3d import SAM3DReconstructor
 from inference.perception.mujoco_camera import ColorIntrinsics, RGBD_CAMERA, load_sim_camera, rgbd_scene_option
+from inference.perception.robot_view import RobotObserver
 from inference.zmq_io import protocol as p
 from inference.zmq_io.run_grasp import PolicyClient, run_reviewed_grasp
 from real_world.run_session import check_processes, running
@@ -224,8 +225,9 @@ def capture(camera, tracking_frames, display_frames, stop):
         latest(display_frames, frame)
 
 
-def track(frames, updates, stop, K, transform, port, args):
-    """Track only the latest RGB-D sample and publish the original capture timestamp."""
+def track(frames, updates, stop, K, transform, port, args, robot=None):
+    """Track only the latest RGB-D sample and publish the original capture timestamp. ``robot``: the robot's view at a
+    capture time, for the tracker's occlusion handling."""
     tracker = None
     retry_at = 0
     with zmq.Context.instance().socket(zmq.PUB) as publisher:
@@ -241,7 +243,7 @@ def track(frames, updates, stop, K, transform, port, args):
                     continue
                 latest(updates, (None, 0, f"Detecting and segmenting {args.object}"))
                 try:
-                    tracker, _ = register(frame, K, None, None, args, previous=tracker)
+                    tracker, _ = register(frame, K, None, None, args, previous=tracker, robot=robot)
                 except (ValueError, OSError, RuntimeError) as error:
                     message = f"Looking for {args.object}" if isinstance(error, TargetNotVisible) else str(error)
                     latest(updates, (None, 0, message))
@@ -284,7 +286,8 @@ def policy_services(stack, bind, *, execute=True):
         "real_world.remote_policy", "--bind", bind, "--grasp-policy-host", "127.0.0.1",
         "--policy-config", str(path), *(["--execute"] if execute else []),
     ]))
-    return processes, client, session, ports["state_port"], config["policy"]["object_age_training_max_s"]
+    return (processes, client, session, ports["state_port"], ports["diagnostics_port"],
+            config["policy"]["object_age_training_max_s"])
 
 
 def display(rgb, simulation, tracking, robot, controls):
@@ -318,13 +321,15 @@ def run(args):
         cv2.resizeWindow(WINDOW, 1500, round(1500 * (h + 76) / (2 * w)))
         display(frame.color, np.zeros_like(frame.color), "Starting", "Loading scene and policy", "")
         cv2.waitKey(1)
-        processes, client, session, port, max_age = policy_services(stack, args.bind, execute=not preview_only)
+        processes, client, session, port, diagnostics_port, max_age = policy_services(
+            stack, args.bind, execute=not preview_only)
         frames, display_frames, updates = Queue(maxsize=1), Queue(maxsize=1), Queue(maxsize=1)
         stop = Event()
         camera_worker = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="l515"))
         capturing = camera_worker.submit(capture, camera, frames, display_frames, stop)
         stack.callback(stop.set)
-        tracking = pool.submit(track, frames, updates, stop, K, transform, port, args)
+        robot = RobotObserver.connect(transform, f"tcp://127.0.0.1:{diagnostics_port}", stop)
+        tracking = pool.submit(track, frames, updates, stop, K, transform, port, args, robot)
         model, data, joints, _, _ = build_scene(
             FR3_XML, trimesh.load(targets.mesh, force="mesh", process=False), np.eye(4), 1, settings,
             transform, camera_intrinsics=ColorIntrinsics(w, h, K[0, 0], K[1, 1], K[0, 2], K[1, 2]),

@@ -43,6 +43,9 @@ Messages (payload fields):
 ``policy_step``   policy -> diagnostics, per computed step: the ages, delays and step time (``PolicyStep.msg``);
     ``held``: the step repeated the previous command (the object pose was older than training's range)
 ``episode``       policy -> diagnostics: ``{"event": "start" | "end", ...}`` (the end carries the result)
+``robot_state``   policy -> diagnostics, at the policy rate, in and between episodes: the newest measured joints,
+    ``stamp`` (the older of the arm's and the hand's), ``arm_q`` (7), ``hand_q`` (22) [rad]. The object tracker reads
+    them to know where the robot is in the camera image (perception/robot_view.py)
 
 Control (REQ -> REP, one reply per request):
 
@@ -80,6 +83,7 @@ ARM_TARGET = "arm_target"
 HAND_COMMAND = "hand_command"
 POLICY_STEP = "policy_step"
 EPISODE = "episode"
+ROBOT_STATE = "robot_state"
 INPUT_TOPICS = (ARM_STATE, HAND_STATE, OBJECT_POSE)
 
 ARM_JOINTS = 7
@@ -171,5 +175,5 @@ DECODERS = {
 __all__ = [
     "ARM_JOINTS", "ARM_PORT", "ARM_STATE", "ARM_TARGET", "CONTROL_PORT", "DECODERS", "DIAGNOSTICS_PORT", "EPISODE",
     "HAND_COMMAND", "HAND_JOINTS", "HAND_PORT", "HAND_STATE", "INPUT_TOPICS", "JointState", "OBJECT_POSE",
-    "ObjectPose", "POLICY_STEP", "STATE_PORT", "message", "number", "pack", "unpack", "vector",
+    "ObjectPose", "POLICY_STEP", "ROBOT_STATE", "STATE_PORT", "message", "number", "pack", "unpack", "vector",
 ]

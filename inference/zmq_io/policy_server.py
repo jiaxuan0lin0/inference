@@ -50,6 +50,8 @@ CONTROL_HZ = 60.0
 HAND_TICKS_PER_STEP = 4
 LOCK_SWITCH_INTERVAL_S = 2e-4
 IDLE_POLL_MS = 20
+ROBOT_STATE_PERIOD_S = 0.8 / CONTROL_HZ
+"""The shortest time between two ``robot_state`` messages: one per policy tick, as many between episodes."""
 
 END_EPISODE_LENGTH = "episode_length"
 END_CANCELED = "canceled"
@@ -253,6 +255,7 @@ class PolicyServer:
         self.inbox = Inbox(self.state, log)
         self.running = False
         self.cancel_requested = False
+        self.robot_state_sent = -float("inf")
         self.last_result: EpisodeResult | None = None
         self.episode_steps = round(config.episode_length_s * CONTROL_HZ)
 
@@ -283,6 +286,7 @@ class PolicyServer:
             events = dict(poller.poll(IDLE_POLL_MS))
             if self.state in events:
                 self.inbox.drain()
+                self.publish_robot_state()
             if self.control in events:
                 episode = self.handle_request(idle=True)
                 if episode is not None:
@@ -337,6 +341,16 @@ class PolicyServer:
                     or not -0.01 <= now - state.stamp <= (self.config.input_timeout_s or 0.1)):
                 missing.append(topic)
         return missing
+
+    def publish_robot_state(self) -> None:
+        """Publishes the newest measured joints for the object tracker (protocol.py: ``robot_state``)."""
+        arm, hand = self.inbox.take(p.ARM_STATE), self.inbox.take(p.HAND_STATE)
+        now = time.monotonic()
+        if arm is None or hand is None or now - self.robot_state_sent < ROBOT_STATE_PERIOD_S:
+            return
+        self.robot_state_sent = now
+        self.diagnostics.send_multipart(p.message(p.ROBOT_STATE, {
+            "stamp": min(arm.stamp, hand.stamp), "arm_q": arm.q, "hand_q": hand.q}))
 
     def age_in_training(self, age_s: float) -> bool:
         """Whether an object pose of this age [s] is one training's actor reads (``object_age_training_max_s``)."""
@@ -447,6 +461,7 @@ class PolicyServer:
                 result.end_reason = END_CANCELED
                 break
             self.inbox.drain()
+            self.publish_robot_state()
             if self.config.require_hardware:
                 stale = self.hardware_inputs_missing()
             else:

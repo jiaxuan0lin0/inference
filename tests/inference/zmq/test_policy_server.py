@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import zmq
 
+from inference.perception.robot_view import RobotStates, subscribe_robot_states
 from inference.zmq_io import protocol as p
 from inference.zmq_io.policy_server import (
     END_CANCELED, END_EPISODE_LENGTH, END_ERROR, END_STALE_INPUT, PolicyServer, ServerConfig,
@@ -93,6 +94,29 @@ def test_rejects_until_inputs_arrive(mesh):
         assert status["robot_state"] is None
     finally:
         close()
+
+
+def test_measured_joints_reach_the_tracker_between_and_in_episodes(mesh):
+    server, close_server, context = start_server(HoldRuntime(), episode_length_s=0.6)
+    robot, close_robot = start_robot(context)
+    states, stop = RobotStates(), threading.Event()
+    subscribe_robot_states(states, f"tcp://127.0.0.1:{p.DIAGNOSTICS_PORT}", stop)
+    try:
+        time.sleep(0.4)
+        q = states.at(time.time() - 0.05)  # A camera frame's capture time: some tens of milliseconds ago.
+        np.testing.assert_allclose(q[:7], FakeRobot.FR3_HOME, atol=1e-3)
+        assert q.shape == (29,)
+        idle = len(states.stamps)
+        assert idle >= 12, idle
+        assert client(context).run_grasp(mesh, **TASK)["ok"]
+        time.sleep(0.4)
+        assert states.at(time.time() - 0.05) is not None
+        # One per policy tick: about 24 in 0.4 s, and not the kHz of the arm's states.
+        assert 15 <= len(states.stamps) - idle <= 40, len(states.stamps) - idle
+    finally:
+        stop.set()
+        close_robot()
+        close_server()
 
 
 def test_episode_timing_and_commands(mesh):

@@ -11,7 +11,10 @@ import trimesh
 from inference.perception.fp_live import Frame
 from inference.perception.fp_mesh_view import object_cloud, render_cloud
 from inference.perception.fp_motion import MotionReference, rigid_motion
-from inference.perception.fp_tracking import TrackingSession, depth_support
+from inference.perception.fp_tracking import (
+    TrackingSession, depth_match, depth_support, depth_without_robot, robot_depth,
+)
+from inference.perception.robot_view import RobotView
 from inference.perception.fp_viewer import TargetNotVisible, Viewer
 
 
@@ -42,6 +45,110 @@ def test_depth_check_rejects_background_occlusion_and_missing_depth():
     assert depth_support(samples, pose, frame(0, 0.5).depth, K) == 1.0
     for depth in (0.65, 0.35, 0):
         assert depth_support(samples, pose, frame(0, depth).depth, K) == 0.0
+
+
+CAMERA = np.array([[200, 0, 80], [0, 200, 60], [0, 0, 1]])
+
+
+def plate_scene(stamp: float, x_m: float = 0.0, occluder_columns: slice | None = None) -> Frame:
+    """A 16 cm plate 0.5 m from the camera, ``x_m`` to the right, before a wall at 0.8 m; an occluder at 0.3 m."""
+    depth = np.full((120, 160), 0.8)
+    left = 46 + round(x_m * 400)  # Two pixels wider than the plate: the grid's border cells see it too.
+    depth[26:94, left:left + 68] = 0.495
+    if occluder_columns is not None:
+        depth[:, occluder_columns] = 0.3
+    return Frame(np.zeros((120, 160, 3), dtype=np.uint8), depth, stamp, 0)
+
+
+def plate_pose(x_m: float = 0.0) -> np.ndarray:
+    pose = np.eye(4)
+    pose[:3, 3] = [x_m, 0, 0.5]
+    return pose
+
+
+def plate_tracker(robot=None) -> tuple[TrackingSession, list]:
+    """A session on the plate whose refiner returns its seed unchanged."""
+    mesh = trimesh.creation.box(extents=(0.16, 0.16, 0.01))
+    model = SimpleNamespace(model_center=np.zeros(3), tracking_pose=Seed(plate_pose()))
+    refined = []
+
+    def step_scene(color, depth):
+        refined.append(model.tracking_pose.value.copy())
+        return {"target": refined[-1]}
+
+    wrapper = SimpleNamespace(est={"target": model}, camera_intrinsics=CAMERA, step_scene=step_scene)
+    return TrackingSession(wrapper, mesh, robot=robot), refined
+
+
+def test_depth_check_leaves_out_what_an_occluder_hides_and_rejects_a_see_through_pose():
+    samples, _ = trimesh.sample.sample_surface(trimesh.creation.box(extents=(0.16, 0.16, 0.01)), 6000, seed=0)
+    # The occluder covers the left 60 % of the plate: the visible 40 % agrees with the pose.
+    covered = depth_match(samples, plate_pose(), plate_scene(0, occluder_columns=slice(0, 86)).depth, CAMERA)
+    assert covered.verifiable and covered.support > 0.95
+    assert 0.35 < covered.visible_fraction < 0.45
+    # Counted against the whole silhouette, as before, the right pose would have failed a 45 % threshold.
+    assert np.count_nonzero(covered.matched) / np.count_nonzero(covered.silhouette) < 0.45
+    # A pose 10 cm off sees through to the wall on most of its silhouette: contradicted, not hidden.
+    wrong = depth_match(samples, plate_pose(0.10), plate_scene(0).depth, CAMERA)
+    assert wrong.verifiable and wrong.support < 0.45
+    # With 90 % of the plate covered the pose cannot be verified.
+    hidden = depth_match(samples, plate_pose(), plate_scene(0, occluder_columns=slice(0, 106)).depth, CAMERA)
+    assert not hidden.verifiable and hidden.support == 0.0
+
+
+def test_robot_on_the_object_is_hidden_from_the_check_and_blanked_for_the_refiner():
+    samples, _ = trimesh.sample.sample_surface(trimesh.creation.box(extents=(0.16, 0.16, 0.01)), 6000, seed=0)
+    frame = plate_scene(0)
+    # A finger 1.5 cm thick lies on the plate's left half: inside the depth tolerance, so it looks like the plate.
+    frame.depth[40:80, 48:80] = 0.48
+    x, y = np.meshgrid(np.linspace(-0.08, 0.0, 40), np.linspace(-0.05, 0.05, 50))
+    finger = RobotView(np.c_[x.ravel(), y.ravel(), np.full(x.size, 0.48)], np.eye(4))
+    robot = robot_depth(finger, CAMERA, frame.depth)
+    blind = depth_match(samples, plate_pose(), frame.depth, CAMERA)
+    aware = depth_match(samples, plate_pose(), frame.depth, CAMERA, robot)
+    assert blind.visible_fraction == 1.0 and blind.support > 0.95
+    assert 0.4 < aware.visible_fraction < 0.75 and aware.support > 0.95
+    assert not aware.matched[15, 16] and aware.matched[15, 26]
+
+    blanked = depth_without_robot(frame.depth, robot)
+    assert blanked[60, 64] == 0 and blanked[60, 104] == 0.495 and blanked[10, 10] == 0.8
+    # Where the robot is expected but the camera sees far behind it, the depth is not the robot's: kept.
+    frame.depth[40:80, 48:80] = 0.8
+    assert depth_without_robot(frame.depth, robot)[60, 64] == 0.8
+
+
+def test_hidden_object_is_not_lost_and_tracks_again_when_it_shows():
+    tracker, _ = plate_tracker()
+    tracker.anchor(plate_scene(1.0), plate_pose())
+    for index in range(5):
+        overlay, _, _ = tracker.step(plate_scene(1.03 + 0.03 * index, occluder_columns=slice(0, 160)))
+        assert overlay is None and tracker.reason.startswith("occluded")
+    assert tracker.rejected == 0 and not tracker.lost
+    overlay, _, support = tracker.step(plate_scene(1.2))
+    assert overlay is not None and support > 0.95
+
+
+def hand_at(x_m: float) -> RobotView:
+    hand = np.eye(4)
+    hand[0, 3] = x_m
+    return RobotView(np.array([[5.0, 5.0, 1.0]]), hand)  # The robot's surface is outside the image.
+
+
+def test_carried_object_is_found_with_the_hand_only_when_its_old_place_is_seen_empty():
+    views = {1.0: hand_at(0.3), 2.0: hand_at(0.4), 3.0: hand_at(0.5)}
+    tracker, refined = plate_tracker(robot=views.get)
+    tracker.anchor(plate_scene(1.0), plate_pose())
+    # A second later the grasp has carried the plate 10 cm: its old place shows the wall.
+    refined.clear()
+    overlay, _, _ = tracker.step(plate_scene(2.0, x_m=0.10))
+    assert overlay is not None
+    np.testing.assert_allclose([seed[0, 3] for seed in refined], [0.0, 0.10])
+    np.testing.assert_allclose(tracker.filter.latest().pose_base[:3], [0.10, 0, 0.5], atol=1e-3)
+    # The hand moves on while something covers the plate's place: the plate may still be there, so the pose moved
+    # with the hand is not tried.
+    refined.clear()
+    overlay, _, _ = tracker.step(plate_scene(3.0, x_m=0.10, occluder_columns=slice(0, 160)))
+    assert overlay is None and tracker.reason.startswith("occluded") and len(refined) == 1
 
 
 def test_point_cloud_uses_measured_depth_rgb_and_object_frame():

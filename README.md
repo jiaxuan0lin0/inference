@@ -54,6 +54,14 @@ seed the refiner during fast movement and recover after a short occlusion. With 
 checking locally while OWLv2 and SAM redetect the object. `--redetect-interval` sets the minimum interval
 between attempts in seconds (default 0.4). Press **R** to reset or **Q** to quit.
 
+Occlusion: the depth check leaves out the parts of the object behind a nearer surface and counts only what it can
+see. A pose that sees through the object to something behind it is rejected. With less than a quarter of the object
+visible the pose cannot be verified: nothing is published, the status reads `occluded`, and the track waits for the
+object to show again instead of starting a redetection. With `--policy-host` the viewer also reads the robot's
+measured joints from the policy server (`--diagnostics-port`). It then knows where the arm and the hand are in the
+image, keeps them out of the depth check and out of the depth the refiner reads, and, when the object has left its
+last place, looks for it where the hand's motion would have carried it.
+
 The panes beside the camera show the SAM3D mesh and the L515's measured point cloud cropped around the tracked object.
 Both share the object-frame XYZ axes and viewing scale. Drag either pane to orbit both views, or right-click to follow
 the live orientation. If the tracker loses the object, the last trusted cloud stays visible.

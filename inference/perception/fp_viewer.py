@@ -64,8 +64,10 @@ def masked_crop(frame: Frame, K: np.ndarray, box: Box, args: argparse.Namespace)
 
 def register(
     frame: Frame, K: np.ndarray, box: Box | None, mask: np.ndarray | None, args: argparse.Namespace,
-    previous: TrackingSession | None = None,
+    previous: TrackingSession | None = None, robot=None,
 ) -> tuple[TrackingSession, float]:
+    """Registers the object in the frame. ``robot``: the robot's view at a capture time (``RobotObserver``) for the
+    new session's occlusion handling; ``previous`` keeps its own."""
     from foundationpose_tensorrt import FoundationPoseWrapper, FoundationPoseWrapperConfig
 
     automatic = box is None and mask is None
@@ -130,7 +132,7 @@ def register(
     started = time.perf_counter()
     pose = tracker.add_object("target", mesh, mask)
     elapsed = time.perf_counter() - started
-    session = TrackingSession(tracker, mesh, mesh_label="Object mesh" if args.mesh else "SAM3D mesh")
+    session = TrackingSession(tracker, mesh, mesh_label="Object mesh" if args.mesh else "SAM3D mesh", robot=robot)
     session.anchor(frame, pose)
     if args.save_mesh is not None and mesh_path is None:
         args.save_mesh.parent.mkdir(parents=True, exist_ok=True)
@@ -151,10 +153,11 @@ def register(
 
 
 class Viewer:
-    def __init__(self, args: argparse.Namespace, publish_pose=None, publish_frame=None):
+    def __init__(self, args: argparse.Namespace, publish_pose=None, publish_frame=None, robot=None):
         self.args = args
         self.publish_pose = publish_pose
         self.publish_frame = publish_frame
+        self.robot = robot
         self.source = ReplaySource(args.replay) if args.replay else None
         self.frame: Frame | None = None
         self.selected: Frame | None = None
@@ -222,7 +225,7 @@ class Viewer:
 
         def work():
             try:
-                job.set_result(register(frame, K, box, mask, self.args, previous))
+                job.set_result(register(frame, K, box, mask, self.args, previous, self.robot))
             except Exception as exc:
                 job.set_exception(exc)
 
@@ -483,6 +486,7 @@ def main():
     parser.add_argument("--save-mesh", type=Path, help="Save the tracked SAM3D mesh and its initial optical-frame pose")
     parser.add_argument("--policy-host", help="Publish live tracked poses to this ZeroMQ policy PC")
     parser.add_argument("--state-port", type=int, help="policy state port for tracked poses")
+    parser.add_argument("--diagnostics-port", type=int, help="policy diagnostics port for the robot's measured joints")
     parser.add_argument("--twin-stream", help="local ipc:// endpoint for RGB frames and matching tracked poses")
     parser.add_argument("--calibration", help="L515 color optical frame to FR3 base calibration YAML")
     parser.add_argument("--object", help="Run OWLv2 with this text query at startup and on D")
@@ -510,7 +514,7 @@ def main():
         parser.error("--redetect-interval must be positive")
     cv2.setNumThreads(1)
     with ExitStack() as stack:
-        publish_frame = publish_pose = None
+        publish_frame = publish_pose = robot = None
         if args.twin_stream:
             from .twin_stream import publish_frames
 
@@ -531,6 +535,13 @@ def main():
             socket.linger = 0
             socket.connect(address)
             print(f"Publishing tracked poses in the FR3 base frame to {address}", flush=True)
+            from .robot_view import RobotObserver
+
+            stop = threading.Event()
+            stack.callback(stop.set)
+            # The robot's joints at each frame's capture time: where the arm and the hand hide the object.
+            robot = RobotObserver.connect(
+                T_base_camera, f"tcp://{args.policy_host}:{args.diagnostics_port or protocol.DIAGNOSTICS_PORT}", stop)
 
             def publish_pose(estimate):
                 pose = matrix_to_pose(T_base_camera @ pose_matrix(estimate.pose_base))
@@ -539,7 +550,7 @@ def main():
                 }))
                 return pose
 
-        Viewer(args, publish_pose, publish_frame).run()
+        Viewer(args, publish_pose, publish_frame, robot).run()
 
 
 if __name__ == "__main__":
