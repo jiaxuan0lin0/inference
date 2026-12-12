@@ -24,19 +24,18 @@ cp env/site.env.example env/site.env && vi env/site.env
 # 3. 检查
 source .venv/bin/activate
 python env/check_env.py               # 包、import、资产、形状编码器
-python env/check_env.py --runtime     # 再从部署的检查点实际构建 InferenceRuntime（需要 HF 权限或 --checkpoint）
+python env/check_env.py --runtime     # 再从部署的检查点实际构建 InferenceRuntime（从 HF 下载，或 --checkpoint）
 ```
 
 `source .venv/bin/activate` 会把仓库根目录加到 `PYTHONPATH`，并加载 `env/site.env`。
 
 ## 模型文件（自动从 Hugging Face 下载）
 
-都在私有仓库 `GayunLam/functional-grasping-checkpoints`，按固定提交下载到 HF 缓存（`~/.cache/huggingface`），机器人 PC
-上 `hf auth login` 一次即可：
+都在公开仓库 `GayunLam/functional-grasping-checkpoints`，按固定提交下载到 HF 缓存（`~/.cache/huggingface`），不需要登录：
 
 | 文件 | revision | 用途 |
 |---|---|---|
-| `aot_fr3_T5_nt/model_7000.pt`（180 MB） | `42489578` | 策略检查点（`config.yaml` / `inference.yaml`） |
+| `aot_fr3_cumhold_main_r3/model_6000.pt`（179 MB），SAPG 块 2 | `e80ff866` | 策略检查点（`config.yaml` / `inference.yaml`） |
 | `shape_encoder/frozen_shape_encoder_v2_local.pt`（1.58 GB） | `10a162a4` | 冻结形状编码器：新物体（SAM3D 网格）现场编码成 `object_shape` 输入（配置 `shape_encoder_*`） |
 
 形状表不需要。要用本地文件：配置里设 `checkpoint_path` / `shape_encoder_path`。

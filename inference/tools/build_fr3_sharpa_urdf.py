@@ -3,8 +3,9 @@
     python -m inference.tools.build_fr3_sharpa_urdf [--franka-description DIR]
 
 Writes assets/fr3_sharpa/urdf/fr3_sharpa_<adapter>.urdf (adapters: manipulation.robots.fr3_sharpa_geometry
-S2_ADAPTER_MOUNTS - ``notie`` the training's, ``v3_axialnut`` the real robot's) and every mesh they use under
-assets/fr3_sharpa/urdf/meshes: the directory is self-contained (mesh paths relative to the URDF file), copy it as is.
+S2_ADAPTER_MOUNTS - ``v3_axialnut`` the deployed checkpoint's and the real robot's, ``notie`` the earlier runs') and
+every mesh they use under assets/fr3_sharpa/urdf/meshes: the directory is self-contained (mesh paths relative to the
+URDF file), copy it as is.
 
 - FR3: frankarobotics/franka_description @7aeeddc (Apache-2.0): kinematics, inertials, meshes. Link and joint names,
   joint limits, velocity and effort limits: the training's (fr3_sharpa_geometry: the pre-5.9 system image limits).

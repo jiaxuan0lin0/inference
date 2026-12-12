@@ -499,7 +499,7 @@ def make_runtime(policy: dict, hold: bool):
     from inference.runtime import InferenceRuntime
 
     return InferenceRuntime(policy_file(policy, "checkpoint"), shape_encoder=policy_file(policy, "shape_encoder"),
-                            block=int(policy.get("block", 1)), device=policy.get("device", "cuda"))
+                            block=int(policy.get("block", 2)), device=policy.get("device", "cuda"))
 
 
 def policy_file(policy: dict, prefix: str) -> str | HubCheckpoint:

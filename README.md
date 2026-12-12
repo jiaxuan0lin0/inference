@@ -1,6 +1,6 @@
 # Functional grasping inference (FR3 + Sharpa Wave)
 
-Real-robot inference for the `aot_fr3_T5_nt` policy (`model_7000`, SAPG block 1): policy server over ZeroMQ and
+Real-robot inference for the `aot_fr3_cumhold_main_r3` policy (`model_6000`, SAPG block 2): policy server over ZeroMQ and
 L515 + FoundationPose perception. No Isaac Sim, no ROS.
 
 ## Setup
@@ -11,8 +11,7 @@ cd inference
 bash env/setup_env.sh          # policy env: .venv
 bash env/setup_fp_env.sh       # perception env: .venv-fp (FoundationPose-TensorRT)
 bash env/setup_l515.sh         # librealsense 2.54.2 for the L515
-source .venv/bin/activate
-hf auth login                  # checkpoints: GayunLam/functional-grasping-checkpoints (private)
+source .venv/bin/activate      # checkpoints: GayunLam/functional-grasping-checkpoints (public, no login)
 python env/check_env.py --runtime
 ```
 

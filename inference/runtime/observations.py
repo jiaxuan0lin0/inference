@@ -6,9 +6,10 @@ The groups and their order are the checkpoint's (``policy``, ``feedforward_comma
 core/mdp/object_shape.py, core/mdp/hand_object_geometry.py, core/mdp/split_observations.py, PolicyBlockObservation)
 with its ``measured=True`` reading; the term classes are IsaacLab manager terms bound to the simulator, so their
 ``__call__`` bodies are restated here on the same helpers (``_normalize_position``, ``_rotation_6d_from_quat``,
-``rotation_error_6d``, ``goal_error_magnitude``, ``reference_progress_from_error``, ``remaining_height_column``,
+``rotation_error_6d``, ``goal_error_magnitude``, ``remaining_height_column``,
 ``HandLinkKinematics``, ``launch_snapshot``, ``SharpaMITAction.split_state``); inference/tools/compare_isaaclab.py
-checks every column against IsaacLab on recorded inputs.
+checks every column against IsaacLab on recorded inputs. The object pose's age and the reference progress are not
+actor inputs (critic only since schema 160).
 
 Frames: the FR3 base frame is the world here. The training's world has a vertical z axis and the base an identity
 orientation (manipulation/robots/fr3_sharpa_cfg.py), and every actor input is either a base-frame quantity (the palm,
@@ -50,18 +51,8 @@ from manipulation.tasks.functional_grasping.core.mdp.split_observations import H
 from manipulation.tasks.functional_grasping.core.sensing.hand_kinematics import HandLinkKinematics
 from manipulation.tasks.functional_grasping.shape.keypoints import USD_KEYPOINTS_PATH, load_hand_keypoints
 from manipulation.tasks.functional_grasping.shape.point_tokens import SNAPSHOT_WIDTH, launch_snapshot
-from manipulation.tasks.functional_grasping.stages.adjustontable.course.tolerances import (
-    COURSE_REFERENCE_POSITION_M,
-    COURSE_REFERENCE_ROTATION_RAD,
-    PALM_FINAL_POSITION_M,
-    PALM_FINAL_ROTATION_RAD,
-)
 from manipulation.tasks.functional_grasping.stages.adjustontable.lift import remaining_height_column
-from manipulation.tasks.functional_grasping.stages.adjustontable.observations import (
-    LiftCommand,
-    ReferenceProgressObservation,
-    reference_progress_from_error,
-)
+from manipulation.tasks.functional_grasping.stages.adjustontable.observations import LiftCommand
 
 from .checkpoint import CheckpointConstants
 from .commands import CommandSide
@@ -76,7 +67,7 @@ GROUP_WIDTHS = {"policy": ARM_STATE_OBSERVATION_DIM + POLICY_TAIL_DIM, "feedforw
 @dataclass
 class Readings:
     """The readings of every lane in the FR3 base frame: joints (N, 7 / 22), the palm pose (N, 7) and twist (N, 6) by
-    forward kinematics, the object pose (N, 7) and its age (N, 1) [s]."""
+    forward kinematics, the object pose (N, 7)."""
 
     arm_q: torch.Tensor
     arm_dq: torch.Tensor
@@ -85,21 +76,18 @@ class Readings:
     palm_pose: torch.Tensor
     palm_vel: torch.Tensor
     object_pose: torch.Tensor
-    object_age: torch.Tensor
 
 
 @dataclass
 class Task:
     """The episode's task of every lane: the final palm pose in the object frame (N, 3 / N, 4, normalized), the grasp
-    hand (N, 22), the object's slot in the encoding rows (N,), the lift target T [m above the base] (N,) and the prelift
-    latch (N,) bool."""
+    hand (N, 22), the object's slot in the encoding rows (N,) and the lift target T [m above the base] (N,)."""
 
     palm_position: torch.Tensor
     palm_quaternion: torch.Tensor
     hand_q: torch.Tensor
     object_slot: torch.Tensor
     lift_target: torch.Tensor
-    prelift: torch.Tensor
 
 
 class _HandJoints:
@@ -204,20 +192,6 @@ class ActorObservations:
         p, q = self._palm_error(r, task)
         return goal_error_magnitude(p, axis_angle_from_quat(q), GRASP_POS_MAGNITUDE_REFERENCE_SCALE_M)
 
-    def goal_progress(self, r: Readings, task: Task) -> torch.Tensor:
-        """ReferenceProgressObservation: the course's constant reference errors, its final tolerances and the prelift
-        latch."""
-        p, q = self._palm_error(r, task)
-        distance = torch.linalg.vector_norm(p, dim=-1, keepdim=True)
-        theta = torch.linalg.vector_norm(axis_angle_from_quat(q), dim=-1, keepdim=True)
-        latched = task.prelift.unsqueeze(-1)
-        cls = ReferenceProgressObservation
-        return torch.cat((
-            reference_progress_from_error(distance, COURSE_REFERENCE_POSITION_M, PALM_FINAL_POSITION_M,
-                                          cls.MINIMUM_POSITION_SPAN_M, latched),
-            reference_progress_from_error(theta, COURSE_REFERENCE_ROTATION_RAD, PALM_FINAL_ROTATION_RAD,
-                                          cls.MINIMUM_ROTATION_SPAN_RAD, latched)), dim=-1)
-
     # -- the other groups --------------------------------------------------------------------------------------------
     def hand_object_geometry(self, r: Readings, task: Task, objects: ObjectRows) -> torch.Tensor:
         """HandObjectGeometryObservation: the keypoint links by the hand's forward kinematics of the measured joints on
@@ -230,8 +204,8 @@ class ActorObservations:
 
     def build(self, r: Readings, task: Task, pc: CommandSide, objects: ObjectRows) -> TensorDict:
         policy = torch.cat((self.proprioception(r, pc), self.object_pose_in_palm(r), self.object_pose_in_base(r),
-                            r.object_age, self.goal_error(r, task), self.target_condition(task),
-                            self.goal_error_magnitude(r, task), self.goal_progress(r, task)), dim=-1)
+                            self.goal_error(r, task), self.target_condition(task), self.goal_error_magnitude(r, task)),
+                           dim=-1)
         n = policy.shape[0]
         groups = {
             "policy": policy,

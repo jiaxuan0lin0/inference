@@ -3,8 +3,8 @@
 Training reads the palm link (``right_hand_C_MC``) pose and velocity of the simulator at the proprioception's delayed
 tick, the tick of the arm joints the actor reads (core/sensing/sensor_model.py); on the robot they are the forward
 kinematics of those joints: the repository's FR3 chain with the hand mount (manipulation/controllers/fr3_kinematics.py
-``_palm_fk`` on the arm cell's chain, core/mdp/arm_starts.cell_kinematics; the mount's link8 -> C_MC transform,
-fr3_sharpa_geometry.mount_transform, the same for every adapter of the S2 mount). The twist is the palm link
+``_palm_fk`` on the arm cell's chain, core/mdp/arm_starts.cell_kinematics; the mount is fr3_sharpa_geometry.HAND_MOUNT,
+the ``FR3_ADAPTER`` variant the simulator's asset was built with, default ``v3_axialnut``). The twist is the palm link
 origin's velocity and the angular velocity, the simulator's ``body_link_vel_w``:
 ``w = sum_i a_i dq_i``, ``v = sum_i a_i x (p - o_i) dq_i`` with the joint axes ``a_i`` through the joint origins
 ``o_i``.

@@ -18,7 +18,7 @@ position subtracted; the base orientation is the identity, reported) as the runt
 (a') PC side: ``CommandSide`` from each step's recorded state, the recorded env actions and the measured joints, against
     the recorded state after the step (lane-steps without a reset in the step).
 (b) actor: the checkpoint's actor on the recorded observation groups (memory reset at the recorded episode ends), env
-    actions against the recorded ones, as latents and as the bounded requests the PC side executes (x / sqrt(1 + x^2)).
+    actions against the recorded ones, as latents and as the requests the PC side executes (clipped to [-1, 1]).
 (b') closed loop: ONE ``InferenceRuntime`` played through every lane's recorded readings in turn (lanes in sequence):
     at each episode start ``reset`` on the recorded task and reading, then IsaacLab's reset command state loaded (its
     reset takes the simulated joints and a start's preload command, the robot's the measured ones); every step
@@ -44,9 +44,8 @@ import numpy as np
 import torch
 from tensordict import TensorDict
 
-POLICY_TERMS = (("proprioception", 109), ("object_pose_in_palm", 9), ("object_pose_in_base", 9),
-                ("object_pose_age", 1), ("goal_error", 31), ("target_condition", 32), ("goal_error_magnitude", 2),
-                ("goal_progress", 2))
+POLICY_TERMS = (("proprioception", 109), ("object_pose_in_palm", 9), ("object_pose_in_base", 9), ("goal_error", 31),
+                ("target_condition", 32), ("goal_error_magnitude", 2))
 # The target condition's first column, the object index.
 OBJECT_INDEX_COLUMN = sum(width for name, width in POLICY_TERMS[:[n for n, _ in POLICY_TERMS].index("target_condition")])
 POLICY_TERMS_WITHOUT_INDEX = tuple((name, width - (name == "target_condition")) for name, width in POLICY_TERMS)
@@ -89,12 +88,12 @@ class MaxDiff:
             start += width
 
     def actions(self, prefix: str, a: torch.Tensor, b: torch.Tensor) -> None:
-        """Env actions as latents and as the bounded requests x / sqrt(1 + x^2) the PC side executes."""
-        from manipulation.tasks.functional_grasping.core.rl.model.action_mapping import feedforward_command
+        """Env actions as latents and as the requests the PC side executes (each clipped to [-1, 1])."""
+        from manipulation.tasks.functional_grasping.core.rl.model.action_mapping import clip_command
 
         b = b.to(a.device)
         self.spans(f"{prefix}.latent", a, b, ACTION_PARTS)
-        self.spans(f"{prefix}.request", feedforward_command(a), feedforward_command(b), ACTION_PARTS)
+        self.spans(f"{prefix}.request", clip_command(a), clip_command(b), ACTION_PARTS)
 
     def geometry(self, prefix: str, built: torch.Tensor, recorded: torch.Tensor, built_latent: torch.Tensor,
                  recorded_latent: torch.Tensor) -> None:
@@ -200,13 +199,13 @@ def main():
             palm_pose, palm_vel = base_pose(d(r["palm_pose"]), root), d(r["palm_vel"])
         return Readings(arm_q=arm_q, arm_dq=arm_dq, hand_q=joints[:, 7:].contiguous(),
                         hand_dq=rates[:, 7:].contiguous(), palm_pose=palm_pose, palm_vel=palm_vel,
-                        object_pose=base_pose(d(r["object_pose"]), root), object_age=d(r["object_age"]))
+                        object_pose=base_pose(d(r["object_pose"]), root))
 
     def task(record) -> Task:
         t, root = record["task"], d(record["reading"]["root_pose"])
         return Task(palm_position=d(t["final_palm_position"]), palm_quaternion=d(t["final_palm_quaternion"]),
                     hand_q=d(t["final_hand_q"]), object_slot=d(t["object_index"]).long(),
-                    lift_target=d(t["height_target"]) - root[:, 2], prelift=d(t["prelift_latched"]).bool())
+                    lift_target=d(t["height_target"]) - root[:, 2])
 
     def load_state(side: CommandSide, recorded: dict, lanes=slice(None)) -> None:
         for key, value in side.state().items():

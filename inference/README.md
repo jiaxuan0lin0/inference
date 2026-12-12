@@ -14,14 +14,14 @@ The trained AdjustOnTable policy on the real FR3 + Sharpa Wave. Two machines are
 | The low-level PC's settings | `ROBOT_SETTINGS.md`, `robot_settings.yaml` | Exported from the checkpoint by `tools/export_robot_settings.py`. |
 | Checks against Isaac Lab | `tools/capture_isaaclab.py`, `tools/compare_isaaclab.py` | Cluster only. |
 
-The deployed policy is `aot_fr3_T5_nt/model_7000.pt`, SAPG block 1.
-The low-level settings exported from step 7800 also apply to step 7000 because both checkpoints have the same training contract.
+The deployed policy is `aot_fr3_cumhold_main_r3/model_6000.pt` (training code `436c133bc`, checkpoint schema 171),
+SAPG block 2. The low-level settings were exported from this checkpoint.
 
 ## Files the robot PC needs
 
-Deploy-time code reads no cluster path. Of the robot PC's code paths, only the policy runtime's was run under an audit hook (12-08: construction, `set_object`, `reset` and steps). The files it read were:
+Deploy-time code reads no cluster path. Of the robot PC's code paths, only the policy runtime's was run under an audit hook (12-12, model_6000: construction, `set_object`, `reset` and steps). The files it read were:
 
-- the repository's tracked files `assets/fr3_sharpa/fr3_w01_pla_p4_s2_notie_adapter.npz`,
+- the repository's tracked files `assets/fr3_sharpa/fr3_w01_pla_p4_v3_axialnut_adapter.npz`,
   `assets/fr3_sharpa/fr3_sharpa_collision_hulls.npz` and `assets/sharpa_hand_keypoints/hand_keypoints_usd.json`;
 - the submodule's `wave_01/right_sharpa_wave/right_sharpa_wave.urdf`;
 - the checkpoint, the shape encoder and the object mesh it was given;
@@ -33,7 +33,7 @@ The other code paths read only files from this repository or the paths set in `i
 |---|---|---|---|
 | This repository: `inference/`, `manipulation/`, `scripts/functional_grasping/` and the tracked `assets/` (adapter, collision hulls, hand keypoints, `sharpa_floating/*.usda`) | Every node; the policy imports the training code | git | Clone this branch. The nodes need the repository root on `PYTHONPATH`. |
 | `assets/sharpa_wave`: the Sharpa URDF, USD and meshes | The policy (hand URDF); `contact_measure` (hand USD) | Git submodule `github.com/sharpa-robotics/sharpa-urdf-usd-xml` at `6eea427` | `git submodule update --init assets/sharpa_wave` |
-| The policy checkpoint `aot_fr3_T5_nt/model_7000.pt` | `policy_node` | Hugging Face `GayunLam/functional-grasping-checkpoints`, revision `42489578` | The node downloads it into the Hub cache at startup. Run `hf auth login` once on the robot PC. |
+| The policy checkpoint `aot_fr3_cumhold_main_r3/model_6000.pt` | `policy_node` | Hugging Face `GayunLam/functional-grasping-checkpoints` (public), revision `e80ff866` | The node downloads it into the Hub cache at startup. No login is needed. |
 | The frozen v2 shape encoder (`set_object` encodes the object with it) | `policy_node` | Hugging Face, same repository, `shape_encoder/frozen_shape_encoder_v2_local.pt` (1.58 GB), revision `10a162a` | Downloaded at the node's start, like the checkpoint. |
 | The training code's Python environment: Isaac Lab's source packages (`isaaclab`, `isaaclab_physx`, `isaaclab_rl`; the policy imports no Isaac Sim module), `rsl_rl`, PyTorch 2.11.0+cu128, `warp-lang`, `tensordict`, `trimesh`, `scipy`, `huggingface_hub` | `policy_node`; `contact_measure` | Setup: the repository README, sections 2 and 3 | Install as for training. The policy node runs the `python3` first on `PATH`. |
 | Isaac Sim 6.0.1 (the Kit app) | `contact_measure` in the grasp-target generation | NVIDIA (pip) | The repository README, section 2. |
@@ -43,12 +43,21 @@ The other code paths read only files from this repository or the paths set in `i
 | librealsense 2.54.2 (or 2.50.0) with its Python bindings, built from source | `l515_camera` | `github.com/IntelRealSense/librealsense` | See `ros2/src/l515_camera/README.md`. |
 | Camera calibrations (`T_base_camera` per camera) | `l515_camera`, pose fusion | Site calibration | Set `cameras[].calibration_file`. |
 | OWLv2 and SAM3D reconstruction services | `onboard_node` | The lab's HTTP services, via `perception/recognition.py` and `perception/sam3d.py` | Set the URLs and object queries under `onboarding.*`. Set `recognizer_arguments.sam_url` to use the lab's SAM endpoint during onboarding. |
-| The Sharpa Dexonomy checkout: commit `05b6fac` with the 33 Sharpa templates and `third_party/mujoco_menagerie/sharpa_wave`, 14.7 MB packed, without the object sets | Grasp-target generation (`mesh_prep`, `dexonomy_generate`, `render_candidates`) | The private model repository GayunLam/functional-grasping-checkpoints, `dexonomy/dexonomy_sharpa_05b6fac.tar.gz` (pinned revision in `setup_top_pc.sh`) | `grasp_target/setup_top_pc.sh <workspace>` downloads and unpacks it (`hf auth login` once). |
+| The Sharpa Dexonomy checkout: commit `05b6fac` with the 33 Sharpa templates and `third_party/mujoco_menagerie/sharpa_wave`, 14.7 MB packed, without the object sets | Grasp-target generation (`mesh_prep`, `dexonomy_generate`, `render_candidates`) | The model repository GayunLam/functional-grasping-checkpoints (public), `dexonomy/dexonomy_sharpa_05b6fac.tar.gz` (pinned revision in `setup_top_pc.sh`) | `grasp_target/setup_top_pc.sh <workspace>` downloads and unpacks it. |
 | Dexonomy's environment, the CoACD fork, ACVD | Grasp-target generation | pip, `github.com/JYChen18/CoACD` at `80c4465`, `github.com/valette/ACVD` at `1b464b2` | `grasp_target/setup_top_pc.sh` |
 | Object meshes, onboarding outputs, grasp targets | Tracking, `policy_node` (`set_object`), `run_grasp` | Made at run time by the onboarding | `onboarding.output_directory` |
 | `robot_settings.yaml` | The low-level PC | git | Copy it from this branch. |
 
 ## The MuJoCo test (`evalbench/`)
+
+**Status (2026-12-12): not ported to the deployed checkpoint's line yet.** The policy side (`evalbench/policy/`: the
+clipped action map, the actor inputs without the pose age and the reference progress, the family of
+`aot_fr3_cumhold_main_r3/model_6000.pt`) is ported, and the policy steps in the MuJoCo plant. The judge still reads the
+earlier training line's task state (the lift certificate C, put-backs, the lift windows' verdicts, the direction
+condition), which training code `436c133bc` replaced by the cumulative lift hold; it stops at the first tick. The
+bundle's robot scene export also carries the no-tie-ears adapter, while this checkpoint trained with the V3 AxialNut
+adapter. The text, commands and checks below are those of `model_7000.pt`, which runs on commit `9a3d931` of this
+repository.
 
 Our policy, aot_fr3_T5_nt `model_7000.pt`, SAPG block 1, on frozen benchmark episodes in CPU MuJoCo 4.0 (FR3 + Sharpa
 Wave, the training's domain randomization), judged by the benchmark's endpoint judge (the formal

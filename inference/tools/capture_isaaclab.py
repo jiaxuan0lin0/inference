@@ -9,8 +9,8 @@ this tree, the SAPG block ``--policy-block`` - default the leader -, the determi
 env_actions) over the training TargetSet, seed 42, and per control step: the actor's observation groups, its env
 actions, the sensor model's measured readings, the FR3 base pose, the PC side's command state before and after the
 step (arm held target, executed velocity and filter; hand q*, held feed-forward and both filters), the task the actor
-reads (final palm pose, grasp hand, object slot, T, the prelift latch, the block). The catalog's object names and
-scales (slot order) go into the trace's meta.
+reads (final palm pose, grasp hand, object slot, T, the block). The catalog's object names and scales (slot order) go
+into the trace's meta.
 inference/tools/compare_isaaclab.py rebuilds every group and command with inference.runtime and compares.
 """
 from __future__ import annotations
@@ -106,7 +106,6 @@ def main():
             return {"final_palm_position": cpu(tracker.final_target_palm_position_object),
                     "final_palm_quaternion": cpu(tracker.final_target_palm_quaternion_object),
                     "final_hand_q": cpu(tracker.final_target_hand_q), "height_target": cpu(tracker.lift.height_target),
-                    "prelift_latched": cpu(tracker.lifecycle.prelift_latched),
                     "object_index": cpu(catalog.global_env_object_index), "policy_block": cpu(raw.policy_block_ids)}
 
         obs = env.get_observations()

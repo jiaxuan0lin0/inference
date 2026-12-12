@@ -27,8 +27,8 @@ class Reading:
     """(7,) the latest perceived object pose, xyz [m] + quaternion xyzw: the pose of the object mesh's own frame (the
     frame of the mesh given to :meth:`InferenceRuntime.set_object`) in the FR3 base frame."""
     object_age_s: float
-    """Now minus the camera capture time of ``object_pose`` [s]: an actor input (clipped to 3 s); the policy node also
-    checks it against training's object pose delay range and logs it."""
+    """Now minus the camera capture time of ``object_pose`` [s]. Not an actor input (the trained policy reads no pose
+    age); the policy node checks it against training's object pose delay range and logs it."""
 
 
 @dataclass

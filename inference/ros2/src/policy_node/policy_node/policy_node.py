@@ -110,7 +110,7 @@ class PolicyNode(Node):
         self.runtime = make_runtime(
             file("checkpoint"),
             shape_encoder=file("shape_encoder"),
-            block=parameter("block", 1),
+            block=parameter("block", 2),
             device=parameter("device", "cuda"),
         )
         self.running = False

@@ -129,23 +129,23 @@ class CheckpointConstants:
 
 
 def check_robot_geometry(contract: dict) -> None:
-    """The palm forward kinematics' FR3 chain and link8 -> C_MC transform (fr3_sharpa_geometry) are the checkpoint's
-    recorded ones. The transform, not the adapter: the S2 mount's adapters (the no-tie-ears one the checkpoint may have
-    trained with, the V3 AxialNut one on the real robot) share it and differ only in the bracket's collider and mass,
-    which the actor does not read (the user 12-01: a bracket change on the same mount needs no retraining)."""
+    """The palm forward kinematics' FR3 chain and hand mount (fr3_sharpa_geometry; ``FR3_ADAPTER`` selects the mount)
+    are the checkpoint's recorded ones."""
     from manipulation.robots import fr3_sharpa_geometry as geometry
 
     recorded = contract["shared"]["base_actuation"]["robot"]
     rotation, translation = geometry.mount_transform()
-    ours = {"rotation": rotation.round(9).tolist(), "translation_m": translation.round(9).tolist(),
+    ours = {"mount": geometry.HAND_MOUNT.name, "rotation": rotation.round(9).tolist(),
+            "translation_m": translation.round(9).tolist(),
             "joint_parent_position_m": [list(p) for p in geometry.FR3_JOINT_PARENT_POSITION_M],
             "joint_parent_rot_wxyz": [list(q) for q in geometry.FR3_JOINT_PARENT_ROT_WXYZ]}
-    theirs = {"rotation": recorded["mount"]["rotation"], "translation_m": recorded["mount"]["translation_m"],
+    theirs = {"mount": recorded["mount"]["name"], "rotation": recorded["mount"]["rotation"],
+              "translation_m": recorded["mount"]["translation_m"],
               "joint_parent_position_m": recorded["joint_parent_position_m"],
               "joint_parent_rot_wxyz": recorded["joint_parent_rot_wxyz"]}
     if ours != theirs:
-        raise ValueError(f"The FR3 chain / link8 -> C_MC transform of {geometry.HAND_MOUNT.name} is not the checkpoint's "
-                         f"({recorded['mount']['name']}).")
+        raise ValueError(f"The FR3 chain / hand mount {ours['mount']} is not the checkpoint's {theirs['mount']} "
+                         "(set FR3_ADAPTER to the checkpoint's adapter).")
 
 
 def build_actor(loaded: dict, constants: CheckpointConstants, widths: dict[str, int], device: torch.device):

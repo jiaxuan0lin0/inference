@@ -19,10 +19,9 @@ Frames (every reading, the task and the commands are in the FR3 base frame, link
   table-height randomization moves the base), 0 in playback. A training-world pose maps to the base frame by
   subtracting the base position (no rotation). In the base frame the table top is at z = dh (nominal 0: the base's
   mounting face level with the table top) and the table spans x in [0.25, 0.80], y in [-0.35, 0.35] m.
-* The palm is the Sharpa ``right_hand_C_MC`` link frame, from the arm joints by the FR3 chain and the link8 -> C_MC
-  transform of manipulation/robots/fr3_sharpa_geometry (the S2 mount: its no-tie-ears adapter, which the checkpoint
-  trained with, and the V3 AxialNut adapter on the real robot share it; checkpoint.check_robot_geometry compares the
-  transform, not the adapter); ``TaskSpec``'s palm pose is that frame in the object frame.
+* The palm is the Sharpa ``right_hand_C_MC`` link frame, from the arm joints by the FR3 chain and the hand mount of
+  manipulation/robots/fr3_sharpa_geometry.HAND_MOUNT (``FR3_ADAPTER``, default the V3 AxialNut adapter: the
+  checkpoint's recorded mount); ``TaskSpec``'s palm pose is that frame in the object frame.
 * The object frame is the frame of the mesh given to :meth:`set_object` (the asset's root origin in training): the
   perception reports its pose, ``TaskSpec`` is expressed in it. Training objects have their origin at their
   axis-aligned bounding-box centre (objects.py).
@@ -30,13 +29,13 @@ Frames (every reading, the task and the commands are in the FR3 base frame, link
   T = H here. The actor reads (T - z_obj) / 0.30 m clamped to [-1, 2], z_obj the perceived object origin's height.
 
 The real setup must calibrate: the camera -> FR3 base extrinsics (the object pose in the base frame); the table top
-level with the base's mounting face (trained within +-1 cm) and the table at the trained place; the hand mount's transform as the
+level with the base's mounting face (trained within +-1 cm) and the table at the trained place; the hand mount as the
 checkpoint's (checked against fr3_sharpa_geometry at construction); the object mesh in metres, in the perception's
-model frame, its origin at the bounding-box centre; the camera clock against the robot's (``object_age_s``); joint
-orders (FR3_JOINT_NAMES, SHARPA_JOINT_NAMES) and zeros as the simulator's. Training's sensing ranges the real loop
-should stay within: proprioception delay 0-25 ms, arm / hand command delay 0-33 / 0-25 ms, object pose delay
-0-150 ms with 30 Hz frames and 2.5 % dropped frames (no outages), its age clipped to 3 s (core/sensing/sensor_model.py,
-the checkpoint's sensor_model record).
+model frame, its origin at the bounding-box centre; the camera clock against the robot's (``Reading.object_age_s``,
+which the actor does not read - the policy node's check of the pose's age against training's range); joint orders
+(FR3_JOINT_NAMES, SHARPA_JOINT_NAMES) and zeros as the simulator's. Training's sensing ranges the real loop should stay
+within: proprioception delay 0-25 ms, arm / hand command delay 0-33 / 0-25 ms, object pose delay 0-150 ms with 30 Hz
+frames and 2.5 % dropped frames (no outages) (core/sensing/sensor_model.py, the checkpoint's sensor_model record).
 """
 from __future__ import annotations
 
@@ -44,8 +43,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-
-from manipulation.tasks.functional_grasping.core.sensing.sensor_model import OBJECT_POSE_AGE_MAX_S
 
 from .api import HubCheckpoint, Reading, RobotCommand, TaskSpec
 from .checkpoint import (
@@ -110,8 +107,7 @@ class InferenceRuntime:
         self.task = Task(palm_position=f(task.palm_position_object),
                          palm_quaternion=quaternion / torch.linalg.vector_norm(quaternion, dim=-1, keepdim=True),
                          hand_q=f(task.hand_q_target), object_slot=torch.zeros(1, dtype=torch.long, device=self.device),
-                         lift_target=f([task.lift_height_m])[0],
-                         prelift=torch.zeros(1, dtype=torch.bool, device=self.device))
+                         lift_target=f([task.lift_height_m])[0])
         lanes = torch.zeros(1, dtype=torch.long, device=self.device)
         self.commands.reset(lanes, f(reading.arm_q), f(reading.hand_q))
         self.actor.reset(torch.ones(1, dtype=torch.bool, device=self.device))
@@ -122,16 +118,11 @@ class InferenceRuntime:
         f = self._tensor
         arm_q, arm_dq = f(reading.arm_q), f(reading.arm_dq)
         palm_pose, palm_vel = self.palm(arm_q, arm_dq)
-        age = min(max(float(reading.object_age_s), 0.0), OBJECT_POSE_AGE_MAX_S)
         readings = Readings(arm_q=arm_q, arm_dq=arm_dq, hand_q=f(reading.hand_q), hand_dq=f(reading.hand_dq),
-                            palm_pose=palm_pose, palm_vel=palm_vel, object_pose=f(reading.object_pose),
-                            object_age=f([[age]])[0])
+                            palm_pose=palm_pose, palm_vel=palm_vel, object_pose=f(reading.object_pose))
         obs = self.observations.build(readings, self.task, self.commands, self.objects)
         actions = self.actor.env_actions(self.actor(obs), obs)
         self.commands.step(actions, readings.arm_q, readings.hand_q)
-        # The course's prelift latch: training latches it at the episode's first physics tick, so from the second
-        # observation on.
-        self.task.prelift.fill_(True)
         self.last_observations, self.last_actions = obs, actions
         numpy = lambda value: value[0].detach().cpu().numpy().astype(np.float64)  # noqa: E731
         return RobotCommand(arm_q_target=numpy(self.commands.held_target),

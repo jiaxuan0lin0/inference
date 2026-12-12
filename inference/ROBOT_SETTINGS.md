@@ -2,8 +2,8 @@
 
 由 `inference/tools/export_robot_settings.py` 从检查点生成，请勿手改；机器可读版本是同目录的 `robot_settings.yaml`（低层 IPC 读取，键名和单位与本文相同）。
 
-- 检查点：`/home/scc/pb24261876/ws/functional_grasping_lstm_sapg_coupled_20261107/logs/coupled_20261107/aot_fr3_T5_nt/runs/aot/2026-12-01_15-45-44_aot/model_7000.pt`（stage adjustontable，schema 151）
-- 训练版本：`13fe085ba`（检查点 provenance 的最后一条）。下文代码来源文件与训练版本相比：有差异：`manipulation/robots/fr3_sharpa_cfg.py`, `manipulation/robots/fr3_sharpa_geometry.py`
+- 检查点：`aot_fr3_cumhold_main_r3/model_6000.pt`（stage adjustontable，schema 171）
+- 训练版本：`436c133bc`（检查点 provenance 的最后一条）。下文代码来源文件与训练版本相比：无差异，代码取值即训练取值。
 - 取值规则：检查点合同有记录的一律取合同（`contract:` 键路径）；合同没有的取训练版本代码或资产文本（`code:` 文件:行）；厂商值（`vendor:`）和部署要求（`deployment:`）另行注明。每个值的来源见第 5 节。
 
 ## 1. Sharpa Wave 手（22 个关节，SHARPA_JOINT_NAMES 顺序）
@@ -15,7 +15,7 @@
 - 节拍：策略 60 Hz，每步生成一次 (q*, tau_ff)；同一个包以 240 Hz 重发（零阶保持；仿真每个物理 tick 用同一条指令）。
 - q* 每步最多变化 s = 0.025 rad（1.43°），低于固件自动插值阈值 5°。mit_kp / mit_kd 在初始化时设置一次，回合内不调用任何设置接口（设置调用会触发固件插值）。
 - 耦合 AA 限位：关（训练用标量 soft 范围，限位表 `wave_v3.0.11_cmc_soft15_hard25_mcp_min_minus10_v2`）。
-- PC 端（推理运行时已实现，IPC 不需要重复）：动作经有界映射和 EMA 后，q* 在上一步保持值上累加 s·a 并夹在指令范围内，tau_ff 在上一步保持值上累加 Kp·s·b 并夹在 ±E 内。
+- PC 端（推理运行时已实现，IPC 不需要重复）：动作裁剪到 [-1, 1] 并经 EMA 后，q* 在上一步保持值上累加 s·a 并夹在指令范围内，tau_ff 在上一步保持值上累加 Kp·s·b 并夹在 ±E 内。
 
 ### 1.2 增益：训练值、固件默认值、厂商推荐范围
 
@@ -113,12 +113,12 @@
 
 - libfranka 调用：`robot.control(torque_callback, /*limit_rate=*/true, /*cutoff_frequency=*/franka::kMaxCutoffFrequency)`，1000 Hz 力矩回调。仿真里没有力矩低通（kMaxCutoffFrequency 关闭 libfranka 的低通）。limit_rate = true 只作安全网：指令力矩变化率由 IPC 保证（≤ 1000 N m/s，见下面的 IPC 要求），正常时它不起作用。
 - 训练的阻抗律：`tau_d = clip(K (q_ramp - q) + D (qd_ramp - dq), -tau_max, tau_max); gravity by the robot`。K、D、tau_max 见 2.2。
-- 重力补偿：仿真里是 PhysX 对整条关节链（含支架和手，按当前手指姿态）的重力补偿，作为关节力矩叠加；真机由机器人按自身模型加末端负载补偿，所以末端负载要按实物设置（Desk 或 `setLoad`）。真机末端负载（实物 V3 AxialNut 支架 `w01_pla_p4_v3_axialnut_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5` 含紧固件 0.3988 kg + 手 URDF 1.243 kg，手张开 home 姿态）：质量 1.642 kg，质心（flange/link8 系）[0.07439, -0.08397, 0.04323] m，绕质心惯量 [[0.00482, 0.00274, -0.000287], [0.00274, 0.00428, 0.000483], [-0.000287, 0.000483, 0.00813]] kg m²。策略训练时装的是 `w01_pla_p4_s2_notie_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5`（0.2551 kg，不含紧固件）：同一 S2 安装，link8 → C_MC 变换相同，只差支架的碰撞体和质量（用户 12-01：同一安装换支架不必重训）。
+- 重力补偿：仿真里是 PhysX 对整条关节链（含支架和手，按当前手指姿态）的重力补偿，作为关节力矩叠加；真机由机器人按自身模型加末端负载补偿，所以末端负载要按实物设置（Desk 或 `setLoad`）。真机末端负载（实物 V3 AxialNut 支架 `w01_pla_p4_v3_axialnut_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5` 含紧固件 0.3988 kg + 手 URDF 1.243 kg，手张开 home 姿态）：质量 1.642 kg，质心（flange/link8 系）[0.07439, -0.08397, 0.04323] m，绕质心惯量 [[0.00482, 0.00274, -0.000287], [0.00274, 0.00428, 0.000483], [-0.000287, 0.000483, 0.00813]] kg m²。策略训练时的支架是 `w01_pla_p4_v3_axialnut_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5`（仿真质量 0.323 kg，不含紧固件）。S2 安装的各支架 link8 → C_MC 变换相同，只差支架的碰撞体和质量（用户 12-01：同一安装换支架不必重训）。
 - 斜坡（IPC，1000 Hz）：每个 60 Hz 目标到达时，从当前斜坡位置线性走向它，用时 0.0166667 s，速率 = (目标 − 起点) / 0.0166667 s；该速率在起点和终点各按速度包络取更严的一侧，包络限住时斜坡停在目标之前。斜坡期间 `q_ramp` 为线性插值、`qd_ramp` 为斜坡速率；斜坡结束后保持终点，`qd_ramp = 0`，直到下一个目标到达。
 - IPC 要求（不改训练）：`q_ramp` 按上面的线性斜坡；`qd_ramp` 在 1 kHz 下必须连续，它的每次变化（新的 60 Hz 段、斜坡先于下一个目标结束、包络截停、投影跳变）都按每关节速率 a_j 过渡，D_j · a_j = 0.9 × 1000 N m/s：a_j = [14.1, 10, 14.5, 11.7, 80.4, 50, 132.4] rad/s²（训练中执行速度的加速度上限 5 rad/s² 对应 D × 5 = [320, 450, 310, 385, 56, 90, 34] N m/s，都在限内）。每段的速度变化 ≤ 0.0833 rad/s，在 [5.9, 8.3, 5.7, 7.1, 1, 1.7, 0.6] ms 内过渡完；与训练斜坡的累计差 ∫Δqd dt ≤ [0.25, 0.35, 0.24, 0.3, 0.04, 0.07, 0.03] mrad（乘 K 为 [0.148, 0.347, 0.144, 0.297, 0.011, 0.031, 0.003] N m），可忽略。
 - 段的起点按 60 Hz 时间表（包的 seq / 时间戳，固定偏移计入臂指令延迟），不按收包时刻，按时到达的包不留 1 kHz 间隙；迟到的包：保持终点，`qd_ramp` 以同一速率 a_j 降到 0（从 v_max 降到 0 需 [57, 80, 55, 68, 15, 24, 9] ms）。
 - 速度包络（libfranka 0.15，系统镜像 5.9 以前的常数）：朝上限 `min(v_max, max(0, -offset + sqrt(max(0, gain (upper - q))))) - tolerance`，朝下限对称；tolerance = 0.001 rad/s。
-- PC 端指令（推理运行时已实现，`fr3_joint_command_kernel`）：动作 x → 有界请求 `a = x / sqrt(1 + x^2)` → EMA（权重 0.5）→ 速度请求 = 请求 × v_max（动作尺度）→ 加速度限制 |v − v_prev| ≤ 5 rad/s² × 0.0166667 s = 0.0833333 rad/s → 保持目标 q* += v · dt → 投影到 `q_meas ± w`（anti-windup，w 见 2.2）→ 夹到关节限位内缩 0.1 rad → 执行速度 = (q*_k − q*_(k−1)) / dt，限在 ±v_max。IPC 只接收 60 Hz 的 q*_k。
+- PC 端指令（推理运行时已实现，`fr3_joint_command_kernel`）：动作 x → 有界请求 `a = clip(x, -1, 1)` → EMA（权重 0.5）→ 速度请求 = 请求 × v_max（动作尺度）→ 加速度限制 |v − v_prev| ≤ 5 rad/s² × 0.0166667 s = 0.0833333 rad/s → 保持目标 q* += v · dt → 投影到 `q_meas ± w`（anti-windup，w 见 2.2）→ 夹到关节限位内缩 0.1 rad → 执行速度 = (q*_k − q*_(k−1)) / dt，限在 ±v_max。IPC 只接收 60 Hz 的 q*_k。
 - windup 界 w = windup 力矩 / K + v_max × (14 tick × 4.167 ms)（最大臂指令延迟 + 最大本体感知延迟）。
 
 ### 2.2 每关节参数
@@ -195,7 +195,7 @@
 
 - 世界系里 FR3 基座（link0）位于 [-0.5, 0, 0] m，姿态 xyzw [0, 0, 0, 1]；桌面高度 z = 0 m，与基座安装面齐平；训练中每回合基座相对桌面上下移动 ±0.01 m。
 - 桌面范围（世界系）x [-0.25, 0.3] m、y [-0.35, 0.35] m（基座系 x [0.25, 0.8] m），厚度 0.3 m（仅仿真）；物体出界（世界系）x [-0.45, 0.5]、y [-0.55, 0.55] m。
-- 手的安装（训练）：`w01_pla_p4_s2_notie_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5`；flange（link8）→ 掌心 C_MC 旋转 [[-0, -0.707107, 0.707107], [0, -0.707107, -0.707107], [1, 0, 0]]，平移 [0.0534219, -0.0534219, 0.045] m；支架 `assets/fr3_sharpa/fr3_w01_pla_p4_s2_notie_adapter.npz`，质量 0.255103 kg（不含紧固件）。真机装 V3 AxialNut 支架（同一变换，负载见 2.1）；推理运行时按变换核对，不按支架名。
+- 手的安装（训练）：`w01_pla_p4_v3_axialnut_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5`；flange（link8）→ 掌心 C_MC 旋转 [[-0, -0.707107, 0.707107], [0, -0.707107, -0.707107], [1, 0, 0]]，平移 [0.0534219, -0.0534219, 0.045] m；支架 `assets/fr3_sharpa/fr3_w01_pla_p4_v3_axialnut_adapter.npz`，质量 0.323014 kg（不含紧固件）。真机装 V3 AxialNut 支架（同一变换，负载见 2.1）；推理运行时在构造时核对安装名和变换。
 
 ### 3.5 抬升高度
 
@@ -215,7 +215,7 @@
 |---|---|
 | `sharpa.joint_names` | code:manipulation/sharpa_hand.py:10 |
 | `sharpa.sdk_control_mode` | vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json) |
-| `sharpa.command` | code:manipulation/controllers/sharpa_mit.py:85 |
+| `sharpa.command` | code:manipulation/controllers/sharpa_mit.py:104 |
 | `sharpa.policy_rate_hz` | 1 / contract:shared.control.control_dt_s |
 | `sharpa.resend_rate_hz` | 1 / contract:shared.control.physics_dt_s (zero-order hold every tick) |
 | `sharpa.mit_kp_nm_rad` | code:manipulation/robots/fr3_sharpa_cfg.py:91 (stiffness=None: the MIT USD's) <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:190 drive:angular:physics:stiffness [N m/deg] x 180/pi; per joint: the joint's own lines of the same layer |
@@ -225,13 +225,13 @@
 | `sharpa.vendor_recommended_kp_nm_rad` | vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json) |
 | `sharpa.command_range_rad` | contract:shared.hand_actuation.stops.soft_limits_rad |
 | `sharpa.hard_limits_rad` | contract:shared.hand_actuation.stops.hard_limits_rad |
-| `sharpa.command_velocity_rad_s` | code:manipulation/tasks/functional_grasping/core/control/actions.py:65 |
+| `sharpa.command_velocity_rad_s` | code:manipulation/tasks/functional_grasping/core/control/actions.py:67 |
 | `sharpa.position_increment_rad` | command_velocity_rad_s x control_dt_s |
 | `sharpa.effort_limit_nm` | contract:shared.hand_actuation.feedforward_scales.effort_nm |
 | `sharpa.feedforward_increment_nm` | contract:shared.hand_actuation.feedforward_scales.increment_nm |
 | `sharpa.coupled_aa_limits` | contract:shared.hand_actuation.stops.coupled_soft_limits (absent: off) |
 | `sharpa.joint_limit_profile` | contract:shared.hand_actuation.stops.profile |
-| `fr3.joint_names` | code:manipulation/robots/fr3_sharpa_geometry.py:31 |
+| `fr3.joint_names` | code:manipulation/robots/fr3_sharpa_geometry.py:32 |
 | `fr3.libfranka_control` | deployment: libfranka 0.15 franka::Robot::control torque overload; the simulator has no torque low-pass; limit_rate only as a safety net (the user 12-08: the IPC keeps the torque rate) |
 | `fr3.callback_rate_hz` | deployment: libfranka 0.15 franka::Robot::control torque overload; the simulator has no torque low-pass; limit_rate only as a safety net (the user 12-08: the IPC keeps the torque rate) |
 | `fr3.torque_rate_limit_nm_s` | deployment: FCI interface limits (libfranka rate_limiting.h kMaxTorqueRate); none in the simulator |
@@ -242,7 +242,7 @@
 | `fr3.gravity_compensation` | contract:shared.base_actuation.drive.joint_effort |
 | `fr3.flange_load` | deployment: the V3 AxialNut adapter with its fasteners, the designer's mass ledger (main checkout logs/analysis/fr3_bracket_design_20261120/pla_interface_p4/alt_L2/flange_chain/two_piece_v3_cylinders/axial_nut_access/FR3_W01_PLA_P4_V3_AxialNut_mass.json, with_fasteners); contract:shared.base_actuation.robot.mount (rotation, translation_m); code:manipulation/robots/sharpa_kinematics.py:8 inertials at code:manipulation/sharpa_hand.py:41 via code:manipulation/tasks/functional_grasping/core/mdp/reference_patches.py:181 |
 | `fr3.ramp.duration_s` | contract:shared.control.control_dt_s |
-| `fr3.ramp.rule` | contract:shared.base_actuation.command.tick_target; code:manipulation/controllers/fr3_joint_delta.py:98 |
+| `fr3.ramp.rule` | contract:shared.base_actuation.command.tick_target; code:manipulation/controllers/fr3_joint_delta.py:108 |
 | `fr3.ramp.velocity_limit_rad_s` | contract:shared.base_actuation.command.velocity_limit_rad_s |
 | `fr3.ramp.envelope_offset_rad_s` | contract:shared.base_actuation.command.velocity_envelope.offset_rad_s |
 | `fr3.ramp.envelope_gain_rad_s2` | contract:shared.base_actuation.command.velocity_envelope.gain_rad_s2 |
@@ -251,8 +251,8 @@
 | `fr3.ramp.envelope_tolerance_rad_s` | contract:shared.base_actuation.command.velocity_envelope.tolerance_rad_s |
 | `fr3.ramp.velocity_target_rate_rad_s2` | deployment: the IPC's 1 kHz interpolation (the user 12-08; no training change): 0.9 x torque_rate_limit_nm_s / damping_nm_s_rad |
 | `fr3.ramp.segment_start` | deployment: the IPC's 1 kHz interpolation (the user 12-08; no training change) |
-| `fr3.pc_command.kernel` | code:manipulation/controllers/fr3_joint_delta.py:45 |
-| `fr3.pc_command.bounded_request` | code:manipulation/controllers/fr3_joint_delta.py:45 |
+| `fr3.pc_command.kernel` | code:manipulation/controllers/fr3_joint_delta.py:50 |
+| `fr3.pc_command.bounded_request` | code:manipulation/controllers/fr3_joint_delta.py:50 |
 | `fr3.pc_command.filter_weight` | contract:shared.command_filter.weight |
 | `fr3.pc_command.max_joint_speed_rad_s` | contract:shared.base_actuation.command.max_joint_speed_rad_s |
 | `fr3.pc_command.max_joint_acceleration_rad_s2` | contract:shared.base_actuation.command.max_joint_acceleration_rad_s2 |

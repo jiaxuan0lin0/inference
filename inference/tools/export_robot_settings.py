@@ -12,8 +12,11 @@ The hand's per-joint MIT gains, armature, joint friction and joint speed cap are
 with ``stiffness=None``, robots/fr3_sharpa_cfg.py), read from the robot asset's text layers in strength order (the root
 layer, its sublayers, then its references and payloads; the first opinion wins; binary layers are not read). USD
 angular drives are per degree, the values here per radian. The FR3 flange load is the real robot's: its adapter's
-mass properties (``REAL_ADAPTER``) plus the deployment URDF's hand links at the open home pose placed by the recorded
-mount transform, which the real adapter shares with the trained one.
+installed mass properties (``REAL_ADAPTER``, with the fasteners the trained adapter file leaves out) plus the deployment
+URDF's hand links at the open home pose placed by the recorded mount transform.
+
+``provenance.checkpoint`` names the checkpoint by its run and file (``<run>/<file>``: the directory above ``runs/`` of a
+training run's checkpoint, else the file's directory), not by a local path.
 
 Run on a compute node (the training code imports Isaac Lab modules)::
 
@@ -73,9 +76,9 @@ FR3_TORQUE_RATE_LIMIT_NM_S = 1000.0
 IPC_VELOCITY_TARGET_TORQUE_RATE_SHARE = 0.9
 IPC_SOURCE = "deployment: the IPC's 1 kHz interpolation (the user 12-08; no training change)"
 # The real robot's adapter (the user 12-08: the newest, the V3 AxialNut, stays mounted): the S2 mount's link8 -> C_MC
-# transform, as the trained no-tie-ears adapter (they differ in the bracket's collider and mass only; the user 12-01: a
-# bracket change on the same mount needs no retraining). Its installed mass properties with the fasteners, link8 frame
-# (the adapter file assets/fr3_sharpa/fr3_w01_pla_p4_v3_axialnut_adapter.npz holds them without, 0.323 kg).
+# transform, shared by every adapter of the S2 mount (they differ in the bracket's collider and mass only; the user
+# 12-01: a bracket change on the same mount needs no retraining). Its installed mass properties with the fasteners, link8
+# frame (the adapter file assets/fr3_sharpa/fr3_w01_pla_p4_v3_axialnut_adapter.npz holds them without, 0.323 kg).
 REAL_ADAPTER = {
     "name": fr3_sharpa_geometry.S2_V3_AXIALNUT_MOUNT.name,
     "mass_kg": 0.3987968518178753,
@@ -201,6 +204,17 @@ def flange_load(contract: dict, adapter: dict) -> dict:
             "com_flange_m": com.tolist(), "inertia_about_com_flange_kg_m2": inertia.tolist()}
 
 
+def checkpoint_name(checkpoint) -> str:
+    """``<run>/<file>`` of ``checkpoint`` (module docstring): a hub reference's path in its repository, a local file's
+    run directory (the one above ``runs/``) or, outside a run tree, its directory, and its name."""
+    if not isinstance(checkpoint, (str, Path)):
+        return str(checkpoint.filename)
+    path = Path(checkpoint).resolve()
+    parts = path.parts
+    run = parts[len(parts) - 1 - parts[::-1].index("runs") - 1] if "runs" in parts[:-1] else path.parent.name
+    return f"{run}/{path.name}"
+
+
 def differing_files(commit: str, paths) -> list[str]:
     """The ``paths`` whose content in this tree differs from ``commit``'s."""
     result = subprocess.run(["git", "-C", str(PROJECT_ROOT), "diff", "--name-only", commit, "--", *sorted(paths)],
@@ -317,7 +331,7 @@ def robot_settings(checkpoint) -> dict:
         },
         "pc_command": {
             "kernel": ("fr3_joint_command_kernel", defined_at(fr3_joint_delta, "fr3_joint_command_kernel")),
-            "bounded_request": ("a = x / sqrt(1 + x^2)", defined_at(fr3_joint_delta, "fr3_joint_command_kernel")),
+            "bounded_request": ("a = clip(x, -1, 1)", defined_at(fr3_joint_delta, "fr3_joint_command_kernel")),
             "filter_weight": recorded("shared.command_filter.weight"),
             "max_joint_speed_rad_s": recorded(f"{command_path}.max_joint_speed_rad_s"),
             "max_joint_acceleration_rad_s2": recorded(f"{command_path}.max_joint_acceleration_rad_s2"),
@@ -407,7 +421,7 @@ def robot_settings(checkpoint) -> dict:
     files = {source.split(":")[1] for source in sources.values() if source.startswith("code:")}
     files |= {relative(layer) for layer in text_layers(PROJECT_ROOT / robot["usd"])}
     files |= {relative(sharpa_kinematics.SHARPA_URDF_PATH), robot["mount"]["adapter"]["file"]}
-    provenance = {"checkpoint": str(Path(checkpoint).resolve()), "stage": str(infos["stage"]),
+    provenance = {"checkpoint": checkpoint_name(checkpoint), "stage": str(infos["stage"]),
                   "schema_version": int(infos["schema_version"]), "trained_commit": commit,
                   "code_files_differing_from_trained_commit": differing_files(commit, files)}
     return {"provenance": provenance, "sharpa": sharpa, "fr3": fr3, "common": common, "sim_only": sim_only,
@@ -474,7 +488,7 @@ def render_markdown(s: dict) -> str:
         f"低于固件自动插值阈值 {g(SHARPA_FIRMWARE_INTERPOLATION_DEG)}°。mit_kp / mit_kd 在初始化时设置一次，"
         "回合内不调用任何设置接口（设置调用会触发固件插值）。",
         f"- 耦合 AA 限位：{g(h['coupled_aa_limits'])}（训练用标量 soft 范围，限位表 `{h['joint_limit_profile']}`）。",
-        "- PC 端（推理运行时已实现，IPC 不需要重复）：动作经有界映射和 EMA 后，q* 在上一步保持值上累加 s·a 并夹在指令范围内，"
+        "- PC 端（推理运行时已实现，IPC 不需要重复）：动作裁剪到 [-1, 1] 并经 EMA 后，q* 在上一步保持值上累加 s·a 并夹在指令范围内，"
         "tau_ff 在上一步保持值上累加 Kp·s·b 并夹在 ±E 内。",
         "",
         "### 1.2 增益：训练值、固件默认值、厂商推荐范围",
@@ -526,8 +540,8 @@ def render_markdown(s: dict) -> str:
         f"真机末端负载（实物 V3 AxialNut 支架 `{load['adapter']}` 含紧固件 {g(load['adapter_mass_kg'], 4)} kg + 手 URDF "
         f"{g(load['hand_mass_kg'], 4)} kg，手张开 home 姿态）：质量 {g(load['mass_kg'], 4)} kg，质心（flange/link8 系）"
         f"{g(load['com_flange_m'], 4)} m，绕质心惯量 {g(load['inertia_about_com_flange_kg_m2'], 3)} kg m²。"
-        f"策略训练时装的是 `{geo['mount_name']}`（{g(geo['adapter_mass_kg'], 4)} kg，不含紧固件）：同一 S2 安装，"
-        "link8 → C_MC 变换相同，只差支架的碰撞体和质量（用户 12-01：同一安装换支架不必重训）。",
+        f"策略训练时的支架是 `{geo['mount_name']}`（仿真质量 {g(geo['adapter_mass_kg'], 4)} kg，不含紧固件）。"
+        "S2 安装的各支架 link8 → C_MC 变换相同，只差支架的碰撞体和质量（用户 12-01：同一安装换支架不必重训）。",
         f"- 斜坡（IPC，{g(a['callback_rate_hz'])} Hz）：每个 {g(c['policy_rate_hz'])} Hz 目标到达时，从当前斜坡位置线性走向它，"
         f"用时 {g(ramp['duration_s'])} s，速率 = (目标 − 起点) / {g(ramp['duration_s'])} s；该速率在起点和终点各按速度包络"
         "取更严的一侧，包络限住时斜坡停在目标之前。斜坡期间 `q_ramp` 为线性插值、`qd_ramp` 为斜坡速率；斜坡结束后保持终点，"
@@ -643,7 +657,7 @@ def render_markdown(s: dict) -> str:
         f"- 手的安装（训练）：`{geo['mount_name']}`；flange（link8）→ 掌心 C_MC 旋转 "
         f"{g(geo['mount_rotation_flange_to_palm'])}，平移 {g(geo['mount_translation_flange_to_palm_m'])} m；支架 "
         f"`{geo['adapter_file']}`，质量 {g(geo['adapter_mass_kg'])} kg（不含紧固件）。真机装 V3 AxialNut 支架（同一变换，"
-        "负载见 2.1）；推理运行时按变换核对，不按支架名。",
+        "负载见 2.1）；推理运行时在构造时核对安装名和变换。",
         "",
         "### 3.5 抬升高度",
         "",

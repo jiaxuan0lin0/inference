@@ -19,7 +19,7 @@ from inference.tools.export_robot_settings import robot_settings
 CHECKPOINT = Path(os.environ.get(
     "FG_INFERENCE_CHECKPOINT",
     "/home/scc/pb24261876/ws/functional_grasping_lstm_sapg_coupled_20261107/logs/coupled_20261107/"
-    "aot_fr3_T5_nt/runs/aot/2026-12-01_15-45-44_aot/model_7000.pt"))
+    "aot_fr3_cumhold_main_r3/runs/aot/2026-12-11_22-21-03_aot/model_6000.pt"))
 CONTRACT_SOURCE = re.compile(r"^contract:([\w.]+)(?:; .*)?$")
 
 
@@ -51,3 +51,8 @@ def test_contract_sourced_values_equal_the_contract(exported):
         assert value == recorded, key
         checked += 1
     assert checked >= 50
+
+
+def test_provenance_names_the_checkpoint_by_run_and_file(exported):
+    run = CHECKPOINT.parts[CHECKPOINT.parts.index("runs") - 1]
+    assert exported[0]["provenance"]["checkpoint"] == f"{run}/{CHECKPOINT.name}"

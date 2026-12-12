@@ -1,9 +1,9 @@
 provenance:
-  checkpoint: /home/scc/pb24261876/ws/functional_grasping_lstm_sapg_coupled_20261107/logs/coupled_20261107/aot_fr3_T5_nt/runs/aot/2026-12-01_15-45-44_aot/model_7000.pt
+  checkpoint: aot_fr3_cumhold_main_r3/model_6000.pt
   stage: adjustontable
-  schema_version: 151
-  trained_commit: 13fe085ba5cc6acc3ecb515dfa21733cc3a60c6c
-  code_files_differing_from_trained_commit: [manipulation/robots/fr3_sharpa_cfg.py, manipulation/robots/fr3_sharpa_geometry.py]
+  schema_version: 171
+  trained_commit: 436c133bc283553320135b1ed91caae569ad8f82
+  code_files_differing_from_trained_commit: []
 sharpa:
   joint_names: [right_thumb_CMC_FE, right_thumb_CMC_AA, right_thumb_MCP_FE, right_thumb_MCP_AA, right_thumb_IP, right_index_MCP_FE,
     right_index_MCP_AA, right_index_PIP, right_index_DIP, right_middle_MCP_FE, right_middle_MCP_AA, right_middle_PIP, right_middle_DIP,
@@ -142,7 +142,7 @@ fr3:
       qd_ramp to 0 at velocity_target_rate_rad_s2'
   pc_command:
     kernel: fr3_joint_command_kernel
-    bounded_request: a = x / sqrt(1 + x^2)
+    bounded_request: a = clip(x, -1, 1)
     filter_weight: 0.5
     max_joint_speed_rad_s: [0.8, 0.8, 0.8, 0.8, 1.2, 1.2, 1.2]
     max_joint_acceleration_rad_s2: 5.0
@@ -208,14 +208,14 @@ common:
     table_height_shift_half_range_m: 0.01
     out_of_bounds_x_m: [-0.45, 0.5]
     out_of_bounds_y_m: [-0.55, 0.55]
-    mount_name: w01_pla_p4_s2_notie_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5
+    mount_name: w01_pla_p4_v3_axialnut_bracket_l90_dorsal_standoff45_lateral-44p05_palm31p5
     mount_rotation_flange_to_palm:
     - [-0.0, -0.707106781, 0.707106781]
     - [0.0, -0.707106781, -0.707106781]
     - [1.0, 0.0, 0.0]
     mount_translation_flange_to_palm_m: [0.053421917, -0.053421917, 0.045]
-    adapter_file: assets/fr3_sharpa/fr3_w01_pla_p4_s2_notie_adapter.npz
-    adapter_mass_kg: 0.255103206
+    adapter_file: assets/fr3_sharpa/fr3_w01_pla_p4_v3_axialnut_adapter.npz
+    adapter_mass_kg: 0.323013659
   lift:
     target_height_above_base_range_m: [0.25, 0.35]
     full_rise_m: 0.3
@@ -255,7 +255,7 @@ sources:
   sharpa.joint_names: code:manipulation/sharpa_hand.py:10
   sharpa.sdk_control_mode: 'vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main checkout
     logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json)'
-  sharpa.command: code:manipulation/controllers/sharpa_mit.py:85
+  sharpa.command: code:manipulation/controllers/sharpa_mit.py:104
   sharpa.policy_rate_hz: 1 / contract:shared.control.control_dt_s
   sharpa.resend_rate_hz: 1 / contract:shared.control.physics_dt_s (zero-order hold every tick)
   sharpa.mit_kp_nm_rad: 'code:manipulation/robots/fr3_sharpa_cfg.py:91 (stiffness=None: the MIT USD''s) <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:190
@@ -270,13 +270,13 @@ sources:
     checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json)'
   sharpa.command_range_rad: contract:shared.hand_actuation.stops.soft_limits_rad
   sharpa.hard_limits_rad: contract:shared.hand_actuation.stops.hard_limits_rad
-  sharpa.command_velocity_rad_s: code:manipulation/tasks/functional_grasping/core/control/actions.py:65
+  sharpa.command_velocity_rad_s: code:manipulation/tasks/functional_grasping/core/control/actions.py:67
   sharpa.position_increment_rad: command_velocity_rad_s x control_dt_s
   sharpa.effort_limit_nm: contract:shared.hand_actuation.feedforward_scales.effort_nm
   sharpa.feedforward_increment_nm: contract:shared.hand_actuation.feedforward_scales.increment_nm
   sharpa.coupled_aa_limits: 'contract:shared.hand_actuation.stops.coupled_soft_limits (absent: off)'
   sharpa.joint_limit_profile: contract:shared.hand_actuation.stops.profile
-  fr3.joint_names: code:manipulation/robots/fr3_sharpa_geometry.py:31
+  fr3.joint_names: code:manipulation/robots/fr3_sharpa_geometry.py:32
   fr3.libfranka_control: 'deployment: libfranka 0.15 franka::Robot::control torque overload; the simulator has no torque low-pass;
     limit_rate only as a safety net (the user 12-08: the IPC keeps the torque rate)'
   fr3.callback_rate_hz: 'deployment: libfranka 0.15 franka::Robot::control torque overload; the simulator has no torque low-pass;
@@ -291,7 +291,7 @@ sources:
     with_fasteners); contract:shared.base_actuation.robot.mount (rotation, translation_m); code:manipulation/robots/sharpa_kinematics.py:8
     inertials at code:manipulation/sharpa_hand.py:41 via code:manipulation/tasks/functional_grasping/core/mdp/reference_patches.py:181'
   fr3.ramp.duration_s: contract:shared.control.control_dt_s
-  fr3.ramp.rule: contract:shared.base_actuation.command.tick_target; code:manipulation/controllers/fr3_joint_delta.py:98
+  fr3.ramp.rule: contract:shared.base_actuation.command.tick_target; code:manipulation/controllers/fr3_joint_delta.py:108
   fr3.ramp.velocity_limit_rad_s: contract:shared.base_actuation.command.velocity_limit_rad_s
   fr3.ramp.envelope_offset_rad_s: contract:shared.base_actuation.command.velocity_envelope.offset_rad_s
   fr3.ramp.envelope_gain_rad_s2: contract:shared.base_actuation.command.velocity_envelope.gain_rad_s2
@@ -301,8 +301,8 @@ sources:
   fr3.ramp.velocity_target_rate_rad_s2: 'deployment: the IPC''s 1 kHz interpolation (the user 12-08; no training change):
     0.9 x torque_rate_limit_nm_s / damping_nm_s_rad'
   fr3.ramp.segment_start: 'deployment: the IPC''s 1 kHz interpolation (the user 12-08; no training change)'
-  fr3.pc_command.kernel: code:manipulation/controllers/fr3_joint_delta.py:45
-  fr3.pc_command.bounded_request: code:manipulation/controllers/fr3_joint_delta.py:45
+  fr3.pc_command.kernel: code:manipulation/controllers/fr3_joint_delta.py:50
+  fr3.pc_command.bounded_request: code:manipulation/controllers/fr3_joint_delta.py:50
   fr3.pc_command.filter_weight: contract:shared.command_filter.weight
   fr3.pc_command.max_joint_speed_rad_s: contract:shared.base_actuation.command.max_joint_speed_rad_s
   fr3.pc_command.max_joint_acceleration_rad_s2: contract:shared.base_actuation.command.max_joint_acceleration_rad_s2

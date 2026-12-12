@@ -9,17 +9,17 @@ zmq:
   control_port: 5559        # REP: run_grasp, cancel, status
 
 policy:
-  # aot_fr3_T5_nt model_7000, SAPG block 1 (Hugging Face login on this PC).
+  # aot_fr3_cumhold_main_r3 model_6000, SAPG block 2 (a public Hugging Face repository: no login needed).
   checkpoint_repo_id: GayunLam/functional-grasping-checkpoints
-  checkpoint_file: aot_fr3_T5_nt/model_7000.pt
-  checkpoint_revision: 42489578f5b854fa228118d51ba463443c690f8a
+  checkpoint_file: aot_fr3_cumhold_main_r3/model_6000.pt
+  checkpoint_revision: e80ff866292d42f3f7c640ce765684f6f3520c47
   checkpoint_path: ""                 # a local file instead (non-empty: used)
   # The frozen v2 shape encoder the training's shape table was built with: run_grasp's mesh is encoded with it.
   shape_encoder_repo_id: GayunLam/functional-grasping-checkpoints
   shape_encoder_file: shape_encoder/frozen_shape_encoder_v2_local.pt
   shape_encoder_revision: 10a162a4e7a8a17f8b937df66e8e7549ae7c85cc
   shape_encoder_path: ""              # a local file instead (non-empty: used)
-  block: 1
+  block: 2
   device: cpu                         # batch 1: CPU 11 ms median / 0 skipped, CUDA 15 ms / 6 % skipped (RTX 4070 laptop, 2026-12-08)
   torch_threads: 1
   episode_length_s: 15.0
