@@ -19,9 +19,10 @@ q_FC >= PLACE_CLOSURE_MIN and rest compatibility h_rest >= 0 (user 10-14: strict
 
 is the hand's lowest point above the table plane if the object stood at its catalog rest pose with the hand where it is
 relative to it (u_rest: world +Z in the object frame at the rest pose; x^O: the point in the object frame) - "the hand's
-lowest point not below the object's lowest point". The hand's collision geometry is the cooked PhysX hulls of its 26
-collision bodies as the training scene cooks them (data/hand_collision_hulls.json, ~700 vertices; the URDF meshes they
-enclose reach up to 1.7 mm less far), placed by the simulator's body poses of the tick.
+lowest point not below the object's lowest point". The hand's collision geometry is per collision body the convex hull
+of its colliders, Sharpa's high-fidelity hulls (data/hand_collision_hulls.json, 28 bodies, 958 vertices; written from
+the FR3 hand's hull file by scripts/functional_grasping/pose_search/build_hand_collision_hulls.py), placed by the
+simulator's body poses of the tick.
 
 The force closure (user 10-14: "我觉得加入力闭合是一个比较好的方式 ... 两根手指侧面对夹这种也应该是力闭合的吧"; agreed with
 gpt-6-astra, logs/training/place_search_20261014/codex_place rounds 7-11): q_FC is the certificate of

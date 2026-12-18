@@ -1,8 +1,8 @@
 provenance:
-  checkpoint: aot_fr3_cumhold_main_r3/model_6000.pt
+  checkpoint: aot_fr3_padfric/model_4900.pt
   stage: adjustontable
-  schema_version: 171
-  trained_commit: 436c133bc283553320135b1ed91caae569ad8f82
+  schema_version: 178
+  trained_commit: f60ffb8631926627398f656abbea2ca8eb13c67d
   code_files_differing_from_trained_commit: []
 sharpa:
   joint_names: [right_thumb_CMC_FE, right_thumb_CMC_AA, right_thumb_MCP_FE, right_thumb_MCP_AA, right_thumb_IP, right_index_MCP_FE,
@@ -245,8 +245,8 @@ sim_only:
   pd_gain_scale_range: [0.8, 1.2]
   pd_gains_randomized: [arm_stiffness, arm_damping, hand_stiffness, hand_damping]
   contact_friction_ranges:
-    hand_pad: [0.6, 2.0]
-    hand_shell: [0.6, 2.0]
+    hand_pad: [0.5, 2.0]
+    hand_shell: [0.5, 2.0]
     object: [0.5, 2.0]
     table: [0.5, 2.0]
   object_density_range_kg_m3: [300.0, 2700.0]
@@ -258,9 +258,9 @@ sources:
   sharpa.command: code:manipulation/controllers/sharpa_mit.py:104
   sharpa.policy_rate_hz: 1 / contract:shared.control.control_dt_s
   sharpa.resend_rate_hz: 1 / contract:shared.control.physics_dt_s (zero-order hold every tick)
-  sharpa.mit_kp_nm_rad: 'code:manipulation/robots/fr3_sharpa_cfg.py:91 (stiffness=None: the MIT USD''s) <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:190
+  sharpa.mit_kp_nm_rad: 'code:manipulation/robots/fr3_sharpa_cfg.py:94 (stiffness=None: the MIT USD''s) <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:190
     drive:angular:physics:stiffness [N m/deg] x 180/pi; per joint: the joint''s own lines of the same layer'
-  sharpa.mit_kd_nm_s_rad: 'code:manipulation/robots/fr3_sharpa_cfg.py:91 <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:189
+  sharpa.mit_kd_nm_s_rad: 'code:manipulation/robots/fr3_sharpa_cfg.py:94 <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:189
     drive:angular:physics:damping [N m s/deg] x 180/pi; per joint: the joint''s own lines of the same layer'
   sharpa.firmware_default_kp_nm_rad: 'vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main
     checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json)'
@@ -365,7 +365,7 @@ sources:
     physxJoint:jointFriction; per joint: the joint''s own lines of the same layer'
   sim_only.sharpa.joint_max_velocity_rad_s: 'code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:195
     physxJoint:maxJointVelocity [deg/s]; per joint: the joint''s own lines of the same layer'
-  sim_only.sharpa.passive_joint_damping: code:manipulation/robots/fr3_sharpa_cfg.py:91
+  sim_only.sharpa.passive_joint_damping: code:manipulation/robots/fr3_sharpa_cfg.py:94
   sim_only.fr3.armature_kg_m2: contract:shared.base_actuation.drive.armature_kg_m2
   sim_only.fr3.friction_nominal_nm: contract:shared.base_actuation.drive.friction_nm
   sim_only.fr3.friction_randomization_nm: contract:shared.arm_friction.ranges_nm

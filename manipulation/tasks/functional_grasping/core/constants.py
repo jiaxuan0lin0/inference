@@ -1,8 +1,9 @@
 import math
 
-# PPO gamma and every stage's potential-credit discount, per control step. The 60 Hz line (user 2026-11-15): the published
-# 60 Hz convention, gamma 0.998 with the 16-step rollout and lambda 0.95 unchanged - an e-folding time of
-# 1 / (60 x -ln 0.998) = 8.3 s (0.999 at 20 Hz until 11-15, user 2026-11-04 from the v209 bg10g999 arm: 50 s).
+# PPO gamma and every stage's potential-credit discount, per control step. 0.998 again since 12-16 (user: the next
+# from-scratch run is rule B with gamma 0.998): an e-folding time of 1 / (60 x -ln 0.998) = 8.3 s, the published 60 Hz
+# convention with lambda 0.95 and the 16-step rollout. 12-15 to 12-16 0.99 (1.66 s, SimToolReal's 60 Hz value; the
+# rule B g99 run, stopped 12-16 at update 7810); 0.998 from 11-15; 0.999 at 20 Hz before.
 DISCOUNT = 0.998
 TARGET_LIFT_HEIGHT_M = 0.15
 
@@ -171,7 +172,7 @@ HAND_HEIGHT_RANGE_M = (0.50, 0.70)
 HAND_TILT_LIMIT_RAD = math.radians(15.0)
 
 
-DATASET_TARGET_POSITION_INPUT_SCALE_M = 0.25
+DATASET_TARGET_POSITION_INPUT_SCALE_M = 0.30
 
 
 HAND_OBJECT_SUSTAINED_LIMIT_N = HAND_TABLE_SUSTAINED_LIMIT_N

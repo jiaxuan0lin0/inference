@@ -29,7 +29,8 @@ position subtracted; the base orientation is the identity, reported) as the runt
     1e-6 perturbation of one reading makes the runtime diverge from itself; the loop's maxima are then not a measure
     of the runtime.
 Plus the runtime's time per step (b') and per ``set_object`` of a dataset object's mesh, and that mesh-drawn object's
-rows against the training tables' rows of the object.
+rows against the training tables' rows of the object. The tables are the ones the traced environment read (the trace's
+meta: the target set's own tables).
 """
 from __future__ import annotations
 
@@ -116,15 +117,16 @@ class MaxDiff:
         return out
 
 
-def training_rows(names, scales):
-    """The training tables' rows of the catalog objects (slot order): ObjectRows."""
-    from manipulation.tasks.functional_grasping.shape.point_tokens import POINT_TOKEN_TABLE_PATH, PointTokenTable
-    from manipulation.tasks.functional_grasping.shape.policy_table import POLICY_SHAPE_TABLE_PATH, PolicyShapeTable
+def training_rows(meta):
+    """The rows of the catalog objects (slot order) in the tables the traced environment read (the target set's own
+    tables, core/env_cfg.bind_target_tables): ObjectRows."""
+    from manipulation.tasks.functional_grasping.shape.point_tokens import PointTokenTable
+    from manipulation.tasks.functional_grasping.shape.policy_table import PolicyShapeTable
 
     from inference.runtime.objects import ObjectRows
 
-    shape = PolicyShapeTable(POLICY_SHAPE_TABLE_PATH, names, scales)
-    tokens = PointTokenTable(POINT_TOKEN_TABLE_PATH, names, scales)
+    shape = PolicyShapeTable(meta["shape_table"], meta["objects"], meta["scales"])
+    tokens = PointTokenTable(meta["point_tokens"], meta["objects"], meta["scales"])
     return ObjectRows(shape_inputs=shape.global_inputs, points=tokens.points, normals=tokens.normals,
                       order=tokens.order, lower=tokens.lower, upper=tokens.upper, scales=tokens.scales)
 
@@ -143,12 +145,12 @@ def without_index(policy: torch.Tensor) -> torch.Tensor:
     return torch.cat((policy[:, :OBJECT_INDEX_COLUMN], policy[:, OBJECT_INDEX_COLUMN + 1:]), dim=-1)
 
 
-def training_shape_encoder() -> Path:
-    """The frozen shape encoder file the training's shape table was built with (its provenance's ``frozen_file``; the
-    cluster's copy)."""
-    from manipulation.tasks.functional_grasping.shape.policy_table import POLICY_SHAPE_TABLE_PATH, load_table
+def training_shape_encoder(shape_table: str) -> Path:
+    """The frozen shape encoder file the traced environment's shape table was built with (its provenance's
+    ``frozen_file``; the cluster's copy)."""
+    from manipulation.tasks.functional_grasping.shape.policy_table import load_table
 
-    return Path(load_table(POLICY_SHAPE_TABLE_PATH)["provenance"]["frozen_file"])
+    return Path(load_table(shape_table)["provenance"]["frozen_file"])
 
 
 def main():
@@ -176,7 +178,7 @@ def main():
     constants = CheckpointConstants.from_contract(contract)
     n, block = int(meta["num_envs"]), int(meta["policy_block"])
     groups = tuple(meta["groups"])
-    rows = training_rows(meta["objects"], meta["scales"])
+    rows = training_rows(meta)
     rows_device = rows.to(device)
     observations = ActorObservations(constants, n, device, block=block)
     commands = CommandSide(constants, n, device)
@@ -281,8 +283,8 @@ def main():
     report["b_actions"] = action_diff.report()
 
     # (b') the runtime, closed loop over every lane's readings.
-    runtime = InferenceRuntime(meta["checkpoint"], shape_encoder=training_shape_encoder(), block=block,
-                               device=args.device)
+    runtime = InferenceRuntime(meta["checkpoint"], shape_encoder=training_shape_encoder(meta["shape_table"]),
+                               block=block, device=args.device)
     loop_diff, step_times = MaxDiff(), []
     lanes = range(n if args.closed_loop_lanes is None else args.closed_loop_lanes)
     with torch.inference_mode():

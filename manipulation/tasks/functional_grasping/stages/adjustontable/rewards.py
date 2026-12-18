@@ -8,8 +8,9 @@ import torch
 from isaaclab.managers import ManagerTermBase, RewardTermCfg as RewTerm
 from manipulation.tensor_rows import fill_rows, row_index
 from isaaclab.utils.configclass import configclass
-from manipulation.tasks.functional_grasping.core.mdp.balanced_failure import BalancedFailureTail
-from manipulation.tasks.functional_grasping.core.constants import TABLE_FORCE_EXCESS_COST_RATE
+from manipulation.tasks.functional_grasping.core.mdp.balanced_failure import BalancedFailureTail, early_failure_rate
+from manipulation.tasks.functional_grasping.core.constants import (DECIMATION, DISCOUNT, PHYSICS_FREQUENCY_HZ,
+                                                                    TABLE_FORCE_EXCESS_COST_RATE)
 from manipulation.tasks.functional_grasping.stages.adjustontable.best_progress import BestProgressReward
 from manipulation.tasks.functional_grasping.stages.adjustontable.ladder import ROW_PAYMENT
 from manipulation.tasks.functional_grasping.core.task_state.tracker import (
@@ -129,6 +130,19 @@ def ladder_milestone(env: ManagerBasedRLEnv) -> torch.Tensor:
     return transition_value_to_rate(env, ladder.step_payment)
 
 
+def table_success_bonus(env: ManagerBasedRLEnv) -> torch.Tensor:
+    """The table adjustment's bonus (experiment, the user 12-13: "桌面调整成功的，可以有一笔比较大的"): 1 on the step the ladder
+    confirms and pays the final-hold row B10 - the confirmed rows cross it upward at this boundary (LadderState.h and
+    step_h_delta), it is paid (paid_mask) and the boundary paid a row for the first time (step_fresh_paid; a start or
+    a restore beyond B10 never crosses it, a failure step pays no row) - as the rate the reward manager multiplies by
+    the control step: the weight is the bonus. Stateless (the ladder's own event), batched, no host synchronisation."""
+    ladder = get_task_state(env).ladder
+    row = ladder.layout.final_hold_row
+    paid = ((ladder.paid_mask >> (row - 1)) & 1) > 0
+    event = paid & (ladder.step_fresh_paid > 0) & (ladder.h >= row) & (ladder.h - ladder.step_h_delta < row)
+    return transition_value_to_rate(env, event.to(torch.float32))
+
+
 def table_force_excess_cost(env: ManagerBasedRLEnv) -> torch.Tensor:
     """The table force cost (the user 12-01; table_force_cost.py): the control step's mean over its physics ticks of the
     measured table force's excess above the cap at the most-pressing watched body (the hand and the arm / bracket
@@ -246,6 +260,10 @@ class FallClawback(ManagerTermBase):
         return -charge / self.dt
 
 
+
+# The waiting cost rate [1/s] the clip map removed from the balanced failure's c_hat (user 12-11, option C).
+CLIP_MAP_WAITING_COST_OFFSET = 0.111
+
 @configclass
 class AdjustOnTableRewardsCfg:
     thumb_contact_record: RewTerm | None = RewTerm(func=ContactRecordReward, weight=0.05, params={'milestone': 'thumb'})
@@ -265,6 +283,11 @@ class AdjustOnTableRewardsCfg:
     # The ladder's milestone: 15 per payment unit (every confirmed row its flat units; ladder.py).
     ladder_milestone: RewTerm = RewTerm(func=ladder_milestone, weight=LADDER_MILESTONE_WEIGHT)
     time_out: RewTerm | None = RewTerm(func=termination_event_reward, weight=-5.0, params={'term_name': 'time_out'})
+    # The success bonus (experiment, the user 12-13: "比如说我有一个成功了，我直接给1000"; SimToolReal pays its goal 1000
+    # beside per-step shaping): once, on the step of the final success, which ends the episode. Weight 0 pays nothing.
+    success_bonus: RewTerm = RewTerm(func=termination_event_reward, weight=0.0, params={'term_name': 'success'})
+    # The table adjustment's bonus (experiment, the user 12-13): once, on the step B10 is first paid. Weight 0 pays nothing.
+    table_success_bonus: RewTerm = RewTerm(func=table_success_bonus, weight=0.0)
     grasp_stability_record: RewTerm | None = RewTerm(func=ContactRecordReward, weight=1.0, params={'milestone': 'grasp_stable'})
     feedforward_fight_cost: RewTerm | None = RewTerm(func=FeedforwardFightCost, weight=-1.0)
     object_out_of_bounds: RewTerm = RewTerm(func=termination_event_reward, weight=-5.0,
@@ -300,9 +323,12 @@ class AdjustOnTableRewardsCfg:
     # user (LIFT_SUPPORT.md: both paid for leaving the table entirely).
     # The balanced failure settlement (core/mdp/balanced_failure.py) instead of arm D's fixed 2/s tail (user 11-06:
     # "adjustontable也可以带上平衡版奖励，然后之前那个提前失败结束扣的那项应该就没了吧"); last, after every *_cost term.
-    # delta 0.49/s (user 12-11, option C; until then the 60 Hz break-even 5 (1 - gamma) / (dt gamma) = 0.6012/s).
+    # delta: the break-even waiting rate 5 (1 - gamma) / (dt gamma) less the 0.111/s of waiting cost the clip map removed
+    # (user 12-11, option C: 0.49/s at gamma 0.998, break-even 0.6012/s; user 12-15: the threshold follows gamma - 2.92/s
+    # at 0.99, above the waiting rate of about 0.5/s, so the surcharge stayed 0; 12-16 gamma 0.998 again: 0.4902/s).
     balanced_failure_tail: RewTerm = RewTerm(func=BalancedFailureTail, weight=1.0,
                                             params={"update_steps": 16, "initial_g": 0.0, "initial_cost_rate": 1.6,
-                                                    "delta": 0.49})
+                                                    "delta": early_failure_rate(DISCOUNT, DECIMATION / PHYSICS_FREQUENCY_HZ)
+                                                    - CLIP_MAP_WAITING_COST_OFFSET})
     # Arm B's claw-back (FallClawback; 0 in the other arms): the last term.
     fall_clawback: RewTerm = RewTerm(func=FallClawback, weight=1.0)

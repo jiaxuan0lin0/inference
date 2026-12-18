@@ -16,6 +16,10 @@ own state, with the repository's code:
 
 The robot side is the low-level PC's: the arm's ramp and joint PD on the held target, the hand's MIT law
 ``tau = Kp (q* - q) + Kd (0 - qd) + tau_ff`` with the MIT gains the training's USD carries.
+
+The D2 split (rule B since schema 172, inside the actor's ``env_actions``) reads the hand command filter's states from
+the ``hand_split`` group and issues requests that this filter turns into the drive it booked: the filter here must be
+the one whose states the observation read (``command_filter``, stepped once per control step after the actor).
 """
 from __future__ import annotations
 

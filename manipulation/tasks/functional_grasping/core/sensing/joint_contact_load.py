@@ -16,8 +16,8 @@ The distal load of joint j is the summed Object + Table normal force [N] on the 
 # The sensed bodies each joint moves, from the official chain (right_sharpa_wave_with_float_base.urdf): thumb C_MC ->
 # CMC_FE -> CMC_VL -> CMC_AA -> MC -> MCP_FE -> MCP_VL -> MCP_AA -> PP -> IP -> DP -> pad; index/middle/ring C_MC -> MCP_FE ->
 # MCP_VL -> MCP_AA -> PP -> PIP -> MP -> DIP -> DP -> pad; pinky C_MC -> CMC -> MC -> MCP_FE -> MCP_VL -> MCP_AA -> PP -> ...
-# (CMC_VL and the thumb's MCP_VL carry no sensor). "<finger>_object_contact" is the fingertip pad.
-_THUMB = ("thumb_mc", "thumb_pp", "thumb_distal", "thumb")
+# "<finger>_object_contact" is the fingertip pad.
+_THUMB = ("thumb_cmc_vl", "thumb_mc", "thumb_mcp_vl", "thumb_pp", "thumb_distal", "thumb")
 _PINKY = ("pinky_mc", "pinky_mcp_vl", "pinky_pp", "pinky_mp", "pinky_distal", "pinky")
 
 
@@ -28,8 +28,8 @@ def _long_finger(name: str) -> dict[str, tuple[str, ...]]:
 
 
 JOINT_DISTAL_BODIES: dict[str, tuple[str, ...]] = {
-    "right_thumb_CMC_FE": _THUMB, "right_thumb_CMC_AA": _THUMB, "right_thumb_MCP_FE": _THUMB[1:],
-    "right_thumb_MCP_AA": _THUMB[1:], "right_thumb_IP": _THUMB[2:],
+    "right_thumb_CMC_FE": _THUMB, "right_thumb_CMC_AA": _THUMB[1:], "right_thumb_MCP_FE": _THUMB[2:],
+    "right_thumb_MCP_AA": _THUMB[3:], "right_thumb_IP": _THUMB[4:],
     **_long_finger("index"), **_long_finger("middle"), **_long_finger("ring"),
     "right_pinky_CMC": _PINKY, "right_pinky_MCP_FE": _PINKY[1:], "right_pinky_MCP_AA": _PINKY[2:],
     "right_pinky_PIP": _PINKY[3:], "right_pinky_DIP": _PINKY[4:],

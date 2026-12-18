@@ -58,6 +58,9 @@ FR3_SHARPA_CFG = ArticulationCfg(
             collision_enabled=True,
             contact_offset=2.0e-4,
             rest_offset=-1.0e-4,
+            # The hand's torsional friction (user 12-15/16: a fixed 5 mm patch on every hand collider, nothing else)
+            # is authored on its hulls (scripts/functional_grasping/build_sharpa_hifi_colliders.py); applying it here
+            # would reach every collider of the articulation.
         ),
         # Self-collisions on: the asset filters only the FR3 link pairs Franka's SRDF disables and the bracket against
         # link7 (fr3_sharpa_geometry); the floating hand's solver settings.

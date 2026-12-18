@@ -19,6 +19,7 @@ from dataclasses import dataclass
 import torch
 
 from evalbench.core.types import LiftCommandSource
+from manipulation.tasks.functional_grasping.core.mdp.split_observations import HAND_SPLIT_DIM
 
 from .actions import CommandSide
 from .checkpoint import attach_token_table, build_actor, read_contract
@@ -27,7 +28,7 @@ from .observations import ActorObservations, Reading, TaskInputs
 
 # The actor groups' widths (the term classes' feature dims; hand_object_geometry the raw snapshot).
 GROUP_WIDTHS = {"policy": 192, "feedforward_command": 22, "lift_command": 1, "object_shape": 30,
-                "hand_object_geometry": 275, "hand_split": 110, "policy_block": 1}
+                "hand_object_geometry": 275, "hand_split": HAND_SPLIT_DIM, "policy_block": 1}
 
 
 @dataclass

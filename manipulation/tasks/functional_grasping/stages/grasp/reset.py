@@ -238,7 +238,7 @@ class GraspEventsCfg:
             "failure_weighted_target_sampling": False,
         },
     )
-    # Domain randomization at startup (user 11-19: on in every run): one object mass per environment, log-uniform in its
+    # Domain randomization at startup (user 11-19: on in every run): one object mass per environment, uniform in its
     # object's range (core/scene/object_density.py, user 11-20); hand pad / shell, object and table friction levels per
     # environment (core/scene/friction.py).
     object_density = object_density_event()

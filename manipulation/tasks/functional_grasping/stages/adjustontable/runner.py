@@ -51,6 +51,16 @@ def _net_drive_budget(value: str) -> str:
     return value
 
 
+LSTM_DECAY_PATH = "training.recurrent_ppo.lstm_weight_decay"
+LSTM_CAP_PATH = "training.recurrent_ppo.lstm_norm_cap"
+
+
+def _cap_replaces_decay(value: str) -> str:
+    if value != "replaces_weight_decay":
+        raise ValueError("lstm_norm_cap accepts only 'replaces_weight_decay'")
+    return value
+
+
 def _contract_value(contract, path: str):
     """The JSON value at ``path`` of a (read-only) contract; None where it is absent."""
     for key in path.split("."):
@@ -58,6 +68,114 @@ def _contract_value(contract, path: str):
             return None
         contract = contract[key]
     return json.loads(json.dumps(contract, default=dict))
+
+
+def _require_cap_replaces_decay(saved, live) -> None:
+    """The lstm_norm_cap amendment's condition: the checkpoint decayed the actor's LSTM matrices and had no cap; the
+    run caps them, without that decay, and keeps the critic's."""
+    decayed, current = (_contract_value(contract, LSTM_DECAY_PATH) or {} for contract in (saved, live))
+    if (not decayed.get("actor") or _contract_value(saved, LSTM_CAP_PATH) is not None or current.get("actor")
+            or current.get("critic") != decayed.get("critic") or _contract_value(live, LSTM_CAP_PATH) is None):
+        raise ValueError("The lstm_norm_cap amendment requires a checkpoint with the actor's LSTM weight decay "
+                         "and no cap, and a configured cap without that decay")
+
+
+KL_SCHEDULE_PATH = "training.recurrent_ppo.kl_schedule"
+
+
+def _kl_threshold_changed(value: str) -> str:
+    if value != "changed":
+        raise ValueError("kl_threshold accepts only 'changed'")
+    return value
+
+
+def _require_kl_threshold_alone(saved, live) -> None:
+    """The kl_threshold amendment's condition: two epoch-mean schedules that differ in their KL threshold alone."""
+    before, after = (_contract_value(contract, KL_SCHEDULE_PATH) or {} for contract in (saved, live))
+    if (before.get("kind") != "epoch_mean" or before.keys() != after.keys()
+            or before["kl_threshold"] == after["kl_threshold"]
+            or any(before[key] != after[key] for key in before if key != "kl_threshold")):
+        raise ValueError("The kl_threshold amendment requires two epoch_mean schedules that differ in kl_threshold alone")
+
+
+LSTM_RATE_KEY = "actor_lstm_rate_as_a_fraction_of_the_actor_adaptive_rate"
+
+
+def _lstm_rate_changed(value: str) -> str:
+    if value != "changed":
+        raise ValueError("lstm_rate_ratio accepts only 'changed'")
+    return value
+
+
+def _require_lstm_rate_alone(saved, live) -> None:
+    """The lstm_rate_ratio amendment's condition: two capped runs whose cap entries differ in the LSTM rate fraction
+    alone (an entry without the fraction steps the matrices at the actor's rate)."""
+    before, after = (_contract_value(contract, LSTM_CAP_PATH) for contract in (saved, live))
+    if (before is None or after is None or before.get(LSTM_RATE_KEY, 1.0) == after.get(LSTM_RATE_KEY, 1.0)
+            or any(before.get(key) != after.get(key) for key in before.keys() | after.keys() if key != LSTM_RATE_KEY)):
+        raise ValueError("The lstm_rate_ratio amendment requires two capped runs that differ in the actor LSTM's "
+                         "rate fraction alone")
+
+
+BOUNDS_LOSS_PATH = "training.recurrent_ppo.bounds_loss"
+# The contract entries a run's rank layout determines (the rank_layout amendment).
+RANK_LAYOUT_PATHS = ("training.object_cloning", "training.object_sharding", "training.rank_local")
+WORLD_SIZE_PATH = "training.rank_local.world_size"
+
+
+def _bounds_loss_changed(value: str) -> str:
+    if value != "changed":
+        raise ValueError("bounds_loss accepts only 'changed'")
+    return value
+
+
+def _rank_layout_fresh(value: str) -> str:
+    if value != "fresh":
+        raise ValueError("rank_layout accepts only 'fresh'")
+    return value
+
+
+# The command-smoothness loss's arm part (its "wrist" settings) and its contract entry (the arm_smoothness amendment).
+ARM_SMOOTHNESS_PATH = "training.hand_command_smoothness.wrist"
+ARM_SMOOTHNESS_FIELDS = ("wrist_weight", "wrist_tolerance", "wrist_translation_cutoff_hz", "wrist_rotation_cutoff_hz")
+
+
+def _arm_smoothness_changed(value: str) -> str:
+    if value != "changed":
+        raise ValueError("arm_smoothness accepts only 'changed'")
+    return value
+
+
+# The arm command's joint speed limits and the contract entries they determine (the arm_speed amendment): the limits
+# and the bounds loss's copy of them with the windup bound built on them.
+ARM_SPEED_PATH = "shared.base_actuation.command.max_joint_speed_rad_s"
+ARM_SPEED_PATHS = (ARM_SPEED_PATH, "training.recurrent_ppo.bounds_loss.chain.arm.max_speed_rad_s",
+                   "training.recurrent_ppo.bounds_loss.chain.arm.windup_rad")
+
+
+def _arm_speed_changed(value: str) -> str:
+    if value != "changed":
+        raise ValueError("arm_speed accepts only 'changed'")
+    return value
+
+
+LSTM_CAP_SIZE_KEYS = ("actor_multiple_of_the_nominal_initialization_norm", "actor_frobenius_radius")
+
+
+def _lstm_cap_size_changed(value: str) -> str:
+    if value != "changed":
+        raise ValueError("lstm_cap_size accepts only 'changed'")
+    return value
+
+
+def _require_lstm_cap_size_alone(saved, live) -> None:
+    """The lstm_cap_size amendment's condition: two capped runs whose cap entries differ in the cap's size alone (its
+    multiple of the nominal initialization norm and the radii that follow from it)."""
+    before, after = (_contract_value(contract, LSTM_CAP_PATH) for contract in (saved, live))
+    if (before is None or after is None or before.get(LSTM_CAP_SIZE_KEYS[0]) == after.get(LSTM_CAP_SIZE_KEYS[0])
+            or any(before.get(key) != after.get(key) for key in before.keys() | after.keys()
+                   if key not in LSTM_CAP_SIZE_KEYS)):
+        raise ValueError("The lstm_cap_size amendment requires two capped runs that differ in the cap's size alone")
 
 
 class AdjustOnTableRunner(StageRunner):
@@ -68,7 +186,25 @@ class AdjustOnTableRunner(StageRunner):
     STAGE_ID = "adjustontable"
     TASK_LOGGER = True
     STATE_SECTIONS = ("advantage_scale",)
-    RESUME_AMENDMENTS = {"hand_smoothness": _net_drive_budget}
+    # lstm_norm_cap (12-12): a run that caps the actor's LSTM matrices (agent.actor_lstm_norm_cap) continues a
+    # checkpoint that decayed them - the weights, Adam's moments and the optimizer groups are the checkpoint's.
+    # kl_threshold (12-13, experiment): a run continues a checkpoint with another epoch-mean KL threshold; the actor's
+    # rate is the checkpoint's and the schedule moves it from there.
+    # lstm_rate_ratio (12-13, experiment): a capped run continues a capped checkpoint with another fraction of the
+    # actor's rate on the LSTM matrices (agent.actor_lstm_rate_ratio); Adam's moments are the checkpoint's.
+    # bounds_loss (12-13, experiment): a run continues a checkpoint with other bounds-loss settings (agent.algorithm.
+    # bounds_loss_*). rank_layout (12-13, experiment): a run of another rank layout (e.g. one rank) continues a
+    # checkpoint's shared sections only - the weights, the optimizer, the smoothness and SAPG states - with its own
+    # fresh target sampler, continuation pool and RNG streams in place of the checkpoint's rank shards.
+    # arm_smoothness (12-13, experiment): a run continues a checkpoint with other arm ("wrist") settings of the command
+    # smoothness loss (agent.hand_command_smoothness.wrist_*), e.g. without the arm part; its update count is kept.
+    # arm_speed (12-13, experiment): a run continues a checkpoint under other joint speed limits of the arm command
+    # (env.actions.arm.max_joint_speed_rad_s): the same request then means another joint speed.
+    RESUME_AMENDMENTS = {"hand_smoothness": _net_drive_budget, "lstm_norm_cap": _cap_replaces_decay,
+                         "kl_threshold": _kl_threshold_changed, "lstm_rate_ratio": _lstm_rate_changed,
+                         "bounds_loss": _bounds_loss_changed, "rank_layout": _rank_layout_fresh,
+                         "arm_smoothness": _arm_smoothness_changed, "arm_speed": _arm_speed_changed,
+                         "lstm_cap_size": _lstm_cap_size_changed}
     # The shard references of the current save point (iteration, every rank's {rank, file, sha256}); rank 0 writes them
     # into the model file.
     _shard_refs = None
@@ -499,6 +635,8 @@ class AdjustOnTableRunner(StageRunner):
         takes nothing further (_refused_load)."""
         self._require_usable()
         self._model_path, self._shard, self._loaded_rows, self._restored_rows = Path(path), None, None, 0
+        # No rows until a shard's are read (_shard_rows); a fresh rank layout (the rank_layout amendment) reads none.
+        self._rows_disposition = 0
         if not self.is_distributed:
             try:
                 result = super().load(path, load_cfg, strict, map_location)
@@ -675,13 +813,31 @@ class AdjustOnTableRunner(StageRunner):
             if "hand_budget_input" in saved or _contract_value(self._contract, HAND_BUDGET_PATH) != amendments["hand_smoothness"]:
                 raise ValueError("The hand_smoothness amendment requires an original actuator-channel checkpoint "
                                  "and a configured D2 net-drive budget")
+        if "lstm_norm_cap" in amendments:
+            _require_cap_replaces_decay(self._loading_contract, self._contract)
+        if "kl_threshold" in amendments:
+            _require_kl_threshold_alone(self._loading_contract, self._contract)
+        if "lstm_rate_ratio" in amendments:
+            _require_lstm_rate_alone(self._loading_contract, self._contract)
+        if "lstm_cap_size" in amendments:
+            _require_lstm_cap_size_alone(self._loading_contract, self._contract)
         expected = self._state_sections()
         if not isinstance(state, dict) or set(state) != expected:
             raise ValueError(f"Checkpoint state sections differ: expected {sorted(expected)}, got "
                              f"{sorted(state) if isinstance(state, dict) else type(state).__name__}")
         from manipulation.tasks.functional_grasping.core.rl.runner import _validate_smoothness_state
 
+        if "arm_smoothness" in amendments:
+            # The checkpoint's smoothness section under the run's arm settings (the section loaded after this check).
+            saved, live = state["hand_command_smoothness"], asdict(self.alg.hand_command_smoothness.cfg)
+            state["hand_command_smoothness"] = {
+                **saved, "config": {**saved["config"], **{name: live[name] for name in ARM_SMOOTHNESS_FIELDS}}}
         _validate_smoothness_state(state["hand_command_smoothness"], self.alg.hand_command_smoothness.cfg)
+        if "rank_layout" in amendments:
+            # The shards are another rank layout's: none is read.
+            if self._advantage_scale is not None:
+                self._advantage_scale.validate_state_dict(state["advantage_scale"])
+            return
         shard = self._read_shard(state)
         self._reset_sampler.validate_state_dict(shard["target_sampler"])
         saved = shard["continuation_pool"]
@@ -730,7 +886,15 @@ class AdjustOnTableRunner(StageRunner):
             raise ValueError("Continuation-pool yield shape differs")
 
     def resume_contract_skip(self):
-        return (HAND_BUDGET_PATH,) if "hand_smoothness" in self._amendments else ()
+        return ((HAND_BUDGET_PATH,) if "hand_smoothness" in self._amendments else ()) + (
+            (LSTM_DECAY_PATH, LSTM_CAP_PATH) if "lstm_norm_cap" in self._amendments else ()) + (
+            (KL_SCHEDULE_PATH,) if "kl_threshold" in self._amendments else ()) + (
+            (LSTM_CAP_PATH,) if "lstm_rate_ratio" in self._amendments else ()) + (
+            (BOUNDS_LOSS_PATH,) if "bounds_loss" in self._amendments else ()) + (
+            RANK_LAYOUT_PATHS if "rank_layout" in self._amendments else ()) + (
+            (ARM_SMOOTHNESS_PATH,) if "arm_smoothness" in self._amendments else ()) + (
+            ARM_SPEED_PATHS if "arm_speed" in self._amendments else ()) + (
+            (LSTM_CAP_PATH,) if "lstm_cap_size" in self._amendments else ())
 
     def _state_sections(self) -> set[str]:
         # Without the scale (agent.advantage_scale.enabled False) the checkpoint has no advantage_scale section.
@@ -743,6 +907,41 @@ class AdjustOnTableRunner(StageRunner):
         if "hand_smoothness" in amendments:
             self._amendment_details["hand_smoothness"] = {
                 "from": {HAND_BUDGET_PATH: "actuator_channels"}, "to": {HAND_BUDGET_PATH: amendments["hand_smoothness"]}}
+        if "lstm_norm_cap" in amendments:
+            self._amendment_details["lstm_norm_cap"] = {
+                "from": {LSTM_DECAY_PATH: _contract_value(self._loading_contract, LSTM_DECAY_PATH), LSTM_CAP_PATH: None},
+                "to": {path: _contract_value(self._contract, path) for path in (LSTM_DECAY_PATH, LSTM_CAP_PATH)}}
+        if "kl_threshold" in amendments:
+            self._amendment_details["kl_threshold"] = {
+                "from": {KL_SCHEDULE_PATH: _contract_value(self._loading_contract, KL_SCHEDULE_PATH)},
+                "to": {KL_SCHEDULE_PATH: _contract_value(self._contract, KL_SCHEDULE_PATH)}}
+        if "lstm_rate_ratio" in amendments:
+            self._amendment_details["lstm_rate_ratio"] = {
+                "from": {LSTM_CAP_PATH: _contract_value(self._loading_contract, LSTM_CAP_PATH)},
+                "to": {LSTM_CAP_PATH: _contract_value(self._contract, LSTM_CAP_PATH)}}
+        if "bounds_loss" in amendments:
+            self._amendment_details["bounds_loss"] = {
+                "from": {BOUNDS_LOSS_PATH: _contract_value(self._loading_contract, BOUNDS_LOSS_PATH)},
+                "to": {BOUNDS_LOSS_PATH: _contract_value(self._contract, BOUNDS_LOSS_PATH)}}
+        if "arm_smoothness" in amendments:
+            self._amendment_details["arm_smoothness"] = {
+                "from": {ARM_SMOOTHNESS_PATH: _contract_value(self._loading_contract, ARM_SMOOTHNESS_PATH)},
+                "to": {ARM_SMOOTHNESS_PATH: _contract_value(self._contract, ARM_SMOOTHNESS_PATH)}}
+        if "lstm_cap_size" in amendments:
+            self._amendment_details["lstm_cap_size"] = {
+                "from": {LSTM_CAP_PATH: _contract_value(self._loading_contract, LSTM_CAP_PATH)},
+                "to": {LSTM_CAP_PATH: _contract_value(self._contract, LSTM_CAP_PATH)}}
+        if "arm_speed" in amendments:
+            self._amendment_details["arm_speed"] = {
+                "from": {ARM_SPEED_PATH: _contract_value(self._loading_contract, ARM_SPEED_PATH)},
+                "to": {ARM_SPEED_PATH: _contract_value(self._contract, ARM_SPEED_PATH)}}
+        if "rank_layout" in amendments:
+            self._amendment_details["rank_layout"] = {
+                "from": {WORLD_SIZE_PATH: _contract_value(self._loading_contract, WORLD_SIZE_PATH)},
+                "to": {WORLD_SIZE_PATH: _contract_value(self._contract, WORLD_SIZE_PATH)}}
+            if self._advantage_scale is not None:
+                self._advantage_scale.load_state_dict(state["advantage_scale"])
+            return
         shard = self._read_shard(state)
         try:
             self._reset_sampler.load_state_dict(shard["target_sampler"])

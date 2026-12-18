@@ -2,8 +2,8 @@
 
 由 `inference/tools/export_robot_settings.py` 从检查点生成，请勿手改；机器可读版本是同目录的 `robot_settings.yaml`（低层 IPC 读取，键名和单位与本文相同）。
 
-- 检查点：`aot_fr3_cumhold_main_r3/model_6000.pt`（stage adjustontable，schema 171）
-- 训练版本：`436c133bc`（检查点 provenance 的最后一条）。下文代码来源文件与训练版本相比：无差异，代码取值即训练取值。
+- 检查点：`aot_fr3_padfric/model_4900.pt`（stage adjustontable，schema 178）
+- 训练版本：`f60ffb863`（检查点 provenance 的最后一条）。下文代码来源文件与训练版本相比：无差异，代码取值即训练取值。
 - 取值规则：检查点合同有记录的一律取合同（`contract:` 键路径）；合同没有的取训练版本代码或资产文本（`code:` 文件:行）；厂商值（`vendor:`）和部署要求（`deployment:`）另行注明。每个值的来源见第 5 节。
 
 ## 1. Sharpa Wave 手（22 个关节，SHARPA_JOINT_NAMES 顺序）
@@ -104,7 +104,7 @@
 
 - 被动关节阻尼：无（显式执行器，PhysX 驱动刚度和阻尼为 0；Kd 只出现在 MIT 力矩律里）。
 - 增益随机化：hand_stiffness, hand_damping 每个环境、每个关节乘 U[0.8, 1.2]（启动时抽取；PC 端前馈增量用名义 Kp）。
-- 接触摩擦随机化（对数均匀）：hand_pad [0.6, 2], hand_shell [0.6, 2], object [0.5, 2], table [0.5, 2]。
+- 接触摩擦随机化（对数均匀）：hand_pad [0.5, 2], hand_shell [0.5, 2], object [0.5, 2], table [0.5, 2]。
 - 物体质量随机化：密度 [300, 2700] kg/m³，上限 0.5 kg。
 
 ## 2. FR3（7 个关节）
@@ -218,8 +218,8 @@
 | `sharpa.command` | code:manipulation/controllers/sharpa_mit.py:104 |
 | `sharpa.policy_rate_hz` | 1 / contract:shared.control.control_dt_s |
 | `sharpa.resend_rate_hz` | 1 / contract:shared.control.physics_dt_s (zero-order hold every tick) |
-| `sharpa.mit_kp_nm_rad` | code:manipulation/robots/fr3_sharpa_cfg.py:91 (stiffness=None: the MIT USD's) <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:190 drive:angular:physics:stiffness [N m/deg] x 180/pi; per joint: the joint's own lines of the same layer |
-| `sharpa.mit_kd_nm_s_rad` | code:manipulation/robots/fr3_sharpa_cfg.py:91 <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:189 drive:angular:physics:damping [N m s/deg] x 180/pi; per joint: the joint's own lines of the same layer |
+| `sharpa.mit_kp_nm_rad` | code:manipulation/robots/fr3_sharpa_cfg.py:94 (stiffness=None: the MIT USD's) <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:190 drive:angular:physics:stiffness [N m/deg] x 180/pi; per joint: the joint's own lines of the same layer |
+| `sharpa.mit_kd_nm_s_rad` | code:manipulation/robots/fr3_sharpa_cfg.py:94 <- code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:189 drive:angular:physics:damping [N m s/deg] x 180/pi; per joint: the joint's own lines of the same layer |
 | `sharpa.firmware_default_kp_nm_rad` | vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json) |
 | `sharpa.firmware_default_kd_nm_s_rad` | vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json) |
 | `sharpa.vendor_recommended_kp_nm_rad` | vendor: Sharpa firmware v3.0.11 right_hand_config mit_params, W01 manual 2.4.6 (main checkout logs/analysis/sharpa_gains_20261105/joint_config_table.txt, gain_comparison.json) |
@@ -311,7 +311,7 @@
 | `sim_only.sharpa.armature_kg_m2` | code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:193 physxJoint:armature; per joint: the joint's own lines of the same layer |
 | `sim_only.sharpa.joint_friction` | code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:194 physxJoint:jointFriction; per joint: the joint's own lines of the same layer |
 | `sim_only.sharpa.joint_max_velocity_rad_s` | code:assets/sharpa_wave/wave_01/sharpa_wave_float_base_urdf_usd/right_sharpa_wave_with_float_base/right_sharpa_wave_with_float_base_MITmode.usda:195 physxJoint:maxJointVelocity [deg/s]; per joint: the joint's own lines of the same layer |
-| `sim_only.sharpa.passive_joint_damping` | code:manipulation/robots/fr3_sharpa_cfg.py:91 |
+| `sim_only.sharpa.passive_joint_damping` | code:manipulation/robots/fr3_sharpa_cfg.py:94 |
 | `sim_only.fr3.armature_kg_m2` | contract:shared.base_actuation.drive.armature_kg_m2 |
 | `sim_only.fr3.friction_nominal_nm` | contract:shared.base_actuation.drive.friction_nm |
 | `sim_only.fr3.friction_randomization_nm` | contract:shared.arm_friction.ranges_nm |

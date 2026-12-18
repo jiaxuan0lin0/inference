@@ -94,6 +94,21 @@ class RunnerCfg(RslRlOnPolicyRunnerCfg):
     # rates (FunctionalGraspingPPO.configure_lstm_weight_decay); 0: none, that role's optimizer group as before.
     actor_lstm_weight_decay: float = 0.0
     critic_lstm_weight_decay: float = 0.0
+    # 12-12: the size cap of the actor's LSTM matrices as a multiple of their nominal initialization norm - each matrix
+    # is projected back onto its Frobenius ball after every optimizer step, in place of the weight decay
+    # (FunctionalGraspingPPO.configure_lstm_norm_cap); 0: none.
+    actor_lstm_norm_cap: float = 0.0
+    # 12-13: the actor's LSTM matrices step at this fraction of the actor's adaptive rate
+    # (FunctionalGraspingPPO.configure_lstm_rate_ratio; recorded with the cap, so it needs one); 1: the actor's rate.
+    actor_lstm_rate_ratio: float = 1.0
+    # 12-13: the actor's LSTM matrices shrink by kappa * (rate / r0)^2 per optimizer step, r0 the rms entry of their
+    # initialization - the size at which that balances Adam's growth does not move with the rate
+    # (FunctionalGraspingPPO.configure_lstm_square_decay; 0.114: about twice the initialization); 0: none.
+    actor_lstm_square_decay: float = 0.0
+    # 12-14 (experiment): the exploration std parameters step at the actor's KL-adaptive rate (rl_games, rsl_rl: one
+    # rate for the policy and its sigma) in place of the fixed algorithm.std_learning_rate
+    # (FunctionalGraspingPPO.configure_std_rate_follows_actor).
+    std_rate_follows_actor: bool = False
     num_steps_per_env = 32
     max_iterations = 5000
     save_interval = 100
@@ -183,6 +198,9 @@ class D2RecurrentPointNetModelCfg(RecurrentPointNetModelCfg):
     class_name: str = "manipulation.tasks.functional_grasping.core.rl.model.d2:D2RecurrentPointNetModel"
     # core/rl/split_head.py SplitHeadConfig fields; recorded in the checkpoint contract.
     split_head: dict = {}  # noqa: RUF012 - configclass copies instance defaults
+    # The grip-scale and per-finger pad-force terms of the net drives' mean (core/rl/model/d2.py; the split redesign's
+    # verification arms, 12-12).
+    force_heads: bool = False
 
 
 def configure_d2_runner_cfg(cfg) -> None:

@@ -94,18 +94,20 @@ robot:
   hand_command_topic: /sharpa/mit_command
 
 policy:
-  # The deployed policy is aot_fr3_cumhold_main_r3 model_6000, SAPG block 2.
+  # The deployed policy is aot_fr3_padfric model_4900, SAPG block 1.
   checkpoint_repo_id: GayunLam/functional-grasping-checkpoints
-  checkpoint_file: aot_fr3_cumhold_main_r3/model_6000.pt
-  checkpoint_revision: e80ff866292d42f3f7c640ce765684f6f3520c47
-  checkpoint_path: ""                              # a local file instead (non-empty: used)
+  checkpoint_file: aot_fr3_padfric/model_4900.pt
+  checkpoint_revision: 18799b6b202696aec91d64b14ef91fe490b2a1a9
+  # A local file instead (non-empty: used). This code runs rule-B checkpoints (schema >= 172) only, with block = the
+  # checkpoint's best SAPG block (inference/README.md).
+  checkpoint_path: ""
   # The frozen v2 shape encoder the training's shape table was built with (set_object encodes the object with it); the
   # original file in the same repository.
   shape_encoder_repo_id: GayunLam/functional-grasping-checkpoints
   shape_encoder_file: shape_encoder/frozen_shape_encoder_v2_local.pt
   shape_encoder_revision: 10a162a4e7a8a17f8b937df66e8e7549ae7c85cc   # the repository commit that added the encoder
   shape_encoder_path: ""                           # a local file instead (non-empty: used)
-  block: 2                                         # the SAPG block to play
+  block: 1                                         # the SAPG block to play
   device: cuda
   torch_threads: 1                                 # the runtime's CPU threads
   episode_length_s: 15.0

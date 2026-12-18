@@ -366,6 +366,9 @@ SCHEDULE_SEED_PARAMS = {"balanced_failure_tail": ("initial_g", "initial_cost_rat
 # Parameters that select a recorded variant of a term (exp/side-lift-20261115; none since the reference-contact term
 # was removed, 11-23).
 VARIANT_PARAMS = {}
+# Terms whose weight an experiment sets (the user 12-13: the success and table adjustment bonuses); the recipe's weight 0
+# pays nothing, and the run's contract records the weight in use.
+EXPERIMENT_WEIGHT_TERMS = ("success_bonus", "table_success_bonus")
 
 
 def validate_reward_configuration(env):
@@ -383,7 +386,8 @@ def validate_reward_configuration(env):
         seeds = SCHEDULE_SEED_PARAMS.get(name, ()) + VARIANT_PARAMS.get(name, ())
         live_params = {key: value for key, value in live.params.items() if key not in seeds}
         recipe_params = {key: value for key, value in term.params.items() if key not in seeds}
-        if live.weight != term.weight or live_params != recipe_params or not function_matches:
+        weight_matches = live.weight == term.weight or (name in EXPERIMENT_WEIGHT_TERMS and live.weight >= 0.0)
+        if not weight_matches or live_params != recipe_params or not function_matches:
             raise ValueError(f"AdjustOnTable reward differs from A: {name}")
 
 

@@ -1,33 +1,36 @@
-"""D2: the actor's null-space split - an analytic ownership split from a learned load estimate (2026-11-07).
+"""D2: the actor's split - a fixed-unit net drive routed by a learned load estimate (rule B, 2026-12-12).
 
-Design: logs/analysis/fight_20261105/c15_root/DESIGN_null_space_split_head.md (main checkout). Per hand joint, in full
-command increments (1 = the angle s, the torque Kp s): the PD offset ``p``, the held feed-forward ``f``, the PD offsets of
-the command bounds ``p_lo <= 0 <= p_hi`` and the feed-forward bound ``f_max`` (``SharpaMITAction.split_state``). Inside the
-command range the static drive depends only on ``e = p + f``. PPO samples the net drive ``m_v = clip(b_v, -1, 1)`` (the
-one-dimensional action map, model/action_mapping.clip_command, since 12-11; the sqrt map g before) - both commands move
-by ``m_v``; ``e`` moves by ``2 m_v`` -; the split ``m_n`` (``u_q = m_v + m_n``, ``u_f = m_v - m_n``) keeps ``e``:
+Per hand joint, in full command increments (1 = the angle s, the torque Kp s) of the split state
+(``SharpaMITAction.split_state``): the PD offset ``p``, the held feed-forward ``f``, the PD offsets of the command bounds
+``p_lo <= 0 <= p_hi``, the feed-forward bound ``f_max`` (the rated torque), the command filter's two states ``z_q`` and
+``z_f`` (the previous executed requests, core/control/command_filter.py) and the joint reading ``q`` [rad]. The motor sees
+only the static drive ``e = p + f``.
 
-    e' = p + f + 2 m_v,  B = lam f_max,  p0 = (1 - lam) e',
-    p* = clip(clip(p0, [e' - B, e' + B]), [p_lo, p_hi]),  z* = 2 p* - e',  m_n0 = (z* - (p - f)) / 2,
-    m_n = m_n0 projected on the band interval, then the q* range interval, then the diamond |m_n| < 1 - |m_v|.
+The unit (the split redesign, rounds 7-9 with Codex): PPO samples one net drive per joint, ``d = clip(b, -1, 1)``, and one
+unit of it is one increment of ``e`` per step whatever the load estimate reads (until 12-12 both channels moved by the
+drive: a free joint executed at most one increment and stopped answering beyond |b| = 0.5, a loaded one two). The net
+request passes the command filter as a whole, ``D = (1 - w)(z_q + z_f) + w d``.
 
-``lam`` in [0, 1] is the load estimate: 0 free (the target carries the drive, tau_ff -> 0), 1 loaded (q* stays at the
-measured joint, tau_ff carries the load). The private split head estimates it from detached actor features and the
-split state's two accumulators ``p`` and ``f`` (real-readable; HEAD_FEATURES); only a supervised loss against the
-simulated distal contact load trains it (never PPO).
-The symmetric P keeps the target on the same-v line inside both boxes (design 2.7); an empty P puts q* on its bound
-(the nested clip; a plain clamp with min > max would pick the wrong side at the lower bound).
+The book-keeping (``lam`` in [0, 1] the load estimate: 0 free, 1 loaded) decides only which accumulator carries the
+executed drive ``v`` - ``x`` on the joint target, ``y`` on the feed-forward, ``x + y = v``:
 
-The load band (user 12-03, "可以一起放进去吧"): the held feed-forward after the step lies in ``[-B, B]``, ``B = lam f_max``.
-Until then the split kept ``e`` and stored the drive the range or the diamond could not carry in the feed-forward up to
-``f_max`` - with lam ~ 0 and q* pinned at its bound a full free-air feed-forward (measured 11-14), the over-limit cost's
-free-air bias. Where the step above would store a feed-forward beyond the band, the feed-forward moves to the band (at
-most one increment per step, the command bound: a shrinking band drains it at that rate) and the position request
-carries the rest of the drive - beyond the command range where the range cannot carry it, which the environment's range
-clamp discards and the over-limit cost's range part charges, as for the position-only hand - at most one increment per
-step (the rest of a larger request is not executed, as the bounded command of the position-only hand). With lam = 1 the
-band is the feed-forward accumulator's own bound +-E and the split is the earlier one. The split stays continuous in
-(lam, m_v, state).
+* reach: ``x`` in ``[p_lo - p, p_hi - p]`` and ``y`` so that the held feed-forward stays in
+  ``[min(f, -lam f_max), max(f, lam f_max)]`` within ``+-f_max``, each also within its own filter's reach
+  (``(1 - w) z +- w``); ``v`` is ``D`` projected on the sum of the two;
+* a request against the held feed-forward retires it first; of the rest the share ``lam`` goes to the feed-forward, the
+  remainder to the joint target, each part pointing the way the request does;
+* hand-over: under load the PD offset moves into the feed-forward, ``h = lam (lam e' - f')`` with ``e'``, ``f'`` the
+  drive and the feed-forward after the fresh drive, never beyond the offset there is (``h`` between 0 and ``p``, and
+  between 0 and ``p + x``) nor either channel's reach - the drive ``e`` is unchanged by it;
+* a low estimate never drains the feed-forward: with ``lam = 0`` it moves only by a request against it.
+
+What neither channel can execute, ``D - v``, is issued on the joint-target request: beyond the command range the
+environment's range clamp discards it and the over-limit cost and the bounds loss charge it, as for a position-only
+hand (beyond the filter's reach the command clip drops it). The split is continuous and piecewise linear in ``d``.
+
+``lam``: the private split head estimates it from detached actor features and the split state's two accumulators ``p``
+and ``f`` (real-readable; HEAD_FEATURES); only a supervised loss against the simulated distal contact load trains it
+(never PPO).
 """
 
 from __future__ import annotations
@@ -39,19 +42,19 @@ import torch
 from torch import Tensor, nn
 
 from ..constants import POLICY_FREQUENCY_HZ
+from ..control.command_filter import COMMAND_EMA_WEIGHT, validate_command_ema_weight
 from .model.action_mapping import clip_command
 
-SPLIT_KIND = "d2_analytic_ownership_split_from_learned_load_estimate"
-SPLIT_FEATURE_COUNT = 5
+SPLIT_KIND = "d2_fixed_unit_net_drive_routed_by_the_learned_load_estimate_rule_b"
+# The split state's features, feature-major (SharpaMITAction.split_state): p, f, p_lo, p_hi, f_max, z_q, z_f, q.
+SPLIT_FEATURE_COUNT = 8
 # The split head's learned input (the user 12-08): per joint only the two accumulators the split partitions, the PD
 # offset p and the held feed-forward f - the split state's first two feature blocks (feature-major), 2 x J columns. The
 # bounds are not head inputs: f_max = E / (Kp s) is a per-joint constant (a constant column), and p_lo / p_hi are the
 # measured joint against its fixed command bounds, which the actor's proprioception already carries into the latent.
-# The analytic split (split_commands) reads all five features.
+# The analytic split (split_commands) reads the first seven features, the force heads (core/rl/model/d2.py) f, f_max, q.
 HEAD_FEATURES = ("p", "f")
 HEAD_FEATURE_COUNT = len(HEAD_FEATURES)
-# The diamond's open boundary: both bounded commands stay strictly inside (-1, 1).
-DIAMOND_MARGIN = 1.0e-3
 # Split-state features enter the head through g(x / FEATURE_SCALE): bounded, linear for |x| < ~FEATURE_SCALE increments.
 # The scale is physical (60 Hz line, 2026-11-15): FEATURE_SCALE_S of motion at the velocity limit (Kp times it for the
 # feed-forward) - 0.15 rad at 1.5 rad/s, the 2 increments of the 20 Hz rate - so 6 increments at 60 Hz; the analytic
@@ -67,54 +70,56 @@ def bounded(x: Tensor) -> Tensor:
     return x * torch.rsqrt(1.0 + x * x)
 
 
-def split_features(state: Tensor) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-    """``(p, f, p_lo, p_hi, f_max)`` of a flattened (..., 5 x J) split state (feature-major)."""
+def split_features(state: Tensor) -> tuple[Tensor, ...]:
+    """``(p, f, p_lo, p_hi, f_max, z_q, z_f, q)`` of a flattened (..., 8 x J) split state (feature-major)."""
     if state.shape[-1] % SPLIT_FEATURE_COUNT:
         raise ValueError(f"The split state must have {SPLIT_FEATURE_COUNT} x J columns; got {state.shape[-1]}.")
     return tuple(state.unflatten(-1, (SPLIT_FEATURE_COUNT, -1)).unbind(-2))
 
 
-def project_split(m_n: Tensor, p: Tensor, f: Tensor, p_lo: Tensor, p_hi: Tensor, band: Tensor,
-                  m_v: Tensor) -> Tensor:
-    """Project the split command on the step's feasible set along the net drive: keep the held feed-forward within the
-    load band +-``band``, then q* inside its command range, then both commands inside the diamond (priority diamond >
-    range > band where they conflict)."""
-    m_n = torch.minimum(torch.maximum(m_n, f + m_v - band), f + m_v + band)
-    m_n = torch.minimum(torch.maximum(m_n, p_lo - p - m_v), p_hi - p - m_v)
-    budget = (1.0 - m_v.abs()) * (1.0 - DIAMOND_MARGIN)
-    return torch.minimum(torch.maximum(m_n, -budget), budget)
+def _clip(value: Tensor, lower: Tensor, upper: Tensor) -> Tensor:
+    return torch.minimum(torch.maximum(value, lower), upper)
 
 
-def ownership_split(load: Tensor, m_v: Tensor, p: Tensor, f: Tensor, p_lo: Tensor, p_hi: Tensor,
-                    f_max: Tensor) -> tuple[Tensor, Tensor]:
-    """The bounded commands (u_q, u_f) that move the next split toward the ownership target for the load estimate
-    ``load`` and the net drive ``m_v`` with the held feed-forward in the load band (all (..., J), increments); see the
-    module docstring."""
+def ownership_split(load: Tensor, d: Tensor, p: Tensor, f: Tensor, p_lo: Tensor, p_hi: Tensor, f_max: Tensor,
+                    z_q: Tensor, z_f: Tensor, weight: float) -> tuple[Tensor, Tensor]:
+    """The joint-target and feed-forward requests ``(u_q, u_f)`` in [-1, 1] of the net drive ``d`` in [-1, 1] (rule B, the
+    module docstring); ``weight`` the command filter's. Elementwise on equal shapes; differentiable in ``d``."""
+    w = weight
+    zero = torch.zeros_like(p)
+    carry_q, carry_f = (1.0 - w) * z_q, (1.0 - w) * z_f
+    net = carry_q + carry_f + w * d
+    # Each channel's reach this step: its bound and its filter's; never excluding a standstill.
+    q_lo = torch.minimum(torch.maximum(p_lo - p, carry_q - w), zero)
+    q_hi = torch.maximum(torch.minimum(p_hi - p, carry_q + w), zero)
     band = load * f_max
-    e_next = p + f + 2.0 * m_v
-    p_target = (1.0 - load) * e_next
-    p_target = torch.minimum(torch.maximum(p_target, e_next - band), e_next + band)
-    p_target = torch.minimum(torch.maximum(p_target, p_lo), p_hi)
-    m_n = (2.0 * p_target - e_next - (p - f)) / 2.0
-    m_n = project_split(m_n, p, f, p_lo, p_hi, band, m_v)
-    u_q, u_f = m_v + m_n, m_v - m_n
-    # Where the range or the diamond won over the band, the accumulator would hold a feed-forward beyond it: the
-    # feed-forward moves to the band point nearest that request instead (at most one increment) and the position
-    # request takes the rest of the drive (at most one increment; beyond the range where it must).
-    requested = f + u_f
-    held = torch.minimum(torch.maximum(requested, -f_max), f_max)
-    beyond = held.abs() > band
-    bound = 1.0 - DIAMOND_MARGIN
-    u_f_band = (torch.minimum(torch.maximum(requested, -band), band) - f).clamp(-bound, bound)
-    u_q_band = (2.0 * m_v - u_f_band).clamp(-bound, bound)
-    return torch.where(beyond, u_q_band, u_q), torch.where(beyond, u_f_band, u_f)
+    f_lo = torch.minimum(torch.maximum(torch.maximum(-f_max, torch.minimum(-band, f)) - f, carry_f - w), zero)
+    f_hi = torch.maximum(torch.minimum(torch.minimum(f_max, torch.maximum(band, f)) - f, carry_f + w), zero)
+    v = _clip(net, q_lo + f_lo, q_hi + f_hi)
+    # The fresh drive: against the held feed-forward it retires it first; the share lam of the rest is feed-forward.
+    retire = torch.where(v * f < 0.0, v.sign() * torch.minimum(v.abs(), f.abs()), zero)
+    y = _clip(retire + load * (v - retire), torch.maximum(torch.maximum(f_lo, v - q_hi), torch.minimum(v, zero)),
+              torch.minimum(torch.minimum(f_hi, v - q_lo), torch.maximum(v, zero)))
+    x = v - y
+    # The hand-over of the PD offset to the feed-forward under load (the drive p + f is unchanged by it).
+    offset = p + x
+    h = load * (load * (offset + f + y) - (f + y))
+    h = _clip(h, torch.maximum(torch.maximum(x - q_hi, f_lo - y), torch.maximum(torch.minimum(p, zero),
+                                                                                  torch.minimum(offset, zero))),
+              torch.minimum(torch.minimum(x - q_lo, f_hi - y), torch.minimum(torch.maximum(p, zero),
+                                                                             torch.maximum(offset, zero))))
+    x, y = x - h, y + h
+    # The requests the filter turns into x and y; the part no channel can execute rides the joint-target request.
+    u_q = ((x + (net - v) - carry_q) / w).clamp(-1.0, 1.0)
+    u_f = ((y - carry_f) / w).clamp(-1.0, 1.0)
+    return u_q, u_f
 
 
-def split_commands(net_latent: Tensor, load: Tensor, state: Tensor) -> tuple[Tensor, Tensor]:
-    """Bounded joint-target and feed-forward commands (u_q, u_f) of the net latent b_v (its net drive m_v = clip(b_v))
-    and the load estimate."""
-    p, f, p_lo, p_hi, f_max = split_features(state)
-    return ownership_split(load, clip_command(net_latent), p, f, p_lo, p_hi, f_max)
+def split_commands(net_latent: Tensor, load: Tensor, state: Tensor, weight: float) -> tuple[Tensor, Tensor]:
+    """The bounded commands ``(u_q, u_f)`` of the sampled net-drive latent ``b`` (``d = clip(b, -1, 1)``, the unit map)
+    in the split state ``(..., 8 x J)`` with the load estimate ``lam`` and the command filter's ``weight``."""
+    p, f, p_lo, p_hi, f_max, z_q, z_f, _ = split_features(state)
+    return ownership_split(load, clip_command(net_latent), p, f, p_lo, p_hi, f_max, z_q, z_f, weight)
 
 
 def load_label(load_n: Tensor, config: "SplitHeadConfig") -> Tensor:
@@ -137,8 +142,11 @@ class SplitHeadConfig:
     # Weight of the high-pass L1 term on the estimate along each lane's episode (the hand high-pass FIR, 4 Hz).
     highpass_weight: float = 0.1
     max_grad_norm: float = 1.0
+    # The command filter's weight the split routes through (the environment's env.command_ema_weight; the runner checks).
+    command_ema_weight: float = COMMAND_EMA_WEIGHT
 
     def __post_init__(self) -> None:
+        self.command_ema_weight = validate_command_ema_weight(self.command_ema_weight)
         self.hidden_dims = tuple(int(width) for width in self.hidden_dims)
         if not self.hidden_dims or any(width < 1 for width in self.hidden_dims):
             raise ValueError("split_head.hidden_dims must be positive widths")
@@ -155,12 +163,13 @@ class SplitHeadConfig:
     def contract(self) -> dict:
         return {"kind": SPLIT_KIND, **asdict(self), "hidden_dims": list(self.hidden_dims),
                 "feature_scale_increments": FEATURE_SCALE, "feature_scale_s": FEATURE_SCALE_S,
-                "diamond_margin": DIAMOND_MARGIN, "net_drive_map": "clip_to_unit_interval"}
+                "net_drive_map": "clip_to_unit_interval_one_increment_of_the_static_drive_per_step",
+                "unexecutable_drive": "issued_on_the_joint_target_request"}
 
 
 class SplitHead(nn.Module):
     """Load estimate lam in (0, 1) per hand joint from the actor's latent (detached by the caller) and, of the split
-    state (5 x J columns), its p and f (HEAD_FEATURES, the leading 2 x J columns). The actor's trunk also reads p and f
+    state (8 x J columns), its p and f (HEAD_FEATURES, the leading 2 x J columns). The actor's trunk also reads p and f
     (the hand target error normalized by the joint range, the held feed-forward command f / f_max), but the head reads
     the detached latent, so it gets them directly, in the split's increments."""
 
@@ -191,7 +200,6 @@ class SplitHead(nn.Module):
 
 
 __all__ = [
-    "DIAMOND_MARGIN",
     "FEATURE_SCALE",
     "FEATURE_SCALE_S",
     "HEAD_FEATURES",
@@ -203,7 +211,6 @@ __all__ = [
     "bounded",
     "load_label",
     "ownership_split",
-    "project_split",
     "split_commands",
     "split_features",
 ]

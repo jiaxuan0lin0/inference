@@ -66,7 +66,9 @@ SHARPA_DISTAL_PHALANX_BODY_NAMES: tuple[str, ...] = (
 # low-friction hard material.
 SHARPA_HARD_HAND_BODY_NAMES: tuple[str, ...] = (
     SHARPA_PALM_BODY_NAME,
+    "right_thumb_CMC_VL",
     "right_thumb_MC",
+    "right_thumb_MCP_VL",
     "right_thumb_PP",
     "right_thumb_DP",
     "right_index_MCP_VL",
@@ -87,7 +89,8 @@ SHARPA_HARD_HAND_BODY_NAMES: tuple[str, ...] = (
     "right_pinky_MP",
     "right_pinky_DP",
 )
-"""Palm/finger-shell bodies used for object, table, and outer-surface checks."""
+"""Palm/finger-shell bodies used for object, table, and outer-surface checks: every hand body with a collider but the
+pads (with Sharpa's high-fidelity hulls the thumb's CMC_VL and MCP_VL too)."""
 
 
 __all__ = [

@@ -12,11 +12,15 @@ when the environment is cloned. The hand carries three; with one more in every d
 GPU reach the limit (``PxPhysics::createMaterial: limit of 64K materials reached``) and the shapes whose material is
 not created fall back to the default one. Like the table's ``OakTable`` material, an object's collision shapes are
 therefore bound to a copy of its own material outside the environment namespace (same authored values, one copy per
-object key) and the object's local material prim is deactivated. The object's friction and restitution are unchanged.
+object key) and the object's local material prim is deactivated. The object's restitution is the authored one; its
+static and dynamic friction are ``OBJECT_FRICTION``.
 """
 
 
 SHARED_OBJECT_MATERIAL_ROOT = "/World/PhysicsMaterials/Objects"
+# User 12-18: every dataset object's static and dynamic friction (the dataset USDs author 0.6 at /Object/PhysicsMaterial);
+# the friction randomization (core/scene/friction.py) scales this nominal value.
+OBJECT_FRICTION = 0.5
 
 
 def _authored(prim) -> dict:
@@ -84,7 +88,8 @@ def _material_identifier(key: str) -> str:
 
 
 def spawn_usd_with_shared_physics_materials(prim_path, cfg, translation=None, orientation=None, **kwargs):
-    """``spawn_from_usd``, then :func:`share_physics_materials` under ``SHARED_OBJECT_MATERIAL_ROOT/<material_key>``.
+    """``spawn_from_usd``, the object's physics materials set to ``OBJECT_FRICTION`` (static and dynamic), then
+    :func:`share_physics_materials` under ``SHARED_OBJECT_MATERIAL_ROOT/<material_key>``.
 
     Heterogeneous cloning spawns each object once, at the first environment that uses it, and clones that source:
     rebinding the source shares the material with every clone.
@@ -94,7 +99,16 @@ def spawn_usd_with_shared_physics_materials(prim_path, cfg, translation=None, or
         raise ValueError("A shared-material USD needs a material_key.")
     from isaaclab.sim.spawners.from_files.from_files import spawn_from_usd
 
+    from pxr import Usd, UsdPhysics
+
     prim = spawn_from_usd(prim_path, cfg, translation, orientation, **kwargs)
+    materials = [UsdPhysics.MaterialAPI(material) for material in Usd.PrimRange(prim)
+                 if material.HasAPI(UsdPhysics.MaterialAPI)]
+    if not materials:
+        raise ValueError(f"{cfg.usd_path} has no physics material to set the object friction on.")
+    for material in materials:
+        material.CreateStaticFrictionAttr().Set(OBJECT_FRICTION)
+        material.CreateDynamicFrictionAttr().Set(OBJECT_FRICTION)
     share_physics_materials(prim, f"{SHARED_OBJECT_MATERIAL_ROOT}/{_material_identifier(cfg.material_key)}")
     return prim
 
@@ -107,5 +121,5 @@ class SharedMaterialUsdFileCfg(sim_utils.UsdFileCfg):
     material_key: str = ""
 
 
-__all__ = ['SHARED_OBJECT_MATERIAL_ROOT', 'SharedMaterialUsdFileCfg', 'share_physics_materials', 'spawn_usd_with_shared_physics_materials']
+__all__ = ['OBJECT_FRICTION', 'SHARED_OBJECT_MATERIAL_ROOT', 'SharedMaterialUsdFileCfg', 'share_physics_materials', 'spawn_usd_with_shared_physics_materials']
 

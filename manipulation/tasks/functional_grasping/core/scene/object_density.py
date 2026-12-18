@@ -14,7 +14,7 @@ from .object_mass_properties import OBJECT_MASS_MAX_KG, PRINT_DENSITY_KG_M3
 Each object's USD authors the printed solid's mass properties (core/scene/object_mass_properties.py; the TargetSet
 records the same values): the nominal mass min(450 kg/m^3 x V, 0.5 kg), the solid's centre of mass and its inertia.
 A TargetSet also records each object's volume (``volume_m3``: the watertight visual volume at the object's scale, open
-cavities excluded and sealed interiors solid). Training draws one mass per environment at startup, log-uniformly in
+cavities excluded and sealed interiors solid). Training draws one mass per environment at startup, uniformly in
 its object's range [m_lo, m_hi] (object_mass_ranges; user 11-20, "这些物体的质量上限不要超过500g应该是一个比较正常的范围 ...
 可能有的他是中空的但是建模没建模好导致质量上去了"):
 
@@ -61,7 +61,7 @@ def object_mass_ranges(volume_m3: torch.Tensor, density_range_kg_m3, max_object_
 
 
 class ObjectDensityRandomization(ManagerTermBase):
-    """Startup event: each environment's object mass (``mass`` (N,) [kg]), log-uniform in its object's range
+    """Startup event: each environment's object mass (``mass`` (N,) [kg]), uniform in its object's range
     (object_mass_ranges), and its density ``density`` = mass / volume (N,) [kg/m^3]; inertia = the authored inertia per
     unit mass x mass."""
 
@@ -113,9 +113,8 @@ class ObjectDensityRandomization(ManagerTermBase):
         lowest, highest = (catalog.per_env(bound.to(env.device))[ids] for bound in object_mass_ranges(
             catalog.volume_m3, self.range, self.max_object_mass_kg, self.min_ratio))
         draw = torch.rand(len(ids), device=env.device, dtype=torch.float64)
-        log_low = torch.log(lowest.double())
-        drawn = torch.exp(log_low + (torch.log(highest.double()) - log_low) * draw).to(self.mass.dtype)
-        # Log-uniform in [m_lo, m_hi]; the clamp keeps the float32 rounding inside the range.
+        drawn = (lowest.double() + (highest.double() - lowest.double()) * draw).to(self.mass.dtype)
+        # Uniform in [m_lo, m_hi] (user 12-15); the clamp keeps the float32 rounding inside the range.
         mass = torch.minimum(torch.maximum(drawn, lowest), highest)
         self.mass[ids] = mass
         self.density[ids] = mass / volume[ids]
@@ -199,7 +198,7 @@ def object_density_contract(env_cfg) -> dict | None:
             "mass_range_min_ratio": float(event.params["mass_range_min_ratio"]),
             "mass_range": "per_object_m_hi_min_of_density_high_x_volume_and_max_object_mass_"
                           "m_lo_min_of_density_low_x_volume_and_m_hi_over_min_ratio",
-            "distribution": "log_uniform_mass_in_the_objects_range", "schedule": "per_environment_at_startup",
+            "distribution": "uniform_mass_in_the_objects_range", "schedule": "per_environment_at_startup",
             "continuation_restore": "the_stored_episodes_mass_for_the_restored_episode_then_the_environments_own",
             "density": "mass_over_target_set_volume_m3",
             "authored": {"solid": "unit_scale_watertight_visual_mesh_uniform_solid",

@@ -9,7 +9,9 @@ with its ``measured=True`` reading; the term classes are IsaacLab manager terms 
 ``rotation_error_6d``, ``goal_error_magnitude``, ``remaining_height_column``,
 ``HandLinkKinematics``, ``launch_snapshot``, ``SharpaMITAction.split_state``); inference/tools/compare_isaaclab.py
 checks every column against IsaacLab on recorded inputs. The object pose's age and the reference progress are not
-actor inputs (critic only since schema 160).
+actor inputs (critic only since schema 160). ``hand_split`` is 8 x 22 since schema 172 (rule B): the five increment
+features, then the PC's two hand command-filter states (the previous executed joint-target and feed-forward requests)
+and the hand joint reading projected into the command range [rad] - all PC state or readings.
 
 Frames: the FR3 base frame is the world here. The training's world has a vertical z axis and the base an identity
 orientation (manipulation/robots/fr3_sharpa_cfg.py), and every actor input is either a base-frame quantity (the palm,

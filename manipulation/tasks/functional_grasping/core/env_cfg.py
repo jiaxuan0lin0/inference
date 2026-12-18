@@ -1,4 +1,6 @@
 from __future__ import annotations
+import dataclasses
+import json
 import os
 from typing import ClassVar
 
@@ -246,6 +248,7 @@ def configure_targets(cfg: TabletopHandEnvCfg) -> None:
         else:
             read_assembled(current, kind, target_set=target_set.digest)
     cfg.__target_artifact_defaults__ = defaults
+    bind_target_tables(cfg, target_set)
     if "arm_start_table_path" in cfg.target_artifacts:
         # The FR3-mounted hand: every target trains; the arm start table (core/mdp/arm_starts.py, v6) names those with
         # near cells (near and hover starts) and those with hover cells only.
@@ -257,6 +260,42 @@ def configure_targets(cfg: TabletopHandEnvCfg) -> None:
             print(f"[INFO] FR3 arm start table: no near cell, the hover start only ({len(hover_only)} targets): "
                   f"{list(hover_only)}", flush=True)
     cfg.__target_binding__ = _target_binding(cfg)
+
+
+# A target set's own environment tables, in its directory and committed with it: a JSON mapping of dotted environment-
+# configuration paths (as Hydra's env.<path>) to the files of the tables keyed by its targets or objects - the way
+# tables, the rope value, the object SDF, the shape and point-token tables. A set without the file runs
+# on the configuration's defaults.
+TARGET_TABLES_FILE = "env_tables.json"
+
+
+def bind_target_tables(cfg, target_set) -> None:
+    """Bind the target set's environment tables (TARGET_TABLES_FILE) to the fields still at their default or at the
+    previous binding's value; an explicitly set field (a Hydra override) stays. The previous binding's fields this set
+    does not name return to their defaults."""
+    path = target_set.path / TARGET_TABLES_FILE
+    tables = json.loads(path.read_text()) if path.is_file() else {}
+    if not isinstance(tables, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in tables.items()):
+        raise ValueError(f"{path}: needs a mapping of environment-configuration paths to table files.")
+    previous = getattr(cfg, "__target_table_values__", {})
+    bound = {}
+    for name in dict.fromkeys((*previous, *tables)):
+        *parents, field = name.split(".")
+        owner = cfg
+        for part in parents:
+            owner = getattr(owner, part, None)
+        spec = next((f for f in dataclasses.fields(owner) if f.name == field), None) \
+            if dataclasses.is_dataclass(owner) else None
+        if spec is None:
+            raise ValueError(f"{path}: {name} is not a field of {type(cfg).__name__}.")
+        default = spec.default if spec.default is not dataclasses.MISSING else spec.default_factory()
+        current = getattr(owner, field)
+        if current != default and current != previous.get(name):
+            continue
+        setattr(owner, field, tables.get(name, default))
+        if name in tables:
+            bound[name] = tables[name]
+    cfg.__target_table_values__ = bound
 
 
 def _run_target_ids(cfg: TabletopHandEnvCfg, selected_targets) -> tuple[int, ...]:

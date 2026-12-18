@@ -26,7 +26,7 @@ class ContactEventsCfg:
                 "hand_height_range_m": (0.0, 0.0), "hand_tilt_limit_rad": 0.0, "dataset_rest_pose_share": 0.0,
                 "settled_pose_bank_path": None, "hand_object_clearance_m": None, "wrap_start_table_path": None},
     )
-    # Domain randomization at startup (user 11-19: on in every run): one object mass per environment, log-uniform in its
+    # Domain randomization at startup (user 11-19: on in every run): one object mass per environment, uniform in its
     # object's range (core/scene/object_density.py, user 11-20); hand pad / shell, object and table friction levels per
     # environment (core/scene/friction.py).
     object_density = object_density_event()

@@ -229,12 +229,16 @@ def _wxyz_matrix(q: np.ndarray) -> np.ndarray:
 class HandKinematics:
     """The Sharpa hand's collider hulls in the palm (C_MC) frame at any hand joints, from the composed asset's joint
     tree (assets/fr3_sharpa/fr3_sharpa_collision_hulls.npz, written by build_fr3_sharpa_asset.py): body1 = body0 x
-    (pos0, rot0) x Rz(q) x (pos1, rot1)^-1, float64, numpy."""
+    (pos0, rot0) x Rz(q) x (pos1, rot1)^-1, float64, numpy. ``bodies``: one convex hull per body; ``blocks``: each of
+    a body's colliders' hulls (the palm's 19, two on most phalanges)."""
 
     def __init__(self, path, joint_names: Sequence[str]) -> None:
         with np.load(path, allow_pickle=False) as data:
             self.bodies = {name.removeprefix("hand_body_").removesuffix("_vertices_m"): np.array(data[name])
                            for name in data.files if name.startswith("hand_body_")}
+            self.blocks = {name: np.split(np.array(data[f"hand_block_{name}_vertices_m"]),
+                                          np.cumsum(data[f"hand_block_{name}_counts"])[:-1])
+                           for name in self.bodies}
             self.joints = list(zip(data["hand_joint_names"].tolist(), data["hand_joint_parent"].tolist(),
                                    data["hand_joint_child"].tolist(), data["hand_joint_revolute"].tolist(),
                                    data["hand_joint_pos0_m"], _wxyz_matrix(data["hand_joint_rot0_wxyz"]),
@@ -273,6 +277,13 @@ class HandKinematics:
         frames = self.body_frames(hand_q)
         return {name: np.einsum("lij,vj->lvi", frames[name][0], vertices) + frames[name][1][:, None]
                 for name, vertices in self.bodies.items()}
+
+    def block_vertices(self, hand_q: np.ndarray) -> list[tuple[str, np.ndarray]]:
+        """Every collider block's hull vertices in the palm frame for hand joints (L, joints): [(body name, (L, V, 3))],
+        the bodies in ``bodies`` order."""
+        frames = self.body_frames(hand_q)
+        return [(name, np.einsum("lij,vj->lvi", frames[name][0], block) + frames[name][1][:, None])
+                for name, blocks in self.blocks.items() for block in blocks]
 
 
 def home_joints(device) -> torch.Tensor:

@@ -266,13 +266,15 @@ class ActorObservations:
         return self._snapshot.clone()
 
     def hand_split(self, r: Reading, pc: CommandSide) -> torch.Tensor:
-        """SharpaMITAction.split_state(measured hand joints), flattened feature-major."""
+        """SharpaMITAction.split_state(measured hand joints), flattened feature-major: the five increment features, the
+        hand command filter's states z_q and z_f, and the measured joints projected into the command range [rad]."""
         lower, upper = pc.command_limits[..., 0], pc.command_limits[..., 1]
         nearest = torch.minimum(torch.maximum(r.joint_pos[:, ARM:], lower), upper)
         scale = pc.controller.action_scale_rad
         increment = pc.feedforward_increment
         return torch.stack(((pc.hand_target - nearest) / scale, pc.feedforward / increment, (lower - nearest) / scale,
-                            (upper - nearest) / scale, pc.feedforward_bound / increment), dim=1).flatten(1)
+                            (upper - nearest) / scale, pc.feedforward_bound / increment, pc.hand_filter.position,
+                            pc.hand_filter.feedforward, nearest), dim=1).flatten(1)
 
     # -- the groups ------------------------------------------------------------------------------------------------------
     def build(self, r: Reading, task: TaskInputs, pc: CommandSide) -> TensorDict:

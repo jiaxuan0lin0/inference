@@ -175,10 +175,12 @@ def check_environment(contract: CheckpointContract, cfg) -> None:
 
 def build_actor(contract: CheckpointContract, loaded: dict, cfg, widths: dict, device="cpu"):
     """The checkpoint's actor (D2RecurrentPointNetModel) as playback builds it, its weights loaded strictly, the
-    hand-object token table attached (``cfg``'s catalog), in eval mode. ``widths``: each actor group's width."""
+    hand-object token table attached (``cfg``'s catalog), in eval mode. ``widths``: each actor group's width. The head
+    MLP's widths are the checkpoint's own (a run's ``agent.actor.hidden_dims``, which the contract does not record)."""
     from isaaclab_rl.rsl_rl import handle_deprecated_rsl_rl_cfg
     from rsl_rl.utils import resolve_callable
 
+    from inference.runtime.checkpoint import actor_hidden_dims
     from manipulation.tasks.functional_grasping.core.checkpoint.shared_contract import (
         apply_hand_feedforward_observation_groups, validate_action_configuration)
     from manipulation.tasks.functional_grasping.core.rl.model.hand_object_attention import apply_hand_object_attention
@@ -192,6 +194,7 @@ def build_actor(contract: CheckpointContract, loaded: dict, cfg, widths: dict, d
     if tuple(groups) != ACTOR_GROUPS:
         raise IncompatibleCheckpoint(f"The runner configuration's actor groups {groups} are not the checkpoint's.")
     actor_cfg = copy.deepcopy(train["actor"])
+    actor_cfg["hidden_dims"] = actor_hidden_dims(loaded["actor_state_dict"])
     actor_class = resolve_callable(actor_cfg.pop("class_name"))
     obs = TensorDict({g: torch.zeros(1, int(widths[g]), device=device) for g in groups}, batch_size=[1], device=device)
     action_dim = int(_get(contract.contract, "training.split_head.actor.sampled_latents")) + 22

@@ -452,7 +452,31 @@ from dataclasses import dataclass
 # place of a trailing full 49-tick ring - a run's first interval counts. Fresh training only.
 # 171 (the same branch, the user 12-11 night): no steadiness condition at the lift rows 11 ... 12 (the object ring, its
 # drift and the critic's drift column removed): within the tolerances is the hold. Fresh training only.
-CHECKPOINT_SCHEMA_VERSION = 171
+# 172 (exp/split-r9-20261212, the split redesign's verification arms, 12-12): the D2 net drive is one increment of the
+# static drive per unit whatever the load estimate reads; the book-keeping is rule B (core/rl/split_head.py: the load
+# band, retire first, hand-over under load, no drain at a low estimate; the unexecutable drive on the joint-target
+# request); the split state carries the command filter's states and the joint reading (8 x 22); optional force heads on
+# the net drives' mean (agent.actor.force_heads). Fresh training only.
+# 173 (exp/ruleb-g99-20261215, user 12-15): PPO gamma and the task state's discount 0.99 (core/constants.py DISCOUNT;
+# was 0.998): every discounted ledger (the balanced and absorbing failure tails, the reference-contact credit) follows.
+# Fresh training only.
+# 174 (exp/hifi-hand-20261216, user 12-16): the hand's colliders are Sharpa's 56 high-fidelity convex hulls (metal 0.1,
+# gray skin 0.6, fingertip pad 0.8 static = dynamic; the pads compliant) with the 5 mm torsional patch on the hand's
+# colliders only (not the FR3 arm or bracket); the friction randomization writes through the compliant material setter
+# and keeps the pads' stiffness and damping (friction contract "writer"); the robot contract describes the hand's
+# colliders and contact materials ("hand_contact"). Fresh training only.
+# 175 (exp/hifi-hand-20261216, user 12-16): PPO gamma and the task state's discount 0.998 again (core/constants.py
+# DISCOUNT; 0.99 since 173): the balanced and absorbing failure tails, the reference-contact credit, AdjustOnTable's
+# surcharge threshold (0.4902/s) and Contact's break-even follow. Fresh training only.
+# 176 (exp/next-20261218, user 12-18): each distal phalanx's shell hull is split into the rigid piece under its pad (the
+# pad's friction 0.8, drawn with the pads by the friction randomization) and the rest (gray skin 0.6); the robot
+# contract's hand_contact and the friction contract's robot_bodies describe it. Fresh training only.
+# 177 (exp/next-20261218, user 12-18): the distal shell's pad-friction piece is exactly the shell the pad covers (the
+# pad hull above it along the shell's outward normal): the hull inside the prism over the covered surface's outline,
+# the gray rest in convex pieces (147 hand colliders). Fresh training only.
+# 178 (exp/next-20261218, user 12-18): every dataset object's static and dynamic friction is 0.5 (the dataset USDs
+# author 0.6; core/scene/materials.OBJECT_FRICTION), the friction randomization scales it. Fresh training only.
+CHECKPOINT_SCHEMA_VERSION = 178
 INFOS_KEY = "functional_grasping"
 UPSTREAM_KEYS = ("actor_state_dict", "critic_state_dict", "optimizer_state_dict", "iter", "infos")
 CORE_STATE_SECTIONS = ("target_sampler", "hand_command_smoothness")

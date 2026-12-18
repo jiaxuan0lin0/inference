@@ -14,8 +14,17 @@ The trained AdjustOnTable policy on the real FR3 + Sharpa Wave. Two machines are
 | The low-level PC's settings | `ROBOT_SETTINGS.md`, `robot_settings.yaml` | Exported from the checkpoint by `tools/export_robot_settings.py`. |
 | Checks against Isaac Lab | `tools/capture_isaaclab.py`, `tools/compare_isaaclab.py` | Cluster only. |
 
-The deployed policy is `aot_fr3_cumhold_main_r3/model_6000.pt` (training code `436c133bc`, checkpoint schema 171),
-SAPG block 2. The low-level settings were exported from this checkpoint.
+The deployed policy is `aot_fr3_padfric/model_4900.pt` (training code `f60ffb863`, checkpoint schema 178),
+SAPG block 1. The low-level settings were exported from this checkpoint; the real-robot values equal those of
+`model_6000` (only provenance and two simulation-only friction ranges changed).
+
+The vendored `manipulation/` subset and the tracked hand assets are those of training commit `f60ffb863`. This code
+runs only checkpoints with the rule-B hand split (schema 172 on): the actor's `hand_split` input is 8 x 22 (the five
+increment features, the two hand command-filter states and the joint reading) and the split routes a fixed-unit net
+drive through the command filter. Earlier checkpoints such as `model_6000` (schema 171) need the code they were
+trained with (commit `da09876`). The head MLP's widths come from the checkpoint (this line trains
+[1024, 1024, 512, 512]); the target-position input scale comes from the checkpoint's contract (0.30 m). For another
+checkpoint of this line set `policy.checkpoint_path` to its `model_<N>.pt` and `policy.block` to its best SAPG block.
 
 ## Files the robot PC needs
 
@@ -33,7 +42,7 @@ The other code paths read only files from this repository or the paths set in `i
 |---|---|---|---|
 | This repository: `inference/`, `manipulation/`, `scripts/functional_grasping/` and the tracked `assets/` (adapter, collision hulls, hand keypoints, `sharpa_floating/*.usda`) | Every node; the policy imports the training code | git | Clone this branch. The nodes need the repository root on `PYTHONPATH`. |
 | `assets/sharpa_wave`: the Sharpa URDF, USD and meshes | The policy (hand URDF); `contact_measure` (hand USD) | Git submodule `github.com/sharpa-robotics/sharpa-urdf-usd-xml` at `6eea427` | `git submodule update --init assets/sharpa_wave` |
-| The policy checkpoint `aot_fr3_cumhold_main_r3/model_6000.pt` | `policy_node` | Hugging Face `GayunLam/functional-grasping-checkpoints` (public), revision `e80ff866` | The node downloads it into the Hub cache at startup. No login is needed. |
+| The policy checkpoint `aot_fr3_padfric/model_4900.pt` | `policy_node` | Hugging Face `GayunLam/functional-grasping-checkpoints` (public), revision `18799b6b` | The node downloads it into the Hub cache at startup. No login is needed. |
 | The frozen v2 shape encoder (`set_object` encodes the object with it) | `policy_node` | Hugging Face, same repository, `shape_encoder/frozen_shape_encoder_v2_local.pt` (1.58 GB), revision `10a162a` | Downloaded at the node's start, like the checkpoint. |
 | The training code's Python environment: Isaac Lab's source packages (`isaaclab`, `isaaclab_physx`, `isaaclab_rl`; the policy imports no Isaac Sim module), `rsl_rl`, PyTorch 2.11.0+cu128, `warp-lang`, `tensordict`, `trimesh`, `scipy`, `huggingface_hub` | `policy_node`; `contact_measure` | Setup: the repository README, sections 2 and 3 | Install as for training. The policy node runs the `python3` first on `PATH`. |
 | Isaac Sim 6.0.1 (the Kit app) | `contact_measure` in the grasp-target generation | NVIDIA (pip) | The repository README, section 2. |

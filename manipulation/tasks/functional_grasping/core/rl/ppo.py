@@ -582,6 +582,22 @@ class FunctionalGraspingPPO(PPO):
     # agent.actor_lstm_weight_decay / critic_lstm_weight_decay (configure_lstm_weight_decay, 12-10): a role with a decay
     # > 0 has its LSTM matrices in its own group actor_lstm / critic_lstm, appended after these three.
     lstm_weight_decay = {"actor": 0.0, "critic": 0.0}  # noqa: RUF012 - replaced, never mutated
+    # agent.actor_lstm_norm_cap (configure_lstm_norm_cap, 12-12): the cap of the actor's LSTM matrices as a multiple of
+    # their nominal initialization norm (0: none), each matrix's Frobenius radius by name, and the (matrix, radius)
+    # pairs the step hook projects.
+    lstm_norm_cap = 0.0
+    lstm_norm_cap_radii = {}  # noqa: RUF012 - replaced, never mutated
+    _lstm_norm_caps = ()
+    # agent.actor_lstm_rate_ratio (configure_lstm_rate_ratio, 12-13): the actor_lstm group's rate as a fraction of the
+    # actor's adaptive rate (1: the actor's rate).
+    lstm_rate_ratio = 1.0
+    # agent.actor_lstm_square_decay (configure_lstm_square_decay, 12-13): the coefficient kappa of the actor's LSTM
+    # matrices' decay W <- W * (1 - kappa * (lr / r0)^2) per optimizer step (0: none), and kappa / r0^2 - the group's
+    # torch weight decay per unit rate.
+    lstm_square_decay = 0.0
+    _lstm_square_decay_per_rate = 0.0
+    # configure_std_rate_follows_actor: the std group steps at the actor's adaptive rate.
+    _std_follows_actor = False
 
     def __init__(self, *args, learning_rate_ceiling: float | None = None, std_learning_rate: float = 3e-4,
                  use_clipped_value_loss: bool = False, kl_schedule: str = "minibatch", epoch_kl_threshold: float = 0.016,
@@ -729,26 +745,111 @@ class FunctionalGraspingPPO(PPO):
             return
         if self.optimizer.state or [group["name"] for group in self.optimizer.param_groups] != list(type(self).OPTIMIZER_GROUPS):
             raise RuntimeError("The LSTM weight decay is configured once, on the fresh three-group optimizer")
-        groups = {group["name"]: group for group in self.optimizer.param_groups}
-        added = []
-        for role, model in (("actor", self.actor), ("critic", self.critic)):
-            if not decay[role]:
-                continue
-            lstm = getattr(model, "lstm", None)
-            if not isinstance(lstm, torch.nn.LSTM):
-                raise ValueError(f"{role}_lstm_weight_decay needs a recurrent {role} (an nn.LSTM named lstm)")
-            matrices = [getattr(lstm, f"weight_{kind}_l{layer}") for layer in range(lstm.num_layers)
-                        for kind in ("ih", "hh")]
-            decayed = {id(matrix) for matrix in matrices}
-            group = groups[role]
-            if not decayed <= {id(param) for param in group["params"]}:
-                raise RuntimeError(f"The {role}'s LSTM matrices are not in its optimizer group")
-            group["params"] = [param for param in group["params"] if id(param) not in decayed]
-            self.optimizer.add_param_group({"params": matrices, "lr": group["lr"], "name": f"{role}_lstm",
-                                            "weight_decay": float(decay[role]), "decoupled_weight_decay": True})
-            added.append(f"{role}_lstm")
-        self.OPTIMIZER_GROUPS = (*type(self).OPTIMIZER_GROUPS, *added)
+        for role in ("actor", "critic"):
+            if decay[role]:
+                self._own_lstm_group(role, float(decay[role]))
         self.lstm_weight_decay = {role: float(value) for role, value in decay.items()}
+
+    def _own_lstm_group(self, role: str, weight_decay: float) -> None:
+        """Move a role's LSTM matrices (lstm.weight_ih_l<k>, lstm.weight_hh_l<k>) from its optimizer group into their own
+        group <role>_lstm, appended last: the role's rate, the decoupled weight decay ``weight_decay``."""
+        lstm = getattr({"actor": self.actor, "critic": self.critic}[role], "lstm", None)
+        if not isinstance(lstm, torch.nn.LSTM):
+            raise ValueError(f"{role}_lstm_weight_decay needs a recurrent {role} (an nn.LSTM named lstm)")
+        matrices = [getattr(lstm, f"weight_{kind}_l{layer}") for layer in range(lstm.num_layers)
+                    for kind in ("ih", "hh")]
+        own = {id(matrix) for matrix in matrices}
+        group = next(group for group in self.optimizer.param_groups if group["name"] == role)
+        if not own <= {id(param) for param in group["params"]}:
+            raise RuntimeError(f"The {role}'s LSTM matrices are not in its optimizer group")
+        group["params"] = [param for param in group["params"] if id(param) not in own]
+        self.optimizer.add_param_group({"params": matrices, "lr": group["lr"], "name": f"{role}_lstm",
+                                        "weight_decay": weight_decay, "decoupled_weight_decay": True})
+        self.OPTIMIZER_GROUPS = (*self.OPTIMIZER_GROUPS, f"{role}_lstm")
+
+    def configure_lstm_norm_cap(self, multiple) -> None:
+        """agent.actor_lstm_norm_cap (12-12): the size cap of the actor's LSTM matrices (lstm.weight_ih_l<k>,
+        lstm.weight_hh_l<k>), in place of their weight decay. A matrix's radius is ``multiple`` times its nominal
+        initialization norm, sqrt(numel / (3 * hidden_size)) - nn.LSTM draws every weight from
+        U(-1/sqrt(hidden_size), 1/sqrt(hidden_size)) - so one number serves every input width and hidden size. After
+        every optimizer step each matrix is projected onto its own Frobenius ball, W <- W * min(1, R / ||W||_F): an
+        upper bound only (a smaller matrix stays as it is); the gradient, Adam's moments and the rates are untouched,
+        and the bound does not depend on the learning rate (under the decoupled decay the equilibrium size followed
+        sqrt(lr): every cut of the KL schedule started a slow shrink of the matrices;
+        logs/analysis/split_design_20261211/r10_impl/r3). 0: no cap. The matrices sit in the actor_lstm group (the
+        actor's KL-adaptive rate), made here unless the weight decay made it. Setup only, on the fresh optimizer."""
+        if isinstance(multiple, bool) or not isinstance(multiple, (int, float)) or not math.isfinite(multiple) or multiple < 0:
+            raise ValueError(f"actor_lstm_norm_cap must be a finite number >= 0; got {multiple!r}")
+        if not multiple:
+            return
+        lstm = getattr(self.actor, "lstm", None)
+        if not isinstance(lstm, torch.nn.LSTM):
+            raise ValueError("actor_lstm_norm_cap needs a recurrent actor (an nn.LSTM named lstm)")
+        if self.optimizer.state or self._lstm_norm_caps:
+            raise RuntimeError("The LSTM norm cap is configured once, on the fresh optimizer")
+        if "actor_lstm" not in self.OPTIMIZER_GROUPS:
+            self._own_lstm_group("actor", 0.0)
+        names = [f"weight_{kind}_l{layer}" for layer in range(lstm.num_layers) for kind in ("ih", "hh")]
+        radii = {name: float(multiple) * math.sqrt(getattr(lstm, name).numel() / (3.0 * lstm.hidden_size))
+                 for name in names}
+        self.lstm_norm_cap, self.lstm_norm_cap_radii = float(multiple), radii
+        self._lstm_norm_caps = tuple((getattr(lstm, name), radius) for name, radius in radii.items())
+        self.optimizer.register_step_post_hook(self._project_lstm_norm)
+
+    def configure_lstm_rate_ratio(self, ratio) -> None:
+        """agent.actor_lstm_rate_ratio (12-13): the actor's LSTM matrices (the actor_lstm group) step at ``ratio`` times
+        the actor's adaptive rate. Adam moves every entry by about one rate per optimizer step whatever its gradient's
+        noise, so the matrices' random rotation per update is proportional to their rate and their growth to its
+        square; the heads' rate is set by the KL of 16-step windows, which does not see a recurrent change compound
+        over an episode (logs/analysis/split_design_20261211/r10_impl/r3: wd_fit.txt, toy_split_a.txt, the fa7000_*
+        replays). 1: the actor's rate. Recorded with the norm cap's contract entry, so it needs the cap (a large
+        multiple caps nothing). Setup only, after configure_lstm_norm_cap, on the fresh optimizer."""
+        if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not math.isfinite(ratio) or ratio <= 0:
+            raise ValueError(f"actor_lstm_rate_ratio must be a finite number > 0; got {ratio!r}")
+        if ratio == 1:
+            return
+        if not self.lstm_norm_cap:
+            raise ValueError("actor_lstm_rate_ratio is recorded with agent.actor_lstm_norm_cap: set the cap too")
+        if self.optimizer.state:
+            raise RuntimeError("The LSTM rate ratio is configured once, on the fresh optimizer")
+        self.lstm_rate_ratio = float(ratio)
+
+    def configure_std_rate_follows_actor(self, follows) -> None:
+        """agent.std_rate_follows_actor (12-14, experiment): the exploration std parameters (the 'std' group) step at
+        the actor's KL-adaptive rate, as in rl_games and rsl_rl (one rate for the policy and its sigma), in place of the
+        fixed std_learning_rate. Setup only."""
+        if not isinstance(follows, bool):
+            raise ValueError(f"std_rate_follows_actor must be a bool; got {follows!r}")
+        self._std_follows_actor = follows
+
+    def configure_lstm_square_decay(self, kappa) -> None:
+        """agent.actor_lstm_square_decay (12-13): the actor's LSTM matrices (lstm.weight_ih_l<k>, lstm.weight_hh_l<k>)
+        shrink by kappa * (lr / r0)^2 per optimizer step, W <- W * (1 - kappa * (lr / r0)^2), with the actor_lstm
+        group's current rate lr and r0 = 1 / sqrt(3 * hidden_size), the rms entry nn.LSTM initializes with. Adam moves
+        every entry by about one rate per step whatever its gradient's noise, so the matrices' mean square entry grows
+        by D * lr^2 per step (D = 0.91 fitted on three runs: logs/analysis/split_design_20261211/r10_impl/r3/wd_fit.txt).
+        A decay proportional to lr (torch's decoupled decay at a constant lambda, configure_lstm_weight_decay) balances
+        that at rms^2 = D * lr / (2 * lambda): the size follows sqrt(lr), and every cut of the KL schedule starts a slow
+        shrink of the matrices. Proportional to lr^2 it balances at (rms / r0)^2 = D / (2 * kappa) at every rate:
+        kappa = 0.114 holds the matrices at about twice their initialization. The decay is torch's decoupled one with
+        the group's weight_decay set to kappa * lr / r0^2 before every step (_hold_fixed_learning_rates). 0: none.
+        Setup only, on the fresh optimizer; not together with the actor's constant-lambda decay (one weight_decay per
+        group)."""
+        if isinstance(kappa, bool) or not isinstance(kappa, (int, float)) or not math.isfinite(kappa) or kappa < 0:
+            raise ValueError(f"actor_lstm_square_decay must be a finite number >= 0; got {kappa!r}")
+        if not kappa:
+            return
+        lstm = getattr(self.actor, "lstm", None)
+        if not isinstance(lstm, torch.nn.LSTM):
+            raise ValueError("actor_lstm_square_decay needs a recurrent actor (an nn.LSTM named lstm)")
+        if self.lstm_weight_decay["actor"]:
+            raise ValueError("actor_lstm_square_decay and actor_lstm_weight_decay both set the actor_lstm group's decay")
+        if self.optimizer.state or self.lstm_square_decay:
+            raise RuntimeError("The LSTM square decay is configured once, on the fresh optimizer")
+        if "actor_lstm" not in self.OPTIMIZER_GROUPS:
+            self._own_lstm_group("actor", 0.0)
+        self.lstm_square_decay = float(kappa)
+        self._lstm_square_decay_per_rate = float(kappa) * 3.0 * lstm.hidden_size
 
     def _schedule_epoch(self, kls: list[torch.Tensor]) -> None:
         """rl_games' AdaptiveScheduler after one epoch: the epoch's minibatch KL means (this rank's), averaged, then over
@@ -826,10 +927,38 @@ class FunctionalGraspingPPO(PPO):
                             groups={"actor_lstm": "actor_adaptive_rate", "critic_lstm": "critic_fixed_rate"})
         return contract
 
+    def lstm_norm_cap_contract(self) -> dict | None:
+        """The actor's LSTM norm cap, None without it (the recurrent PPO contract then has no entry)."""
+        if not self.lstm_norm_cap:
+            return None
+        contract = {"actor_multiple_of_the_nominal_initialization_norm": self.lstm_norm_cap,
+                    "actor_frobenius_radius": dict(self.lstm_norm_cap_radii),
+                    "form": "after_every_optimizer_step_w_times_min_1_radius_over_frobenius_norm_no_lower_bound",
+                    "group": "actor_lstm_at_the_actor_adaptive_rate_gradient_and_adam_moments_untouched"}
+        if self.lstm_rate_ratio != 1.0:
+            contract["actor_lstm_rate_as_a_fraction_of_the_actor_adaptive_rate"] = self.lstm_rate_ratio
+        return contract
+
+    def lstm_square_decay_contract(self) -> dict | None:
+        """The actor's LSTM square decay, None without it (the recurrent PPO contract then has no entry)."""
+        if not self.lstm_square_decay:
+            return None
+        return {"actor_kappa": self.lstm_square_decay,
+                "form": "every_optimizer_step_w_times_1_minus_kappa_x_3_hidden_size_x_group_rate_squared",
+                "group": "actor_lstm_at_its_current_rate_gradient_and_adam_moments_untouched"}
+
     def learning_rate_summary(self) -> str:
         """The groups' rates, for the runner's start-up line."""
         decay = "".join(f"; {role}_lstm: the {role}'s rate, decoupled weight decay {value:.6g}"
                         for role, value in self.lstm_weight_decay.items() if value)
+        if self.lstm_norm_cap:
+            decay += (f"; actor_lstm: the actor's rate, norm cap {self.lstm_norm_cap:.6g} x the initialization ("
+                      + ", ".join(f"{name} {radius:.6g}" for name, radius in self.lstm_norm_cap_radii.items()) + ")")
+        if self.lstm_rate_ratio != 1.0:
+            decay += f"; actor_lstm steps at {self.lstm_rate_ratio:.6g} x the actor's rate"
+        if self.lstm_square_decay:
+            decay += (f"; actor_lstm: square decay kappa {self.lstm_square_decay:.6g} "
+                      f"(weight decay {self._lstm_square_decay_per_rate:.6g} x its rate)")
         rule = (f"kl_schedule=epoch_mean {self.epoch_schedule}" if self.kl_schedule == "epoch_mean"
                 else f"kl_schedule=minibatch, desired_kl={self.desired_kl}")
         return (f"Adam groups {list(self.OPTIMIZER_GROUPS)}: "
@@ -845,6 +974,19 @@ class FunctionalGraspingPPO(PPO):
         for group in optimizer.param_groups:
             if group["name"] in fixed:
                 group["lr"] = fixed[group["name"]]
+        if self._std_follows_actor:
+            # The broadcast actor rate, so the ranks agree.
+            groups = {group["name"]: group for group in optimizer.param_groups}
+            groups["std"]["lr"] = groups["actor"]["lr"]
+        if self.lstm_rate_ratio != 1.0 or self._lstm_square_decay_per_rate:
+            groups = {group["name"]: group for group in optimizer.param_groups}
+            lstm = groups["actor_lstm"]
+            if self.lstm_rate_ratio != 1.0:
+                # The schedule writes the actor's rate into actor_lstm too; the group steps at its fraction of it.
+                lstm["lr"] = groups["actor"]["lr"] * self.lstm_rate_ratio
+            if self._lstm_square_decay_per_rate:
+                # torch's decoupled decay shrinks by lr * weight_decay: kappa * (lr / r0)^2 at the rate this step uses.
+                lstm["weight_decay"] = self._lstm_square_decay_per_rate * lstm["lr"]
 
     @staticmethod
     @torch.no_grad()
@@ -856,6 +998,14 @@ class FunctionalGraspingPPO(PPO):
             if group["name"] == "std":
                 for parameter in group["params"]:
                     parameter.clamp_(max=LOG_STD_CAP)
+
+    @torch.no_grad()
+    def _project_lstm_norm(self, optimizer, args, kwargs) -> None:
+        """The LSTM norm cap (configure_lstm_norm_cap): after every optimizer step each capped matrix is scaled in place
+        by min(1, R / ||W||_F) - a projection of the parameter; its gradient and Adam moments are untouched. Per matrix
+        one reduction and one scaling on the device, no host read."""
+        for matrix, radius in self._lstm_norm_caps:
+            matrix.mul_((radius / torch.linalg.vector_norm(matrix)).clamp_(max=1.0))
 
     def act(self, obs):
         lanes = self.smoothness_lanes
@@ -1136,7 +1286,7 @@ class FunctionalGraspingPPO(PPO):
             # Already global across ranks (sums and counts reduced before dividing).
             losses.update(self.sapg.finish_update())
         losses["critic_learning_rate"] = self.critic_learning_rate
-        losses["std_learning_rate"] = self.std_learning_rate
+        losses["std_learning_rate"] = self.learning_rate if self._std_follows_actor else self.std_learning_rate
         # The rest of the policy update: metric transfers and cross-rank reductions.
         times["metrics"] = time.perf_counter() - start - sum(
             times.get(name, 0.0) for name in ("curriculum_sync", "before_update", "ppo"))
@@ -1460,6 +1610,9 @@ class FunctionalGraspingPPO(PPO):
                                              "the actor and critic groups without a std group are schema 20 "
                                              "(core/checkpoint/schema.py).")
         load_iteration = super().load(loaded_dict, load_cfg, strict)
+        # The LSTM norm cap holds from the first rollout on: a checkpoint whose matrices lie beyond their ball (a run that
+        # decayed them instead) is projected here - inside the first update the jump would enter PPO's ratio and KL.
+        self._project_lstm_norm(self.optimizer, (), {})
         if restore_optimizer:
             # Upstream restores Adam's LR but leaves the scheduler's Python
             # scalar at the configured initial LR. The next adaptive update
@@ -1467,6 +1620,11 @@ class FunctionalGraspingPPO(PPO):
             self.learning_rate = float(self.optimizer.param_groups[0]["lr"])
             # The critic and the std take the current configuration's rates, not the saved ones.
             self._hold_fixed_learning_rates(self.optimizer, (), {})
+            # So does every LSTM group's weight decay (Optimizer.load_state_dict installs the saved group options): a
+            # run that caps the actor's matrices resumes a decayed checkpoint without the decay.
+            for group in self.optimizer.param_groups:
+                if group["name"].endswith("_lstm"):
+                    group["weight_decay"] = self.lstm_weight_decay[group["name"].removesuffix("_lstm")]
             print(
                 f"[INFO] PPO restored the actor's learning_rate={self.learning_rate:.6g}; "
                 f"schedule={self.schedule}, desired_kl={self.desired_kl}, kl_schedule={self.kl_schedule_contract()} "

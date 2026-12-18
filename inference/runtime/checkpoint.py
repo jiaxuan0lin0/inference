@@ -13,7 +13,15 @@ limits in radians (they differ by <= 5e-7 rad) and the URDF the hand velocity li
 
 The actor is built as ``core/rl/playback.PlaybackRunner`` builds it: the stage's runner configuration
 (``AdjustOnTableRunnerCfg``: the D2 actor, SAPG, the recurrent trunk) with the feed-forward observation group and the
-hand-object attention applied, its weights loaded strictly, in eval mode.
+hand-object attention applied, its weights loaded strictly, in eval mode. The head MLP's widths are the checkpoint's
+own (its ``mlp.<k>.weight`` rows; a run may set ``agent.actor.hidden_dims``, which the contract does not record - the
+padfric line trains [1024, 1024, 512, 512], the recipe's default is [512, 256, 128]). The D2 split (rule B since schema
+172, core/rl/split_head.py) routes the net drive through the hand command filter at the split head's configured weight
+(the recipe's 0.5, the contract's ``training.split_head.actor.head.command_ema_weight``), the PC side's filter weight
+``shared.command_filter.weight`` (0.5).
+
+This code line runs rule-B checkpoints only (schema 172 on: the 8 x 22 split state, the fixed-unit net drive); an
+earlier checkpoint (e.g. aot_fr3_cumhold_main_r3 model_6000, schema 171) needs the code line it was trained with.
 """
 from __future__ import annotations
 
@@ -148,6 +156,16 @@ def check_robot_geometry(contract: dict) -> None:
                          "(set FR3_ADAPTER to the checkpoint's adapter).")
 
 
+def actor_hidden_dims(state_dict: dict) -> list[int]:
+    """The head MLP's hidden widths of an actor state dict: the rows of every ``mlp.<k>.weight`` but the output
+    layer's, in layer order."""
+    rows = sorted((int(key.split(".")[1]), int(value.shape[0])) for key, value in state_dict.items()
+                  if key.startswith("mlp.") and key.endswith(".weight"))
+    if len(rows) < 2:
+        raise ValueError("The actor state dict has no hidden MLP layer.")
+    return [width for _, width in rows[:-1]]
+
+
 def build_actor(loaded: dict, constants: CheckpointConstants, widths: dict[str, int], device: torch.device):
     """The checkpoint's actor (module docstring); ``widths`` each actor group's width."""
     from isaaclab_rl.rsl_rl import handle_deprecated_rsl_rl_cfg
@@ -169,6 +187,7 @@ def build_actor(loaded: dict, constants: CheckpointConstants, widths: dict[str, 
     if groups != constants.actor_groups:
         raise ValueError(f"This code line's actor groups {groups} are not the checkpoint's {constants.actor_groups}.")
     actor_cfg = copy.deepcopy(train["actor"])
+    actor_cfg["hidden_dims"] = actor_hidden_dims(loaded["actor_state_dict"])
     actor_class = resolve_callable(actor_cfg.pop("class_name"))
     obs = TensorDict({g: torch.zeros(1, widths[g], device=device) for g in groups}, batch_size=[1], device=device)
     actor = actor_class(obs, train["obs_groups"], "actor", ARM_ACTION_LAYOUT.action_dim, **actor_cfg).to(device)
@@ -186,5 +205,5 @@ def use_training_numerics(device: torch.device) -> None:
         torch.backends.cuda.matmul.allow_tf32 = False
 
 
-__all__ = ["CheckpointConstants", "build_actor", "check_robot_geometry", "read_checkpoint", "resolve_checkpoint",
-           "urdf_joint_velocity_limits", "use_training_numerics"]
+__all__ = ["CheckpointConstants", "actor_hidden_dims", "build_actor", "check_robot_geometry", "read_checkpoint",
+           "resolve_checkpoint", "urdf_joint_velocity_limits", "use_training_numerics"]

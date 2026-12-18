@@ -185,6 +185,7 @@ def arm_actuation_contract(env_cfg) -> dict:
     randomization, the joint-delta command, the reset starts, and the cell (box table, out-of-bounds)."""
     from manipulation.robots import fr3_sharpa_geometry as geometry
     from manipulation.robots.fr3_sharpa_cfg import FR3_BASE_POSITION_M, FR3_HOME_JOINT_POS_RAD
+    from manipulation.robots.sharpa_floating_cfg import SHARPA_HAND_CONTACT
     from ..mdp import arm_reset
     from ..mdp.arm_reset import ARM_HOME_NOISE_RAD, ARM_START_KIND
     from ..mdp.arm_starts import generation_parameters
@@ -206,6 +207,8 @@ def arm_actuation_contract(env_cfg) -> dict:
     return {
         "kind": ARM_ACTUATION_KIND,
         "robot": {"arm": "franka_fr3", "usd": usd, "usd_sha256": checkpoint_sha256(geometry.PROJECT_ROOT / usd),
+                  # The hand's colliders and contact materials (the composed USD references the hand's layers).
+                  "hand_contact": dict(SHARPA_HAND_CONTACT),
                   "joint_limits_rad": [list(limit) for limit in geometry.FR3_JOINT_LIMITS_RAD],
                   "joint_parent_position_m": [list(p) for p in geometry.FR3_JOINT_PARENT_POSITION_M],
                   "joint_parent_rot_wxyz": [list(q) for q in geometry.FR3_JOINT_PARENT_ROT_WXYZ],

@@ -24,7 +24,7 @@ every training lane is one block.
   ``B = beta B + (1 - beta) n``, ``beta = 2^(-1/20)``; ``c_hat_b = A / B`` is published only with >= 32 of the block's
   time-outs in the last 20 updates (else held), initially 1.6/s (the 6cb2def waiting path).
 - ``delta`` [1/s]: the waiting cost rate the surcharge starts above, the term's param ``delta`` (each stage's config).
-  ``early_failure_rate`` = 5 (1 - gamma) / (dt gamma) (0.6012/s at 60 Hz) is the rate at which a failure paying its -5
+  ``early_failure_rate`` = 5 (1 - gamma) / (dt gamma) (3.03/s at 60 Hz and gamma 0.99; 0.6012/s at 0.998) is the rate at which a failure paying its -5
   earlier than the time-out breaks even - Contact's delta; AdjustOnTable's is 0.49/s (user 12-11, option C: without
   the hand over-limit cost's range parts, removed with the clip map, its c_hat stayed below 0.6012).
 - ``g_b``: a monotone ramp 0 -> 1 on block b's success share ``S_b`` over start cohorts of HOVER-start episodes - near

@@ -19,13 +19,14 @@ The points (assets/fr3_sharpa/fr3_sharpa_collision_hulls.npz - every collider's 
 composed asset's - and the mount of robots/fr3_sharpa_geometry), in two sets:
 
     shared  rigid in the palm (right_hand_C_MC) frame, the same for every target: the vertices of the convex hull of the
-            palm's hull, the bracket pieces and link7's hull (with the S2 bracket 990 vertices, 209 on the joint hull;
+            palm's hull, the bracket pieces and link7's hull (with the S2 bracket 614 vertices, 151 on the joint hull;
             the 11-26 study's point set, sutai_out/census/href_points.npz, was the Rev D bracket's), placed by the
             target's reference palm
             pose (TargetSet palm_position_object_m / palm_quaternion_object_xyzw);
     grasp   per grasp - the targets deduplicated by (reference palm pose, reference joints): the rest modes of a grasp
-            share its object-frame placement - the 25 other hand bodies' hull vertices posed by the hull file's own joint
-            tree (core/mdp/arm_starts.HandKinematics: the USD joint frames the vertices are expressed in) at the
+            share its object-frame placement - the 27 other collision bodies' hull vertices (one hull per body) posed
+            by the hull file's own joint tree (core/mdp/arm_starts.HandKinematics: the USD joint frames the vertices are
+            expressed in) at the
             reference joints on the reference palm pose, in the object frame, kept where they are vertices of the convex
             hull of (the grasp's points + its placed shared points): the minimum of a linear function over the union is
             attained at one of that hull's vertices, so (shared + grasp) gives the whole hand's minimum exactly.
@@ -128,7 +129,7 @@ def shared_point_pieces_palm() -> list[np.ndarray]:
 
 
 def shared_point_sources_palm() -> np.ndarray:
-    """(S, 3) float64 the palm + tool points before the joint hull, palm frame (990 with the S2 bracket): the palm
+    """(S, 3) float64 the palm + tool points before the joint hull, palm frame (614 with the S2 bracket): the palm
     collider's hull vertices, then each tool piece's hull vertices (the thin-plate study's href_points.npz order)."""
     return np.concatenate(shared_point_pieces_palm())
 

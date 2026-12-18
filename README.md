@@ -1,6 +1,6 @@
 # Functional grasping inference (FR3 + Sharpa Wave)
 
-Real-robot inference for the `aot_fr3_cumhold_main_r3` policy (`model_6000`, SAPG block 2): policy server over ZeroMQ and
+Real-robot inference for the `aot_fr3_padfric` policy (`model_4900`, SAPG block 1): policy server over ZeroMQ and
 L515 + FoundationPose perception. No Isaac Sim, no ROS.
 
 ## Setup

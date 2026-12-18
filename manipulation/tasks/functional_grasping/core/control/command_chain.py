@@ -3,7 +3,7 @@ a step's requests and how much of them the chain cuts, shared by the environment
 arm_actions.py) and the PPO bounds loss's state term (core/rl/ppo.py).
 
 The hand (per joint, in full increments - 1 = the angle s, the torque Kp s - of the D2 split state
-``(p, f, p_lo, p_hi, f_max)``, core/control/actions.SharpaMITAction.split_state): each channel's bounded request passes
+``(p, f, p_lo, p_hi, f_max, ...)``, core/control/actions.SharpaMITAction.split_state): each channel's bounded request passes
 the command filter (``torch.lerp(previous executed, request, w)``, core/control/command_filter.py); the held feed-forward
 ``f + e_f`` is clipped to ``+-f_max`` (clamp_effort; the discard ``d``); the PD offset ``p`` projected into ``[p_lo,
 p_hi]`` moves by ``e_q`` and is clamped there (clamp_request; the discard ``c``). The environment runs the same
@@ -115,13 +115,14 @@ class ChainDiscards(NamedTuple):
 def chain_discards(latent: torch.Tensor, load: torch.Tensor, split_state: torch.Tensor, chain_state: torch.Tensor,
                    arm: ArmChainConstants, hand_weight: float) -> ChainDiscards:
     """The FR3 D2 chain at stored states, flat rows: ``latent`` (M, 29) the 7 arm and 22 net-drive latents (clipped
-    here), ``load`` (M, 22) the stored load estimates, ``split_state`` (M, 110) the hand_split group, ``chain_state``
-    (M, COMMAND_CHAIN_DIM) the command_chain group."""
+    here), ``load`` (M, 22) the stored load estimates, ``split_state`` (M, 176) the hand_split group, ``chain_state``
+    (M, COMMAND_CHAIN_DIM) the command_chain group. The split (core/rl/split_head.py) issues the drive no channel can
+    execute on the joint-target request: it is the range discard here."""
     state = unpack_command_chain(chain_state)
     arm_target, arm_discard = arm_chain_step(latent[:, :ARM_JOINTS], state["arm_reading"], state["arm_held"],
                                              state["arm_velocity"], state["arm_filter"], arm)
-    u_q, u_f = split_commands(latent[:, ARM_JOINTS:], load, split_state)
-    p, f, p_lo, p_hi, f_max = split_features(split_state)
+    u_q, u_f = split_commands(latent[:, ARM_JOINTS:], load, split_state, hand_weight)
+    p, f, p_lo, p_hi, f_max = split_features(split_state)[:5]
     p_next, f_next, cut, discard = hand_chain_step(u_q, u_f, state["hand_filter_position"],
                                                    state["hand_filter_feedforward"], hand_weight, p, f, p_lo, p_hi,
                                                    f_max)

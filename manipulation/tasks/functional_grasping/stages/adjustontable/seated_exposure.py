@@ -24,7 +24,7 @@ The points (fixed at load, the collider hulls of assets/fr3_sharpa/fr3_sharpa_co
     palm     PALM_POINTS points of the palm collider's and the tool pieces' (bracket with the collar, FR3 link7) hull
              vertices (reference_depth.shared_point_pieces_palm), in the palm frame, placed by the reference palm pose.
 
-Each set is a fixed subsample of the exhaustive vertex set (the hull vertices: 4266 - 5230 per finger, 990 for the palm
+Each set is a fixed subsample of the exhaustive vertex set (the hull vertices: 146 - 195 per finger, 614 for the palm
 and the tool): the budget split over the bodies (pieces) in proportion to their vertex counts (largest remainder, at
 least one each), farthest-point sampling inside each body in its own frame (deterministic: the first point farthest from
 the body's centroid), and each point weighted by the number of its body's vertices nearest to it (integer weights, so
@@ -163,7 +163,7 @@ def _grasp_rows(points: ReferenceHandPoints) -> np.ndarray:
 
 def exposure_points(targets_data, points: ReferenceHandPoints, exhaustive: bool = False):
     """The exposure's point sets of ``targets_data`` (the sorted targets of ``points``, reference_depth.
-    reference_hand_points; each with ``hand_q_rad``): ExposurePoints; ``exhaustive`` instead (palm (990, 3), per grasp
+    reference_hand_points; each with ``hand_q_rad``): ExposurePoints; ``exhaustive`` instead (palm (614, 3), per grasp
     a list of (V_f, 3) arrays of every finger vertex) - the validation's exhaustive count."""
     from manipulation.robots import SHARPA_JOINT_NAMES
     from manipulation.tasks.functional_grasping.core.mdp.arm_starts import HandKinematics

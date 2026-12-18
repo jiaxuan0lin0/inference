@@ -15,7 +15,6 @@ from manipulation.robots import (
     FLOATING_SHARPA_CFG,
     FLOATING_SHARPA_RUBBER_USD_PATH,
     SHARPA_FINGERTIP_CONTACT_BODY_NAMES,
-    SHARPA_HARD_HAND_BODY_NAMES,
     SHARPA_PALM_BODY_NAME,
 )
 from manipulation.tasks.functional_grasping.core.scene.assets import (
@@ -119,7 +118,9 @@ FINGERTIP_CONTACT_SENSOR_NAMES: tuple[str, ...] = (
 
 HARD_HAND_OBJECT_CONTACT_SENSOR_NAMES: tuple[str, ...] = (
     "palm_object_contact",
+    "thumb_cmc_vl_object_contact",
     "thumb_mc_object_contact",
+    "thumb_mcp_vl_object_contact",
     "thumb_pp_object_contact",
     "thumb_distal_object_contact",
     "index_mcp_vl_object_contact",
@@ -355,47 +356,30 @@ class TabletopSceneCfg(InteractiveSceneCfg):
         SHARPA_FINGERTIP_CONTACT_BODY_NAMES[4]
     )
 
-    palm_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[0])
-    thumb_mc_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[1])
-    thumb_pp_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[2])
-    thumb_distal_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[3]
-    )
-    index_mcp_vl_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[4]
-    )
-    index_pp_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[5])
-    index_mp_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[6])
-    index_distal_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[7]
-    )
-    middle_mcp_vl_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[8]
-    )
-    middle_pp_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[9])
-    middle_mp_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[10]
-    )
-    middle_distal_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[11]
-    )
-    ring_mcp_vl_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[12]
-    )
-    ring_pp_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[13])
-    ring_mp_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[14])
-    ring_distal_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[15]
-    )
-    pinky_mc_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[16])
-    pinky_mcp_vl_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[17]
-    )
-    pinky_pp_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[18])
-    pinky_mp_object_contact = _hand_body_contact_sensor(SHARPA_HARD_HAND_BODY_NAMES[19])
-    pinky_distal_object_contact = _hand_body_contact_sensor(
-        SHARPA_HARD_HAND_BODY_NAMES[20]
-    )
+    # One force sensor per hand shell body (HARD_HAND_OBJECT_CONTACT_SENSOR_NAMES; robots SHARPA_HARD_HAND_BODY_NAMES).
+    palm_object_contact = _hand_body_contact_sensor("right_hand_C_MC")
+    thumb_cmc_vl_object_contact = _hand_body_contact_sensor("right_thumb_CMC_VL")
+    thumb_mc_object_contact = _hand_body_contact_sensor("right_thumb_MC")
+    thumb_mcp_vl_object_contact = _hand_body_contact_sensor("right_thumb_MCP_VL")
+    thumb_pp_object_contact = _hand_body_contact_sensor("right_thumb_PP")
+    thumb_distal_object_contact = _hand_body_contact_sensor("right_thumb_DP")
+    index_mcp_vl_object_contact = _hand_body_contact_sensor("right_index_MCP_VL")
+    index_pp_object_contact = _hand_body_contact_sensor("right_index_PP")
+    index_mp_object_contact = _hand_body_contact_sensor("right_index_MP")
+    index_distal_object_contact = _hand_body_contact_sensor("right_index_DP")
+    middle_mcp_vl_object_contact = _hand_body_contact_sensor("right_middle_MCP_VL")
+    middle_pp_object_contact = _hand_body_contact_sensor("right_middle_PP")
+    middle_mp_object_contact = _hand_body_contact_sensor("right_middle_MP")
+    middle_distal_object_contact = _hand_body_contact_sensor("right_middle_DP")
+    ring_mcp_vl_object_contact = _hand_body_contact_sensor("right_ring_MCP_VL")
+    ring_pp_object_contact = _hand_body_contact_sensor("right_ring_PP")
+    ring_mp_object_contact = _hand_body_contact_sensor("right_ring_MP")
+    ring_distal_object_contact = _hand_body_contact_sensor("right_ring_DP")
+    pinky_mc_object_contact = _hand_body_contact_sensor("right_pinky_MC")
+    pinky_mcp_vl_object_contact = _hand_body_contact_sensor("right_pinky_MCP_VL")
+    pinky_pp_object_contact = _hand_body_contact_sensor("right_pinky_PP")
+    pinky_mp_object_contact = _hand_body_contact_sensor("right_pinky_MP")
+    pinky_distal_object_contact = _hand_body_contact_sensor("right_pinky_DP")
 
     palm_table_contact = ContactSensorCfg(
         prim_path=f"{{ENV_REGEX_NS}}/Robot/{SHARPA_PALM_BODY_NAME}",

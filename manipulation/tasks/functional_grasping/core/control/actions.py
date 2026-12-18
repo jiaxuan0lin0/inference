@@ -420,11 +420,12 @@ class SharpaMITAction(ActionTerm):
         return self._fixed_feedforward_scale
 
     def split_state(self, joint_pos: torch.Tensor | None = None) -> torch.Tensor:
-        """Per hand joint, in full increments (1 = one full command increment: the angle s, the torque Kp s), (N, 5, 22):
-        the PD offset ``p = (q* - Pi_C q) / s``, the held feed-forward ``f = tau_ff / (Kp s)``, the PD offsets that keep
-        the target at its command bounds ``p_lo = (lo - Pi_C q) / s <= 0 <= p_hi``, and the feed-forward bound
-        ``f_max = E / (Kp s)``. Inside the command range the static drive depends on ``p + f`` only (the null space of
-        the two accumulators, DESIGN_null_space_split_head.md). Commands and measured joints only: real-readable.
+        """Per hand joint, (N, 8, 22); the first five in full increments (1 = one full command increment: the angle s,
+        the torque Kp s): the PD offset ``p = (q* - Pi_C q) / s``, the held feed-forward ``f = tau_ff / (Kp s)``, the PD
+        offsets that keep the target at its command bounds ``p_lo = (lo - Pi_C q) / s <= 0 <= p_hi``, and the
+        feed-forward bound ``f_max = E / (Kp s)``; then the command filter's states ``z_q`` and ``z_f`` (the previous
+        executed joint-target and feed-forward requests) and the joint reading ``Pi_C q`` [rad]. The motor sees the
+        static drive ``p + f`` only. Commands and measured joints only: real-readable.
         ``joint_pos``: the hand joints (N, 22) as the reader measures them (the actor's delayed reading,
         core/sensing/sensor_model.py); the simulated joints by default."""
         if joint_pos is None:
@@ -440,6 +441,9 @@ class SharpaMITAction(ActionTerm):
             (lower - nearest) / scale,
             (upper - nearest) / scale,
             self._fixed_feedforward_scale / increment,
+            self.command_filter.position,
+            self.command_filter.feedforward,
+            nearest,
         ), dim=1)
 
     def _apply_mechanical_stops(self) -> torch.Tensor:

@@ -87,7 +87,7 @@ class AdjustOnTableEventsCfg:
         # The table top's height relative to the FR3 base, +- this per episode (user 11-20; playback: 0).
         "table_height_dr_m": ARM_TABLE_HEIGHT_DR_M,
     })
-    # Domain randomization at startup (user 11-19: on in every run): one object mass per environment, log-uniform in its
+    # Domain randomization at startup (user 11-19: on in every run): one object mass per environment, uniform in its
     # object's range (core/scene/object_density.py, user 11-20); hand pad / shell, object and table friction levels per
     # environment (core/scene/friction.py); (user 11-20) the arm drive's K / D and the hand's Kp / Kd per environment and
     # joint, x U[0.8, 1.2] (core/scene/pd_gains.py). A continuation-pool restore installs the stored episode's draws

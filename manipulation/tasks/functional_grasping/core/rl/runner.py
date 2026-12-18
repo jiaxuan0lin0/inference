@@ -171,6 +171,10 @@ class StageRunner(OnPolicyRunner):
         if isinstance(self.alg, FunctionalGraspingPPO):
             self.alg.configure_lstm_weight_decay(actor=self.cfg.get("actor_lstm_weight_decay", 0.0),
                                                  critic=self.cfg.get("critic_lstm_weight_decay", 0.0))
+            self.alg.configure_lstm_norm_cap(self.cfg.get("actor_lstm_norm_cap", 0.0))
+            self.alg.configure_lstm_rate_ratio(self.cfg.get("actor_lstm_rate_ratio", 1.0))
+            self.alg.configure_lstm_square_decay(self.cfg.get("actor_lstm_square_decay", 0.0))
+            self.alg.configure_std_rate_follows_actor(self.cfg.get("std_rate_follows_actor", False))
         # exp/pair-20261209 (core/rl/init_donor.py): the optional donor parameters (then every RNG reseeded), and the
         # record of the parameters this run starts from, before anything else draws from the RNG.
         from .init_donor import INIT_PARAMETERS_FILE, load_init_donor, snapshot
@@ -294,6 +298,15 @@ class StageRunner(OnPolicyRunner):
         )
         self.after_smoothness(train_cfg)
         if getattr(self.alg.actor, "split_head", None) is not None:
+            # D2: the split routes the net drive through the command filter with the environment's weight.
+            if self.alg.actor.split_config.command_ema_weight != self._task_env.cfg.command_ema_weight:
+                raise ValueError("agent.actor.split_head.command_ema_weight must equal env.command_ema_weight")
+            if self.alg.actor.force_head is not None:
+                # The force heads turn pad forces into increments with the URDF's rated torques over the split state's
+                # bound: they must be the hand's own feed-forward bound.
+                bound = self._task_env.action_manager.get_term("hand").feedforward_bound[0]
+                if not torch.allclose(bound, self.alg.actor.pad_jacobian.rated.to(bound), rtol=1.0e-4, atol=0.0):
+                    raise ValueError("The URDF's rated torques differ from the hand's feed-forward bound.")
             # D2: the split head's ownership teacher (its own optimizer; core/rl/split_teacher.py).
             from .split_teacher import SplitTeacher
 
@@ -405,10 +418,16 @@ class StageRunner(OnPolicyRunner):
                          "bounds_loss": self.alg.bounds_loss_contract(),
                          "optimizer_groups": list(self.alg.OPTIMIZER_GROUPS),
                          "storage": "truncated_16_step_windows_saved_start_memory"}
+            if self.alg.lstm_norm_cap_contract() is not None:
+                recurrent["lstm_norm_cap"] = self.alg.lstm_norm_cap_contract()
+            if self.alg.lstm_square_decay_contract() is not None:
+                recurrent["lstm_square_decay"] = self.alg.lstm_square_decay_contract()
             training = Built({**training.value, "recurrent_ppo": recurrent},
                              {**training.sources,
                               "recurrent_ppo": "agent.num_steps_per_env; agent.algorithm; "
-                                                "agent.actor_lstm_weight_decay; agent.critic_lstm_weight_decay"})
+                                                "agent.actor_lstm_weight_decay; agent.critic_lstm_weight_decay; "
+                                                "agent.actor_lstm_norm_cap; agent.actor_lstm_rate_ratio; "
+                                                "agent.actor_lstm_square_decay"})
         # The critic's value normalization (FunctionalGraspingPPO, every stage; core/rl/value_normalization.py).
         training = Built({**training.value, "value_normalization": self.alg.value_normalization.contract()},
                          {**training.sources, "value_normalization": "agent.algorithm.class_name"})

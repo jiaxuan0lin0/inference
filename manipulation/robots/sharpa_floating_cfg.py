@@ -27,6 +27,30 @@ FLOATING_SHARPA_RUBBER_USD_PATH = (
     PROJECT_ROOT / "assets" / "sharpa_floating" / "sharpa_floating_rubber.usda"
 )
 
+# What the two hand layers author (scripts/functional_grasping/build_sharpa_hifi_colliders.py, user 12-16): Sharpa's
+# high-fidelity convex hulls with Sharpa's friction classes (static = dynamic, combine average), the fingertip pads
+# compliant, and a fixed 5 mm torsional patch on every hand collider (not the FR3 arm or bracket). The asset test checks
+# the composed stage against it; the arm actuation contract records it.
+SHARPA_HAND_CONTACT: dict = {
+    "collider_source": "sharpa_hifi_mjcf_manual_decompose_v6",
+    "hull_count": 56,
+    # User 12-18: each distal phalanx's gray-skin shell hull split into the rigid piece under its pad (the pad's
+    # friction, drawn with the pads by the friction randomization: a shell surface point the pad covers, the pad hull
+    # above it along the shell's outward normal) and the gray rest (convex pieces partitioning the hull); 147 colliders.
+    "distal_shell_under_pad": "rigid_piece_at_the_pad_friction_the_hull_above_the_covered_surfaces_deepest_point_along_"
+                              "its_mean_normal_inside_the_prism_over_its_outline_the_rest_gray_skin_pieces",
+    "collider_count": 147,
+    "friction_static_equals_dynamic": {"metal": 0.1, "gray_skin": 0.6, "pad": 0.8, "distal_shell_under_pad": 0.8},
+    "friction_combine": "average",
+    # Per contact point (PhysX); a pad / object contact carries 1-3 points (logs/analysis/hifi_hand_20261216). Final
+    # values, confirmed by the user 12-16.
+    "pad_compliant_stiffness_n_m": 2500.0,
+    "pad_compliant_damping_n_s_m": 50.0,
+    "min_torsional_patch_radius_m": 0.005,  # user 12-16 (was 3 mm)
+    "torsional_patch_radius_m": 0.0,
+    "torsional_patch_on": "hand_colliders_only",
+}
+
 
 # The official "floating" model is a fixed-base articulation whose palm moves
 # through three prismatic and three serial revolute virtual joints.
@@ -85,6 +109,9 @@ FLOATING_SHARPA_CFG = ArticulationCfg(
             collision_enabled=True,
             contact_offset=2.0e-4,
             rest_offset=-1.0e-4,
+            # The hand's torsional friction (user 12-15/16: a fixed 5 mm patch on every hand collider, nothing else)
+            # is authored on its hulls (scripts/functional_grasping/build_sharpa_hifi_colliders.py); applying it here
+            # would reach every collider of the articulation.
         ),
         articulation_props=sim_utils.ArticulationRootPropertiesCfg(
             enabled_self_collisions=True,

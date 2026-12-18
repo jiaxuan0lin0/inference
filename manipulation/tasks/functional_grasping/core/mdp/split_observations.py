@@ -5,9 +5,10 @@ actor's task head chooses the net drive and a private split head chooses how the
 share it (u_q = m_v + m_n, u_f = m_v - m_n); the head is trained only by a supervised ownership target.
 
 * ``hand_split`` (actor, real-readable): ``SharpaMITAction.split_state()`` - the PD offset p, the held feed-forward f, the
-  PD offsets of the command bounds and the feed-forward bound, in full increments. The analytic split and its
-  feasibility projection read all five, the split head's network only p and f (core/rl/split_head.HEAD_FEATURES, the
-  user 12-08); it is not fused into the trunk.
+  PD offsets of the command bounds and the feed-forward bound, in full increments; the command filter's two states and
+  the joint reading [rad]. The analytic split reads the first seven, the force heads f, the bound and the reading
+  (core/rl/model/d2.py), the split head's network only p and f (core/rl/split_head.HEAD_FEATURES, the user 12-08); it
+  is not fused into the trunk.
 * ``split_teacher`` (simulation truth, never an actor or critic input): per joint the summed Object + Table normal force
   [N] on the bodies distal to that joint (the links the joint moves; core/sensing/joint_contact_load.py). Only the
   teacher loss reads it, as the load label.
@@ -38,17 +39,19 @@ if TYPE_CHECKING:
 
 HAND_SPLIT_KEY = "hand_split"
 SPLIT_TEACHER_KEY = "split_teacher"
-HAND_SPLIT_FEATURES = ("p", "f", "p_lo", "p_hi", "f_max")
+HAND_SPLIT_FEATURES = ("p_increments", "f_increments", "p_lo_increments", "p_hi_increments", "f_max_increments",
+                       "filter_position_request", "filter_feedforward_request", "joint_reading_rad")
 HAND_SPLIT_DIM = len(HAND_SPLIT_FEATURES) * len(SHARPA_JOINT_NAMES)
 SPLIT_TEACHER_DIM = len(SHARPA_JOINT_NAMES)
 
 
 class HandSplitObservation(ManagerTermBase):
-    """(N, 5 x 22): ``SharpaMITAction.split_state()`` flattened feature-major (all joints' p, then f, p_lo, p_hi, f_max)."""
+    """(N, 8 x 22): ``SharpaMITAction.split_state()`` flattened feature-major (all joints' p, then f, p_lo, p_hi, f_max,
+    the two command-filter states, the joint reading)."""
 
     feature_dim = HAND_SPLIT_DIM
-    COLUMNS = tuple(f"{feature}_increments_{joint}" for feature in HAND_SPLIT_FEATURES for joint in SHARPA_JOINT_NAMES)
-    NORMALIZATION = "none_full_command_increments_bounded_inside_the_split_head"
+    COLUMNS = tuple(f"{feature}_{joint}" for feature in HAND_SPLIT_FEATURES for joint in SHARPA_JOINT_NAMES)
+    NORMALIZATION = "none_the_split_head_bounds_its_two_features_itself"
 
     def __init__(self, cfg: ObsTerm, env: ManagerBasedEnv) -> None:
         super().__init__(cfg, env)

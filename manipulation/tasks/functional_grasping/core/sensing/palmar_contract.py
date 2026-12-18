@@ -3,7 +3,8 @@
 """Simulator-independent identity of the reviewed whole-finger contact rule."""
 
 
-PALMAR_ANNOTATION_SHA256 = "8e3d4537d15729339be9c02bc6a8ba35bb57c6a9d5708abcf2e8170d7fd61da3"
+# 12-16: right_pinky_MC on the high-fidelity hulls, its labels transferred from the reviewed ones (user-approved).
+PALMAR_ANNOTATION_SHA256 = "c6a731246a34848b1009d31c3dd3760ef58e87d0afda8e24b0b6310619e33198"
 
 
 PALMAR_SOURCE_ANNOTATION_SHA256 = "c98c802719f772d7e3f3ce6dea062bc1e3ab437f90613ffb2abd39d3926628b5"
