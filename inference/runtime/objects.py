@@ -1,64 +1,57 @@
-"""The object's encoding rows from one mesh: the ``object_shape`` row and the point-token row of the hand-object
-geometry, computed once when the object is set (no catalog, no cache).
+"""An object's encoding from its mesh, computed once when the object is set: the surface cloud and normals the actor's
+hand-object attention reads, and the ``object_shape`` row.
 
-Training reads both from tables built offline per dataset object, from the dataset's recorded 2048-point FPS-ordered
-cloud at unit scale and the object's visual mesh: the shape table by the frozen v2 encoder (exp/hr-shape-20261109
-``shape/export.py`` + ``shape/policy_table.py``; this package's ``shape/``), the point-token table by
-scripts/functional_grasping/build_point_token_table.py. :meth:`ObjectEncoder.rows` runs those builders' steps on ONE
-cloud and mesh:
+* The cloud: 32768 area-uniform surface samples from a generator seeded by the shape dataset's seed and the mesh file's
+  stem, reduced to the 2048 farthest points from a start index of the same generator. The attention's coarser levels
+  are its first 256 and 32 points. Each point's normal is its nearest triangle's.
+* The shape row (30): the frozen v2 encoder's latent of the cloud over its radius, whitened (26), and the standardized
+  radius and axis extents (4), with the frozen file's statistics.
 
-* shape (30): radius = the cloud's largest distance from the frame origin, canonical = cloud / radius (float32), the
-  encoder's latent z (eval mode), the whitened feature ``(z - mean) @ projection`` (26) and the standardized metric size
-  ``(scale [radius, x, y, z extents] - size_mean) / size_std`` (4), with the frozen file's statistics;
-* point tokens: the unit cloud itself, each point's nearest visual triangle's winding normal (the builder's
-  ``unit_normals``, after its ``check_mesh``: the mesh must be closed, consistently wound, of positive volume) and the
-  three prefix trees (``point_tokens.build_trees``), registered at ``scale``.
-
-A new object has no recorded cloud: :func:`mesh_cloud` draws one from its mesh by the shape dataset's resampling rule
-(exp/hr-shape-20261109 ``shape/dataset.py``: 32768 area-uniform surface samples from the generator seeded by the
-dataset seed and the object's name, a start index from the same generator, 2048 farthest points, kept in float32). A
-dataset object's recorded cloud came from its upstream pipeline instead, so a mesh-drawn cloud is another sample of the
-same surface (tests/inference/test_object_encoding.py: the recorded cloud reproduces the training rows;
-inference/tools/compare_isaaclab.py reports the mesh-drawn cloud's deviation). The whitened shape feature (scale ~1)
-moves with the draw: on six training objects a mesh-drawn cloud's feature is within 0.10-0.28 of the recorded cloud's,
-the spread of eight differently seeded draws 0.11-0.30 per object (2026-12-08).
-
-The mesh is the object's frame: its vertices in metres in the frame whose pose the perception reports (the object pose
-of every reading). The training objects' frame origin is their axis-aligned bounding-box centre (100 of the training
-targets: median 0.1 mm, max 4.7 mm off), the point the lift target raises; a new mesh should follow it.
+The mesh is the object's frame: its vertices in metres in the frame whose pose the perception reports. It must be closed
+and consistently wound. The training objects' frame origin is their axis-aligned bounding-box centre, the point the lift
+target raises; a new mesh should follow it.
 """
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from manipulation.tasks.functional_grasping.shape.point_tokens import CLOUD_POINTS, build_trees
+from inference.core import farthest_points, surface_normals
 
 from .shape.encoder import ShapeEncoder
-from .shape.geometry import axis_extents, farthest_point_sample, normalize_shape, sample_surface, unit_radius
+from .shape.geometry import axis_extents, normalize_shape, sample_surface, unit_radius
+
+CLOUD_POINTS = 2048
 
 
 @dataclass(frozen=True)
 class ObjectRows:
-    """Encoding rows of registered objects (one row per object slot): ``shape_inputs`` (objects, 30) the actor's
-    ``object_shape`` rows; the point-token rows the snapshot kernel and the actor's attention read - ``points`` /
-    ``normals`` (objects, 2048, 3) unit scale, ``order`` (objects, 2336) int16, ``lower`` / ``upper`` (objects, 581,
-    3), ``scales`` (objects,)."""
+    """One object's encoding, float32: ``shape`` (30,), ``points`` (2048, 3) [m] and ``normals`` (2048, 3) in the
+    object's frame."""
 
-    shape_inputs: torch.Tensor
-    points: torch.Tensor
-    normals: torch.Tensor
-    order: torch.Tensor
-    lower: torch.Tensor
-    upper: torch.Tensor
-    scales: torch.Tensor
+    shape: np.ndarray
+    points: np.ndarray
+    normals: np.ndarray
 
-    def to(self, device: torch.device) -> ObjectRows:
-        return ObjectRows(*(getattr(self, f.name).to(device).contiguous() for f in fields(self)))
+    def arrays(self) -> dict[str, np.ndarray]:
+        """The core's object arrays (inference/core/core.h)."""
+        x, y, z = self.points.T
+        return {"cloud_x": x, "cloud_y": y, "cloud_z": z, "normals": self.normals, "shape": self.shape}
+
+
+def check_mesh(vertices: np.ndarray, faces: np.ndarray, name: str) -> None:
+    """Refuses a mesh that is not closed, consistently wound and of positive volume."""
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    _, inverse, counts = np.unique(np.sort(edges, axis=1), axis=0, return_inverse=True, return_counts=True)
+    direction = np.bincount(inverse.ravel(), weights=np.where(edges[:, 0] < edges[:, 1], 1, -1))
+    a, b, c = vertices[faces].transpose(1, 0, 2)
+    volume = np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6
+    if not (np.all(counts == 2) and np.all(direction == 0) and volume > 0):
+        raise ValueError(f"{name}: the visual mesh is not closed, consistently wound and positive.")
 
 
 def load_mesh(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
@@ -97,82 +90,52 @@ def load_mesh(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
         if extra_vertices:
             mesh = trimesh.Trimesh(np.vstack([mesh.vertices, extra_vertices]), faces, process=False)
     if len(pairs) or overused.any():
-        from scripts.functional_grasping.build_point_token_table import check_mesh
-
         check_mesh(mesh.vertices, mesh.faces, Path(path).stem)
     return np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.faces, dtype=np.int32)
 
 
 def mesh_cloud(vertices: np.ndarray, faces: np.ndarray, name: str, *, seed: int, pool: int) -> np.ndarray:
-    """(2048, 3) float32 FPS-ordered surface cloud of a mesh by the shape dataset's resampling rule (module docstring;
-    its generator ``default_rng([seed, first 8 bytes of sha256(name)])``)."""
+    """(2048, 3) float32 surface cloud of a mesh in farthest-point order (module docstring; the generator is
+    ``default_rng([seed, first 8 bytes of sha256(name)])``)."""
     rng = np.random.default_rng([seed, int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big")])
-    samples = sample_surface(vertices, faces, pool, rng)
-    start = int(rng.integers(pool))
-    index = farthest_point_sample(torch.as_tensor(samples[None], dtype=torch.float32), CLOUD_POINTS,
-                                  torch.as_tensor([start]))[0].numpy()
-    return samples[index].astype(np.float32)
+    samples = sample_surface(vertices, faces, pool, rng).astype(np.float32)
+    return samples[farthest_points(samples, CLOUD_POINTS, int(rng.integers(pool)))]
 
 
 class ObjectEncoder:
-    """The frozen v2 shape encoder file's network and statistics (the file the training's shape table was built with,
-    its provenance's ``frozen_file``), on the CPU (its pure-PyTorch furthest-point
-    sampling; the table was exported on CUDA with ``pointnet2_ops``, which picks the same points up to float32
-    near-ties)."""
+    """The frozen v2 shape encoder file's network and statistics, on the CPU."""
 
     def __init__(self, frozen_path: str | Path) -> None:
         frozen = torch.load(Path(frozen_path), map_location="cpu", weights_only=False)
         model = frozen["model"]
-        self.encoder = ShapeEncoder(latent_dim=int(model["latent_dim"]), ball_radii=tuple(model["ball_radii"]),
-                                    fps_backend="torch")
+        self.encoder = ShapeEncoder(latent_dim=int(model["latent_dim"]), ball_radii=tuple(model["ball_radii"]))
         self.encoder.load_state_dict(frozen["encoder"])
         self.encoder.eval()
-        self.mean = torch.as_tensor(frozen["whitening"]["mean"], dtype=torch.float64)
-        self.projection = torch.as_tensor(frozen["whitening"]["projection"], dtype=torch.float64)
-        self.size_mean = torch.as_tensor(frozen["size"]["mean"], dtype=torch.float64)
-        self.size_std = torch.as_tensor(frozen["size"]["std"], dtype=torch.float64)
+        array = lambda value: np.asarray(value, dtype=np.float64)  # noqa: E731
+        self.mean, self.projection = array(frozen["whitening"]["mean"]), array(frozen["whitening"]["projection"])
+        self.size_mean, self.size_std = array(frozen["size"]["mean"]), array(frozen["size"]["std"])
         config = frozen["dataset"]["config"]
         self.seed, self.pool = int(config["seed"]), int(config["resample_pool"])
 
-    @torch.no_grad()
-    def shape_inputs(self, cloud: np.ndarray, scale: float) -> torch.Tensor:
-        """(1, 30) the ``object_shape`` row of a unit-scale cloud (2048, 3) registered at ``scale``."""
+    @torch.inference_mode()
+    def shape_row(self, cloud: np.ndarray) -> np.ndarray:
+        """(30,) the ``object_shape`` row of a metric cloud (2048, 3)."""
         radius = unit_radius(cloud)
-        canonical = torch.as_tensor(normalize_shape(cloud, radius).astype(np.float32))[None]
-        latent = self.encoder(canonical).double()
-        feature = (latent - self.mean) @ self.projection
-        size_unit = torch.as_tensor(np.concatenate(([radius], axis_extents(cloud))), dtype=torch.float64)[None]
-        size = (torch.as_tensor([float(scale)], dtype=torch.float64)[:, None] * size_unit - self.size_mean) \
-            / self.size_std
-        return torch.cat((feature.float().double(), size), dim=1).float()
+        canonical = torch.from_numpy(normalize_shape(cloud, radius).astype(np.float32))[None]
+        latent = self.encoder(canonical)[0].double().numpy()
+        size = (np.concatenate(([radius], axis_extents(cloud))) - self.size_mean) / self.size_std
+        return np.concatenate(((latent - self.mean) @ self.projection, size)).astype(np.float32)
 
-    def rows(self, cloud: np.ndarray, vertices: np.ndarray, faces: np.ndarray, scale: float, name: str) -> ObjectRows:
-        """One object's rows from its unit-scale cloud (2048, 3) float32 and visual mesh (unit scale), registered at
-        ``scale`` (the metric object is unit x scale)."""
-        from scripts.functional_grasping.build_point_token_table import check_mesh, unit_normals
-
-        cloud = np.asarray(cloud, dtype=np.float32)
-        vertices = np.asarray(vertices, dtype=np.float64)
-        faces = np.asarray(faces, dtype=np.int32)
+    def rows(self, cloud: np.ndarray, vertices: np.ndarray, faces: np.ndarray, name: str) -> ObjectRows:
+        """An object's rows from its metric cloud and mesh."""
         check_mesh(vertices, faces, name)
-        normals, _ = unit_normals(cloud, vertices.astype(np.float32), faces)
-        order, lower, upper = build_trees(cloud)
-        return ObjectRows(
-            shape_inputs=self.shape_inputs(cloud, scale),
-            points=torch.as_tensor(cloud)[None].contiguous(),
-            normals=torch.as_tensor(normals.astype(np.float32))[None].contiguous(),
-            order=torch.as_tensor(order.astype(np.int16))[None].contiguous(),
-            lower=torch.as_tensor(lower, dtype=torch.float32)[None].contiguous(),
-            upper=torch.as_tensor(upper, dtype=torch.float32)[None].contiguous(),
-            scales=torch.as_tensor([float(scale)], dtype=torch.float32))
+        return ObjectRows(self.shape_row(cloud), cloud, surface_normals(cloud, vertices, faces))
 
     def mesh_rows(self, path: str | Path) -> ObjectRows:
-        """The rows of the metric mesh file ``path`` (scale 1): its cloud drawn by :func:`mesh_cloud`, named by the
-        file's stem."""
+        """The rows of the metric mesh file ``path``."""
         name = Path(path).stem
         vertices, faces = load_mesh(path)
-        cloud = mesh_cloud(vertices, faces, name, seed=self.seed, pool=self.pool)
-        return self.rows(cloud, vertices, faces, 1.0, name)
+        return self.rows(mesh_cloud(vertices, faces, name, seed=self.seed, pool=self.pool), vertices, faces, name)
 
 
-__all__ = ["ObjectEncoder", "ObjectRows", "load_mesh", "mesh_cloud"]
+__all__ = ["ObjectEncoder", "ObjectRows", "check_mesh", "load_mesh", "mesh_cloud"]

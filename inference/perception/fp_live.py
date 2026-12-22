@@ -28,6 +28,7 @@ for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
 import argparse
+from collections import deque
 import glob
 import threading
 import time
@@ -35,6 +36,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from inference.core import Rectifier
 
 from .pose_fusion import CameraNoise, PoseEstimate, PoseFusion, PoseFusionConfig
 
@@ -48,6 +51,10 @@ class Frame:
     stamp: float
     """Capture time, Unix [s]."""
     index: int
+    received: float = float("nan")
+    """When the camera's frame reached this PC, Unix [s]."""
+    depth_stamp: float = float("nan")
+    """The depth image's own capture time, Unix [s]."""
 
 
 class ReplaySource:
@@ -86,68 +93,197 @@ class ReplaySource:
         return Frame(color, depth, time.time(), index)
 
 
+class FramePairs:
+    """The newest depth frame with the color frame nearest to it in time, handed out once.
+
+    The camera's two sensors deliver on their own threads (:meth:`add_color`, :meth:`add_depth`). A depth frame that is not
+    taken before the next one arrives is dropped. A pair is ready as soon as a color frame within ``tolerance_s`` of the
+    depth frame has arrived (librealsense's own pairing rule: half a depth period)."""
+
+    def __init__(self, tolerance_s: float):
+        self.tolerance_s = tolerance_s
+        self.changed = threading.Condition()
+        self.colors: deque[tuple[float, object]] = deque(maxlen=4)
+        self.depth: tuple[float, object] | None = None
+
+    def add_color(self, stamp: float, frame) -> None:
+        with self.changed:
+            self.colors.append((stamp, frame))
+            self.changed.notify_all()
+
+    def add_depth(self, stamp: float, frame) -> None:
+        with self.changed:
+            self.depth = stamp, frame
+            self.changed.notify_all()
+
+    def _pair(self):
+        if self.depth is None or not self.colors:
+            return None
+        color = min(self.colors, key=lambda item: abs(item[0] - self.depth[0]))
+        return (*color, *self.depth) if abs(color[0] - self.depth[0]) <= self.tolerance_s else None
+
+    def take(self, timeout_s: float):
+        """(color stamp, color frame, depth stamp, depth frame); None when no pair came within ``timeout_s``."""
+        with self.changed:
+            pair = self.changed.wait_for(self._pair, timeout_s)
+            self.depth = None
+            return pair
+
+
+def _profile(rs, sensor, stream, size, fmt, fps):
+    """The sensor's stream profile of this size, format and rate."""
+    rates = set()
+    for profile in sensor.get_stream_profiles():
+        if profile.stream_type() != stream or profile.format() != fmt:
+            continue
+        video = profile.as_video_stream_profile()
+        if (video.width(), video.height()) == tuple(size):
+            rates.add(profile.fps())
+            if profile.fps() == fps:
+                return video
+    raise RuntimeError(f"The camera has no {stream} at {size[0]}x{size[1]} and {fps} fps (rates: {sorted(rates)})")
+
+
 class L515Source:
-    """Rectified color plus aligned metric depth and a matching pinhole K from one L515."""
+    """Live frames of one L515: color undistorted, depth aligned to it, the color frame's capture time.
+
+    Both sensors stream straight into :class:`FramePairs`, without librealsense's pipeline and its synchronizer. A thread
+    of its own rectifies each pair (inference.core.Rectifier, which releases the interpreter lock) and keeps the newest one,
+    while the caller tracks the one before. The depth is measured along the color camera's axis, the frame T_base_camera
+    is calibrated for; librealsense's own alignment keeps the depth lens's value, off by the lenses' distance along the axis.
+
+    ``color_fps`` 60 beside the 30 Hz depth: the color frame nearest to a depth frame has then usually arrived before it.
+    ``python -m inference.perception.l515_latency`` measures both rates on this machine."""
 
     def __init__(
         self, serial: str = "", fps: int = 30, color_size=(960, 540), depth_size=(640, 480),
-        *, depth_preset: str | None = None, require_capture_time: bool = False,
+        *, color_fps: int = 30, depth_preset: str | None = None, require_capture_time: bool = False,
     ):
         import cv2
         import pyrealsense2 as rs
 
-        preset = None if depth_preset is None else {
-            "short-range": rs.l500_visual_preset.short_range,
-            "max-range": rs.l500_visual_preset.max_range,
-        }[depth_preset]
-        self.cv2 = cv2
         self.rs = rs
         self.require_capture_time = require_capture_time
-        config = rs.config()
-        if serial:
-            config.enable_device(serial)
-        config.enable_stream(rs.stream.color, *color_size, rs.format.rgb8, fps)
-        config.enable_stream(rs.stream.depth, *depth_size, rs.format.z16, fps)
-        self.pipeline = rs.pipeline()
-        profile = self.pipeline.start(config)
-        try:
-            device = profile.get_device()
-            depth_sensor = device.first_depth_sensor()
-            if preset is not None:
-                # The L515 stores depth settings per resolution. Apply them to the active stream.
-                depth_sensor.set_option(rs.option.visual_preset, float(preset))
-                minimum_mm = depth_sensor.get_option(rs.option.min_distance)
-                print(f"L515 {depth_preset} preset | firmware minimum depth {minimum_mm:g} mm", flush=True)
-            for sensor in device.query_sensors():
-                if sensor.supports(rs.option.global_time_enabled):
-                    sensor.set_option(rs.option.global_time_enabled, 1)
-            self.depth_scale = depth_sensor.get_depth_scale()
-            intrinsics = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
-            self.K = np.array([[intrinsics.fx, 0, intrinsics.ppx], [0, intrinsics.fy, intrinsics.ppy], [0, 0, 1]])
-            self.maps = cv2.initUndistortRectifyMap(
-                self.K, np.asarray(intrinsics.coeffs), None, self.K, color_size, cv2.CV_32FC1,
-            )
-            self.align = rs.align(rs.stream.color)
-        except Exception:
-            self.pipeline.stop()
-            raise
+        self.context = rs.context()
+        devices = [device for device in self.context.query_devices()
+                   if not serial or device.get_info(rs.camera_info.serial_number) == serial]
+        if not devices:
+            raise RuntimeError(f"No RealSense camera {serial or ''} is connected")
+        self.device = devices[0]
+        depth_sensor = self.device.first_depth_sensor()
+        color_sensor = next(sensor for sensor in self.device.query_sensors()
+                            if any(profile.stream_type() == rs.stream.color for profile in sensor.get_stream_profiles()))
+        depth_stream = _profile(rs, depth_sensor, rs.stream.depth, depth_size, rs.format.z16, fps)
+        color_stream = _profile(rs, color_sensor, rs.stream.color, color_size, rs.format.rgb8, color_fps)
+        for sensor in (depth_sensor, color_sensor):
+            if sensor.supports(rs.option.global_time_enabled):
+                sensor.set_option(rs.option.global_time_enabled, 1)
+        self.depth_scale = depth_sensor.get_depth_scale()
+        intrinsics, lens = color_stream.get_intrinsics(), depth_stream.get_intrinsics()
+        if any(lens.coeffs):
+            raise RuntimeError(f"The depth stream has lens distortion {lens.coeffs}: L515Source expects none")
+        # The factory calibration between the two lenses (librealsense stores the rotation by columns).
+        between = depth_stream.get_extrinsics_to(color_stream)
+        self.K = np.array([[intrinsics.fx, 0, intrinsics.ppx], [0, intrinsics.fy, intrinsics.ppy], [0, 0, 1]])
+        self.rectify = Rectifier(
+            depth_size=(lens.width, lens.height), size=(intrinsics.width, intrinsics.height),
+            depth_K=(lens.fx, lens.fy, lens.ppx, lens.ppy), rotation=np.reshape(between.rotation, (3, 3)).T,
+            translation=between.translation, K=self.K, depth_unit=self.depth_scale,
+            maps=cv2.initUndistortRectifyMap(
+                self.K, np.asarray(intrinsics.coeffs), None, self.K, color_size, cv2.CV_32FC1),
+        )
+        print("L515 depth lens in the color frame [mm]: "
+              + ", ".join(f"{1e3 * value:.1f}" for value in between.translation), flush=True)
+        self.pairs = FramePairs(0.5 / fps)
+        # Each sensor's last frames: their age on arrival at this process [s].
+        self.arrival_age_s = {"color": deque(maxlen=600), "depth": deque(maxlen=600)}
         self.domain_checked = False
         self.last_stamp = float("-inf")
+        self.changed = threading.Condition()
+        self.frame: Frame | None = None
+        self.failure: Exception | None = None
+        self.stopping = False
+        self.sensors = []
+        try:
+            for sensor, stream, name, add in ((depth_sensor, depth_stream, "depth", self.pairs.add_depth),
+                                              (color_sensor, color_stream, "color", self.pairs.add_color)):
+                sensor.open(stream)
+                self.sensors.append(sensor)
+                sensor.start(self._receiver(name, add))
+            if depth_preset is not None:
+                # The L515 stores depth settings per resolution. Apply them to the active stream.
+                preset = {"short-range": rs.l500_visual_preset.short_range,
+                          "max-range": rs.l500_visual_preset.max_range}[depth_preset]
+                depth_sensor.set_option(rs.option.visual_preset, float(preset))
+                print(f"L515 {depth_preset} preset | firmware minimum depth "
+                      f"{depth_sensor.get_option(rs.option.min_distance):g} mm", flush=True)
+        except Exception:
+            self._stop_sensors()
+            raise
+        self.thread = threading.Thread(target=self._capture, name="l515-capture", daemon=True)
+        self.thread.start()
+
+    def _receiver(self, name: str, add):
+        """The sensor's callback: the frame with its capture time (the arrival time without a global clock)."""
+        ages, global_time = self.arrival_age_s[name], self.rs.timestamp_domain.global_time
+
+        def receive(frame) -> None:
+            now = time.time()
+            frame.keep()
+            stamp = frame.get_timestamp() * 1e-3 if frame.get_frame_timestamp_domain() == global_time else now
+            ages.append(now - stamp)
+            add(stamp, (frame, now))
+
+        return receive
+
+    def _capture(self) -> None:
+        try:
+            while not self.stopping:
+                frame = self._read()
+                with self.changed:
+                    self.frame = frame
+                    self.changed.notify_all()
+        except Exception as error:  # noqa: BLE001 - handed to the caller of newest()
+            with self.changed:
+                self.failure = error
+                self.changed.notify_all()
 
     def newest(self) -> Frame:
+        """The newest frame not returned yet; blocks until there is one. Raises what stopped the camera."""
+        with self.changed:
+            while self.frame is None and self.failure is None:
+                self.changed.wait()
+            if self.frame is None:
+                raise self.failure
+            frame, self.frame = self.frame, None
+            return frame
+
+    def _stop_sensors(self) -> None:
+        for sensor in self.sensors:
+            try:
+                sensor.stop()
+            except RuntimeError:
+                pass
+            sensor.close()
+        self.sensors = []
+
+    def close(self) -> None:
+        self.stopping = True
+        if threading.current_thread() is not self.thread:
+            self.thread.join(timeout=6.0)
+        self._stop_sensors()
+
+    def _read(self) -> Frame:
         sync_deadline = time.monotonic() + 5.0
         while True:
-            frames = self.pipeline.wait_for_frames()
-            while more := self.pipeline.poll_for_frames():
-                frames = more
-            received_at = time.time()
-            color_frame = frames.get_color_frame()
-            if not color_frame:
-                raise RuntimeError("RealSense did not return a color frame")
+            pair = self.pairs.take(5.0)
+            if pair is None:
+                raise RuntimeError("No color and depth frame arrived from the L515 within 5 s")
+            stamp, (color_frame, color_at), depth_stamp, (depth_frame, depth_at) = pair
+            received = max(color_at, depth_at)
             global_time = color_frame.get_frame_timestamp_domain() == self.rs.timestamp_domain.global_time
-            stamp = color_frame.get_timestamp() * 1e-3 if global_time else received_at
             if not self.require_capture_time or (
-                global_time and 0.0 <= received_at - stamp <= 1.0 and stamp > self.last_stamp
+                global_time and 0.0 <= received - stamp <= 1.0 and stamp > self.last_stamp
             ):
                 break
             # Librealsense's hardware clock fit can briefly put capture times in the future at startup.
@@ -157,15 +293,9 @@ class L515Source:
             if not global_time:
                 print("WARNING: frame timestamps use host receipt time", flush=True)
             self.domain_checked = True
-        aligned = self.align.process(frames)
-        color_frame, depth_frame = aligned.get_color_frame(), aligned.get_depth_frame()
-        if not color_frame or not depth_frame:
-            raise RuntimeError("RealSense did not return aligned color and depth")
-        color = self.cv2.remap(np.asanyarray(color_frame.get_data()), *self.maps, self.cv2.INTER_LINEAR)
-        depth = self.cv2.remap(np.asanyarray(depth_frame.get_data()), *self.maps, self.cv2.INTER_NEAREST)
-        depth = depth.astype(np.float32) * self.depth_scale
+        color, depth = self.rectify(np.asanyarray(color_frame.get_data()), np.asanyarray(depth_frame.get_data()))
         self.last_stamp = stamp
-        return Frame(color, depth, stamp, color_frame.get_frame_number())
+        return Frame(color, depth, stamp, color_frame.get_frame_number(), received, depth_stamp)
 
     def box_mask(self, frame: Frame) -> np.ndarray:
         """A registration mask from a box drawn on the frame (OpenCV window; WSLg shows it)."""
@@ -224,6 +354,8 @@ def main() -> None:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--replay", help="a recorded sequence directory (rgb/, depth/, masks/, cam_K.txt)")
     source.add_argument("--l515", action="store_true")
+    parser.add_argument("--l515-color-fps", type=int, choices=(30, 60), default=30,
+                        help="L515 color rate; inference.perception.l515_latency measures which one arrives earlier")
     parser.add_argument("--serial", default="")
     parser.add_argument("--mesh", required=True, help="the object mesh [m]; its frame is the object frame")
     parser.add_argument("--calibration", help="T_base_camera YAML (l515_camera README); default: the camera frame")
@@ -238,9 +370,11 @@ def main() -> None:
     parser.add_argument("--duration-s", type=float, default=0.0, help="stop after this long (0: run until Ctrl-C)")
     args = parser.parse_args()
 
-    from foundationpose_tensorrt import FoundationPoseWrapper, FoundationPoseWrapperConfig
+    from foundationpose_tensorrt import FoundationPoseWrapperConfig
 
-    camera = ReplaySource(args.replay) if args.replay else L515Source(args.serial)
+    from .refiner import Tracker
+
+    camera = ReplaySource(args.replay) if args.replay else L515Source(args.serial, color_fps=args.l515_color_fps)
     T_base_camera = load_calibration(args.calibration)
     fusion = PoseFusion(PoseFusionConfig(cameras={args.camera_id: CameraNoise()}))
     socket = None
@@ -254,11 +388,11 @@ def main() -> None:
         socket.connect(f"tcp://{args.policy_host}:{p.STATE_PORT}")
 
     # Engines: weights/tensorrt/{refiner,scorer}_cs<chunk>.plan of the FoundationPose-TensorRT checkout.
-    estimator = FoundationPoseWrapper(cfg=FoundationPoseWrapperConfig(
+    estimator = Tracker(cfg=FoundationPoseWrapperConfig(
         downsample_width=args.downsample_width or None, est_refine_iter=args.est_refine_iter,
         track_refine_iter=args.track_refine_iter, chunk_size=args.chunk_size))
     estimator.set_camera_intrinsics(camera.K)
-    mesh = FoundationPoseWrapper.load_mesh(args.mesh)
+    mesh = Tracker.load_mesh(args.mesh)
 
     first = camera.newest()
     mask = camera.mask() if args.replay else camera.box_mask(first)
@@ -303,6 +437,9 @@ def main() -> None:
                 last_report = time.monotonic()
     except KeyboardInterrupt:
         pass
+    finally:
+        if args.l515:
+            camera.close()
     print(stats.report("final: "), flush=True)
 
 

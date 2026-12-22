@@ -1,16 +1,7 @@
-"""Cloud normalization, size descriptor and surface sampling of the shape encoder's inputs.
-
-Copied unchanged from exp/hr-shape-20261109 (460870906) ``shape/geometry.py`` (the functions the object encoding uses:
-the frozen table's radius, extents and normalization, and the shape dataset's mesh resampling)."""
+"""Cloud normalization, size descriptor and surface sampling of the shape encoder's inputs."""
 from __future__ import annotations
 
 import numpy as np
-import torch
-from torch import Tensor
-
-SHAPE_CLOUD_POINTS = 2048
-"""Points per encoder input cloud, the same count as the policy's object cloud."""
-
 
 def unit_radius(points: np.ndarray) -> float:
     """Largest distance of a cloud's points from the object-frame origin (the normalization radius).
@@ -57,31 +48,4 @@ def sample_surface(vertices: np.ndarray, faces: np.ndarray, count: int, rng: np.
     return (1.0 - r1) * a[face] + r1 * (1.0 - r2) * b[face] + r1 * r2 * c[face]
 
 
-def farthest_point_sample(points: Tensor, count: int, start: Tensor) -> Tensor:
-    """Farthest-point sampling indices for a batch of clouds.
-
-    Args:
-        points: Clouds, shape (B, N, 3).
-        count: Number of points to keep (<= N).
-        start: First index per cloud, shape (B,).
-
-    Returns:
-        Indices into each cloud, shape (B, count), in farthest-point order.
-    """
-    batch, size, _ = points.shape
-    if not 0 < count <= size:
-        raise ValueError("count must be within the cloud size.")
-    rows = torch.arange(batch, device=points.device)
-    indices = torch.empty(batch, count, dtype=torch.long, device=points.device)
-    distance = torch.full((batch, size), float("inf"), dtype=points.dtype, device=points.device)
-    current = start.to(device=points.device, dtype=torch.long)
-    for i in range(count):
-        indices[:, i] = current
-        last = points[rows, current]
-        distance = torch.minimum(distance, (points - last[:, None]).square().sum(-1))
-        current = distance.argmax(dim=1)
-    return indices
-
-
-__all__ = ["SHAPE_CLOUD_POINTS", "axis_extents", "farthest_point_sample", "normalize_shape", "sample_surface",
-           "unit_radius"]
+__all__ = ["axis_extents", "normalize_shape", "sample_surface", "unit_radius"]

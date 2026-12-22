@@ -2,7 +2,7 @@
 
 Every pose and position is in the FR3 base frame (link0: the frame the arm's joint chain starts from; z up), metres and
 quaternions ``(x, y, z, w)``. Joint vectors are in the FR3 joint order (``fr3_joint1`` .. ``fr3_joint7``) and the
-Sharpa order ``manipulation.robots.SHARPA_JOINT_NAMES``.
+Sharpa order ``robot.HAND_JOINT_NAMES``.
 """
 from __future__ import annotations
 

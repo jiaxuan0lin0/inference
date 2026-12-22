@@ -169,7 +169,7 @@ def build_scene(fr3: Path, mesh: trimesh.Trimesh | None, pose: np.ndarray | None
     spec = xml_spec(fr3)
     hand = xml_spec(HAND_XML)
     for key in list(spec.keys):
-        key.delete()
+        spec.delete(key)
 
     geometry = settings["common"]["geometry"]
     rotation = geometry["mount_rotation_flange_to_palm"]
@@ -206,10 +206,9 @@ def build_scene(fr3: Path, mesh: trimesh.Trimesh | None, pose: np.ndarray | None
     for name, armature in zip(fingers["joint_names"], settings["sim_only"]["sharpa"]["armature_kg_m2"], strict=True):
         joint = spec.joint(name)
         joint.armature = armature
-        joint.damping = 0.0
+        joint.damping = np.zeros(3)
     spec.option.timestep = 1.0 / (60 * SUBSTEPS)
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
-    spec.option.enableflags |= int(mujoco.mjtEnableBit.mjENBL_MULTICCD)
 
     geom = mujoco.mjtGeom
     spec.worldbody.add_light(pos=[0.4, -0.45, 1.25], dir=[0, 0.35, -1])
@@ -383,13 +382,10 @@ def read_sim(data, q_indices, dq_indices):
 
 
 def start_policy(args, data, q_indices, dq_indices, pose):
-    import torch
-
     from inference.runtime import TaskSpec
     from inference.zmq_io.policy_server import load_config, make_runtime
 
     _, policy = load_config(args.policy_config)
-    torch.set_num_threads(int(policy.get("torch_threads", 1)))
     runtime = make_runtime(policy, hold=False)
     runtime.set_object(str(args.policy_mesh or args.mesh))
     if args.grasp_targets is not None:

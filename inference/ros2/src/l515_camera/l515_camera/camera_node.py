@@ -4,9 +4,9 @@ and the static TF of the calibrated camera, in the formats Isaac ROS FoundationP
 Topics, relative to the node's namespace (``/camera_i``): ``color/image``, ``color/camera_info``,
 ``aligned_depth/image``; all three share the frame's stamp and ``frame_id`` (the color optical frame).
 
-Images: librealsense aligns the depth to the color stream (``rs.align``: each depth return reprojected into the color
-camera with its intrinsics and distortion), then both are undistorted with the color intrinsics (the depth by nearest
-neighbour, so no depth is interpolated across an edge); the published camera_info is the pinhole K with zero
+Images: ``inference.core.Rectifier`` undistorts the color image and draws each depth return into it with the factory
+calibration between the two lenses (no depth is interpolated across an edge). The depth is measured along the color
+camera's axis, the frame ``T_base_camera`` is calibrated for. The published camera_info is the pinhole K with zero
 distortion.
 
 Time: the stamp is the color frame's capture time on the host clock, which ROS time uses (the system clock).
@@ -35,6 +35,8 @@ from rclpy.node import Node
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import StaticTransformBroadcaster
+
+from inference.core import Rectifier
 
 
 class CameraNode(Node):
@@ -85,12 +87,25 @@ class CameraNode(Node):
                 f"camera {serial}: color frames stamped in {domain}, not global time (README: the RSUSB backend)"
             )
         # The L515 color model is Brown-Conrady, whose coefficients are OpenCV's (k1, k2, p1, p2, k3).
-        intrinsics = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+        color_stream, depth_stream = (profile.get_stream(kind).as_video_stream_profile()
+                                      for kind in (rs.stream.color, rs.stream.depth))
+        intrinsics, lens = color_stream.get_intrinsics(), depth_stream.get_intrinsics()
+        if any(lens.coeffs):
+            raise RuntimeError(f"camera {serial}: the depth stream has lens distortion {lens.coeffs}")
+        between = depth_stream.get_extrinsics_to(color_stream)  # the rotation is stored by columns
         self.K = np.array([[intrinsics.fx, 0.0, intrinsics.ppx], [0.0, intrinsics.fy, intrinsics.ppy], [0.0, 0.0, 1.0]])
-        self.maps = cv2.initUndistortRectifyMap(
-            self.K, np.array(intrinsics.coeffs), None, self.K, color_size, cv2.CV_32FC1
+        self.rectify = Rectifier(
+            depth_size=(lens.width, lens.height),
+            size=color_size,
+            depth_K=(lens.fx, lens.fy, lens.ppx, lens.ppy),
+            rotation=np.reshape(between.rotation, (3, 3)).T,
+            translation=between.translation,
+            K=self.K,
+            maps=cv2.initUndistortRectifyMap(
+                self.K, np.array(intrinsics.coeffs), None, self.K, color_size, cv2.CV_32FC1
+            ),
+            depth_unit=profile.get_device().first_depth_sensor().get_depth_scale(),
         )
-        self.align = rs.align(rs.stream.color)
         self.info = CameraInfo(
             width=color_size[0],
             height=color_size[1],
@@ -109,13 +124,11 @@ class CameraNode(Node):
 
     def stream(self) -> None:
         while self.running and rclpy.ok():
-            frames = self.align.process(self.pipeline.wait_for_frames())
+            frames = self.pipeline.wait_for_frames()
             color, depth = frames.get_color_frame(), frames.get_depth_frame()
             nanoseconds = round(color.get_timestamp() * 1e6)
             stamp = rclpy.time.Time(nanoseconds=nanoseconds).to_msg()
-            rgb = cv2.remap(np.asanyarray(color.get_data()), *self.maps, cv2.INTER_LINEAR)
-            depth_m = np.asanyarray(depth.get_data()).astype(np.float32) * depth.get_units()
-            depth_m = cv2.remap(depth_m, *self.maps, cv2.INTER_NEAREST)
+            rgb, depth_m = self.rectify(np.asanyarray(color.get_data()), np.asanyarray(depth.get_data()))
             self.publish(stamp, rgb, depth_m)
 
     def publish(self, stamp, rgb: np.ndarray, depth_m: np.ndarray) -> None:

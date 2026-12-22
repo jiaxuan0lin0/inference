@@ -8,17 +8,19 @@ with its source ``path:line``. The YAML's ``sources`` names each value's origin 
 trained commit (the checkpoint's latest provenance event) and the files among the code sources that differ between it
 and this tree (none: the code values are the trained ones).
 
-The hand's per-joint MIT gains, armature, joint friction and joint speed cap are the MIT USD's (``IdealPDActuatorCfg``
-with ``stiffness=None``, robots/fr3_sharpa_cfg.py), read from the robot asset's text layers in strength order (the root
-layer, its sublayers, then its references and payloads; the first opinion wins; binary layers are not read). USD
-angular drives are per degree, the values here per radian. The FR3 flange load is the real robot's: its adapter's
+The hand's per-joint MIT gains are the asset's Newton actuators' (``NewtonActuator`` prims; ``IdealPDActuatorCfg`` with
+``stiffness=None``, robots/fr3_sharpa_cfg.py), its armature, joint friction, passive damping and joint speed cap the
+joint prims' ``newton:*`` attributes, read from the robot asset's text layers in strength order (the root layer, its
+sublayers, then its references and payloads; the first opinion wins; binary layers are not read). The passive damping
+and the speed cap are per degree in the asset, the values here per radian. The FR3 flange load is the real robot's: its adapter's
 installed mass properties (``REAL_ADAPTER``, with the fasteners the trained adapter file leaves out) plus the deployment
 URDF's hand links at the open home pose placed by the recorded mount transform.
 
 ``provenance.checkpoint`` names the checkpoint by its run and file (``<run>/<file>``: the directory above ``runs/`` of a
 training run's checkpoint, else the file's directory), not by a local path.
 
-Run on a compute node (the training code imports Isaac Lab modules)::
+Run on a compute node in the checkpoint's code line: ``manipulation/`` of the trained commit (it imports Isaac Lab
+modules)::
 
     python -m inference.tools.export_robot_settings CHECKPOINT [--out inference]
 """
@@ -33,17 +35,17 @@ import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 import numpy as np
+import torch
 import yaml
 
 from manipulation import sharpa_hand
 from manipulation.controllers import fr3_joint_delta, sharpa_mit
 from manipulation.robots import fr3_sharpa_cfg, fr3_sharpa_geometry, sharpa_kinematics
 from manipulation.robots.sharpa_common import PROJECT_ROOT
-from manipulation.tasks.functional_grasping.core.control import actions as hand_actions
 from manipulation.tasks.functional_grasping.core.control import arm_actions
 from manipulation.tasks.functional_grasping.core.mdp import reference_patches
 
-from inference.runtime.checkpoint import CheckpointConstants, read_checkpoint
+from inference.runtime.checkpoint import CheckpointConstants
 
 # Vendor values (not training code): the Sharpa firmware v3.0.11 right-hand JointConfig mit_params (identical since
 # v2.0.0; torque_source CURRENT everywhere) and the W01 manual 2.4.6's recommended Kp range (outside it the vendor warns
@@ -95,12 +97,14 @@ _LAYER = re.compile(r"@([^@]+\.usda)@")
 _PRIM = re.compile(r'^\s*(?:over|def)\s+(?:\w+\s+)?"([^"]+)"')
 _FIRST_PRIM = re.compile(r"^\s*(?:over|def)\b", re.MULTILINE)
 _FLOAT = re.compile(r"^\s*(?:custom\s+)?(?:uniform\s+)?float\s+([\w:]+)\s*=\s*([-+0-9.eE]+)\s*$")
+USD_ACTUATOR_SUFFIX = "_actuator"  # the NewtonActuator prim of joint X is X_actuator
 USD_HAND_ATTRIBUTES = {
-    "drive:angular:physics:stiffness": "stiffness_per_deg",
-    "drive:angular:physics:damping": "damping_per_deg",
-    "physxJoint:armature": "armature",
-    "physxJoint:jointFriction": "joint_friction",
-    "physxJoint:maxJointVelocity": "max_velocity_deg_s",
+    "newton:kp": "kp",
+    "newton:kd": "kd",
+    "newton:armature": "armature",
+    "newton:friction": "joint_friction",
+    "newton:damping": "passive_damping_per_deg",
+    "newton:velocityLimit": "max_velocity_deg_s",
 }
 
 
@@ -145,7 +149,7 @@ def text_layers(root) -> list[Path]:
 
 def usd_joint_attributes(root, joint_names) -> dict[str, dict[str, tuple[float, str]]]:
     """Per joint: attribute key (USD_HAND_ATTRIBUTES' values) -> (value, ``code:<layer>:<line>``), the strongest text
-    opinion of the joint prim's own attribute."""
+    opinion of the joint prim's (or its Newton actuator prim's) own attribute."""
     found: dict[str, dict[str, tuple[float, str]]] = {name: {} for name in joint_names}
     for layer in text_layers(root):
         scopes: list[str | None] = []
@@ -153,7 +157,7 @@ def usd_joint_attributes(root, joint_names) -> dict[str, dict[str, tuple[float, 
         for number, line in enumerate(layer.read_text().splitlines(), 1):
             prim = _PRIM.match(line)
             if prim:
-                pending = prim.group(1)
+                pending = prim.group(1).removesuffix(USD_ACTUATOR_SUFFIX)
             # A prim's body opens on its own line (or its declaration's); every other brace is a dictionary's.
             for index in range(line.count("{")):
                 opens_prim = index == 0 and (line.strip() == "{" or prim is not None)
@@ -216,10 +220,12 @@ def checkpoint_name(checkpoint) -> str:
 
 
 def differing_files(commit: str, paths) -> list[str]:
-    """The ``paths`` whose content in this tree differs from ``commit``'s."""
-    result = subprocess.run(["git", "-C", str(PROJECT_ROOT), "diff", "--name-only", commit, "--", *sorted(paths)],
-                            check=True, capture_output=True, text=True)
-    return result.stdout.split()
+    """The ``paths`` whose content in this tree differs from ``commit``'s, whether or not this tree tracks them. The hand
+    vendor's files (assets/sharpa_wave) are left out: the training commits link them and record no content."""
+    git = lambda *command: subprocess.run(  # noqa: E731
+        ["git", "-C", str(PROJECT_ROOT), *command], capture_output=True, text=True).stdout.strip()
+    return [path for path in sorted(paths) if not path.startswith("assets/sharpa_wave/")
+            and git("hash-object", "--", path) != git("rev-parse", "--verify", f"{commit}:{path}")]
 
 
 def vendor_kind(name: str) -> str:
@@ -230,8 +236,8 @@ def vendor_kind(name: str) -> str:
 
 def robot_settings(checkpoint) -> dict:
     """The settings (module docstring): provenance, sharpa, fr3, common, sim_only and sources."""
-    loaded, contract = read_checkpoint(checkpoint)
-    infos = loaded["infos"]["functional_grasping"]
+    infos = torch.load(checkpoint, map_location="cpu", weights_only=True, mmap=True)["infos"]["functional_grasping"]
+    contract = infos["contract"]
     constants = CheckpointConstants.from_contract(contract)
     shared, stage = contract["shared"], contract["stage"]
     robot, drive, command = (shared["base_actuation"][key] for key in ("robot", "drive", "command"))
@@ -261,9 +267,10 @@ def robot_settings(checkpoint) -> dict:
     first_line = {key: usd[hand_names[0]][key][1] for key in USD_HAND_ATTRIBUTES.values()}
     hand_actuator = line_of(inspect.getsourcefile(fr3_sharpa_cfg), r'"sharpa_hand": IdealPDActuatorCfg\(')
     per_radian = 180.0 / math.pi
-    kp = [usd[name]["stiffness_per_deg"][0] * per_radian for name in hand_names]
-    kd = [usd[name]["damping_per_deg"][0] * per_radian for name in hand_names]
-    velocity = np.asarray(constants.hand_command_velocity, dtype=np.float64)
+    kp = [usd[name]["kp"][0] for name in hand_names]
+    kd = [usd[name]["kd"][0] for name in hand_names]
+    if not np.allclose(np.multiply(kp, constants.hand_position_increment), constants.hand_feedforward_increment, rtol=1e-5):
+        raise ValueError("The asset's Kp is not the contract's feed-forward increment over its position increment.")
     vendor = [SHARPA_FIRMWARE_MIT[vendor_kind(name)] for name in hand_names]
     stops, scales = "shared.hand_actuation.stops", "shared.hand_actuation.feedforward_scales"
     usd_note = "per joint: the joint's own lines of the same layer"
@@ -274,17 +281,17 @@ def robot_settings(checkpoint) -> dict:
         "command": ("set_mit_control(q_target, qd_target=0, tau_ff)", defined_at(sharpa_mit, "SharpaMITController")),
         "policy_rate_hz": (1.0 / step_dt, "1 / contract:shared.control.control_dt_s"),
         "resend_rate_hz": (1.0 / physics_dt, "1 / contract:shared.control.physics_dt_s (zero-order hold every tick)"),
-        "mit_kp_nm_rad": (kp, f"{hand_actuator} (stiffness=None: the MIT USD's) <- {first_line['stiffness_per_deg']} "
-                              f"drive:angular:physics:stiffness [N m/deg] x 180/pi; {usd_note}"),
-        "mit_kd_nm_s_rad": (kd, f"{hand_actuator} <- {first_line['damping_per_deg']} drive:angular:physics:damping "
-                                f"[N m s/deg] x 180/pi; {usd_note}"),
+        "mit_kp_nm_rad": (kp, f"{hand_actuator} (stiffness=None: the asset's) <- {first_line['kp']} "
+                              f"newton:kp; {usd_note}"),
+        "mit_kd_nm_s_rad": (kd, f"{hand_actuator} <- {first_line['kd']} newton:kd; {usd_note}"),
         "firmware_default_kp_nm_rad": ([v[0] for v in vendor], VENDOR_SOURCE),
         "firmware_default_kd_nm_s_rad": ([v[1] for v in vendor], VENDOR_SOURCE),
         "vendor_recommended_kp_nm_rad": ([list(v[2]) for v in vendor], VENDOR_SOURCE),
         "command_range_rad": (constants.hand_soft_limits.tolist(), f"contract:{stops}.soft_limits_rad"),
         "hard_limits_rad": (constants.hand_hard_limits.tolist(), f"contract:{stops}.hard_limits_rad"),
-        "command_velocity_rad_s": (velocity.tolist(), defined_at(hand_actions, "SHARPA_GRASP_JOINT_VELOCITY_LIMITS_RAD_S")),
-        "position_increment_rad": ((velocity * step_dt).tolist(), "command_velocity_rad_s x control_dt_s"),
+        "command_velocity_rad_s": ((constants.hand_position_increment / step_dt).tolist(),
+                                   "position_increment_rad / control_dt_s"),
+        "position_increment_rad": (constants.hand_position_increment.tolist(), f"contract:{scales}.position_increment_rad"),
         "effort_limit_nm": (constants.hand_feedforward_bound.tolist(), f"contract:{scales}.effort_nm"),
         "feedforward_increment_nm": (constants.hand_feedforward_increment.tolist(), f"contract:{scales}.increment_nm"),
         "coupled_aa_limits": ("coupled_soft_limits" in shared["hand_actuation"]["stops"],
@@ -330,9 +337,7 @@ def robot_settings(checkpoint) -> dict:
                               "hold the end point, qd_ramp to 0 at velocity_target_rate_rad_s2", IPC_SOURCE),
         },
         "pc_command": {
-            "kernel": ("fr3_joint_command_kernel", defined_at(fr3_joint_delta, "fr3_joint_command_kernel")),
             "bounded_request": ("a = clip(x, -1, 1)", defined_at(fr3_joint_delta, "fr3_joint_command_kernel")),
-            "filter_weight": recorded("shared.command_filter.weight"),
             "max_joint_speed_rad_s": recorded(f"{command_path}.max_joint_speed_rad_s"),
             "max_joint_acceleration_rad_s2": recorded(f"{command_path}.max_joint_acceleration_rad_s2"),
             "acceleration_step_rad_s": (constants.arm_max_joint_acceleration * step_dt,
@@ -347,7 +352,8 @@ def robot_settings(checkpoint) -> dict:
             "held_target_limits_rad": (held_limits.tolist(), "joint_limits_rad +- joint_limit_margin_rad"),
         },
         "joint_limits_rad": recorded("shared.base_actuation.robot.joint_limits_rad"),
-        "velocity_limit_rad_s": recorded("shared.base_actuation.drive.velocity_limit_rad_s"),
+        "velocity_limit_rad_s": recorded(
+            "shared.base_actuation.drive.configured_velocity_limit_rad_s_not_enforced"),
         "start": {
             "home_rad": recorded("shared.base_actuation.starts.home_rad"),
             "home_noise_rad": recorded("shared.base_actuation.starts.home_noise_rad"),
@@ -397,13 +403,15 @@ def robot_settings(checkpoint) -> dict:
     sim_only = section("sim_only", {
         "sharpa": {
             "armature_kg_m2": ([usd[name]["armature"][0] for name in hand_names],
-                               f"{first_line['armature']} physxJoint:armature; {usd_note}"),
+                               f"{first_line['armature']} newton:armature; {usd_note}"),
             "joint_friction": ([usd[name]["joint_friction"][0] for name in hand_names],
-                               f"{first_line['joint_friction']} physxJoint:jointFriction; {usd_note}"),
+                               f"{first_line['joint_friction']} newton:friction; {usd_note}"),
             "joint_max_velocity_rad_s": ([math.radians(usd[name]["max_velocity_deg_s"][0]) for name in hand_names],
-                                         f"{first_line['max_velocity_deg_s']} physxJoint:maxJointVelocity [deg/s]; "
+                                         f"{first_line['max_velocity_deg_s']} newton:velocityLimit [deg/s]; "
                                          f"{usd_note}"),
-            "passive_joint_damping": ("none (explicit IdealPD actuator: the PhysX drive gains are zero)", hand_actuator),
+            "passive_joint_damping_nm_s_rad": ([usd[name]["passive_damping_per_deg"][0] * per_radian for name in hand_names],
+                                               f"{first_line['passive_damping_per_deg']} newton:damping [N m s/deg] x "
+                                               f"180/pi; {usd_note}"),
         },
         "fr3": {
             "armature_kg_m2": recorded("shared.base_actuation.drive.armature_kg_m2"),
@@ -413,7 +421,7 @@ def robot_settings(checkpoint) -> dict:
         "pd_gain_scale_range": recorded("shared.pd_gains.scale_range"),
         "pd_gains_randomized": recorded("shared.pd_gains.gains"),
         "contact_friction_ranges": recorded("shared.friction.ranges"),
-        "object_density_range_kg_m3": recorded("shared.object_mass.density_range_kg_m3"),
+        "object_mass_multipliers": recorded("shared.object_mass.multipliers"),
         "object_max_mass_kg": recorded("shared.object_mass.max_object_mass_kg"),
     })
 
@@ -521,11 +529,11 @@ def render_markdown(s: dict) -> str:
                    names, sim["sharpa"]["armature_kg_m2"], sim["sharpa"]["joint_friction"],
                    sim["sharpa"]["joint_max_velocity_rad_s"]))]),
         "",
-        "- 被动关节阻尼：无（显式执行器，PhysX 驱动刚度和阻尼为 0；Kd 只出现在 MIT 力矩律里）。",
+        f"- 被动关节阻尼：不超过 {g(max(sim['sharpa']['passive_joint_damping_nm_s_rad']), 3)} N m s/rad，可忽略（Kd 只出现在 MIT 力矩律里）。",
         f"- 增益随机化：{', '.join(k for k in sim['pd_gains_randomized'] if k.startswith('hand_'))} 每个环境、每个关节乘 "
         f"U{g(sim['pd_gain_scale_range'])}（启动时抽取；PC 端前馈增量用名义 Kp）。",
         f"- 接触摩擦随机化（对数均匀）：{', '.join(f'{k} {g(v)}' for k, v in sim['contact_friction_ranges'].items())}。",
-        f"- 物体质量随机化：密度 {g(sim['object_density_range_kg_m3'])} kg/m³，上限 {g(sim['object_max_mass_kg'])} kg。",
+        f"- 物体质量随机化：物体基准质量 × {g(sim['object_mass_multipliers'])}（对数均匀），上限 {g(sim['object_max_mass_kg'])} kg。",
         "",
         "## 2. FR3（7 个关节）",
         "",
@@ -535,7 +543,7 @@ def render_markdown(s: dict) -> str:
         "（kMaxCutoffFrequency 关闭 libfranka 的低通）。limit_rate = true 只作安全网：指令力矩变化率由 IPC 保证"
         f"（≤ {g(a['torque_rate_limit_nm_s'])} N m/s，见下面的 IPC 要求），正常时它不起作用。",
         f"- 训练的阻抗律：`{a['impedance_law']}`。K、D、tau_max 见 2.2。",
-        "- 重力补偿：仿真里是 PhysX 对整条关节链（含支架和手，按当前手指姿态）的重力补偿，作为关节力矩叠加；"
+        "- 重力补偿：仿真里是对整条关节链（含支架和手，按当前手指姿态）的重力补偿，作为关节力矩叠加；"
         "真机由机器人按自身模型加末端负载补偿，所以末端负载要按实物设置（Desk 或 `setLoad`）。"
         f"真机末端负载（实物 V3 AxialNut 支架 `{load['adapter']}` 含紧固件 {g(load['adapter_mass_kg'], 4)} kg + 手 URDF "
         f"{g(load['hand_mass_kg'], 4)} kg，手张开 home 姿态）：质量 {g(load['mass_kg'], 4)} kg，质心（flange/link8 系）"
@@ -561,8 +569,8 @@ def render_markdown(s: dict) -> str:
         "- 速度包络（libfranka 0.15，系统镜像 5.9 以前的常数）：朝上限 "
         "`min(v_max, max(0, -offset + sqrt(max(0, gain (upper - q))))) - tolerance`，朝下限对称；"
         f"tolerance = {g(ramp['envelope_tolerance_rad_s'])} rad/s。",
-        f"- PC 端指令（推理运行时已实现，`{pc['kernel']}`）：动作 x → 有界请求 `{pc['bounded_request']}` → EMA（权重 "
-        f"{g(pc['filter_weight'])}）→ 速度请求 = 请求 × v_max（动作尺度）→ 加速度限制 |v − v_prev| ≤ "
+        f"- PC 端指令（推理运行时已实现，`inference/core/geometry.cpp` 的 `command`）：动作 x → 有界请求 `{pc['bounded_request']}`（无指令滤波）→ "
+        f"速度请求 = 请求 × v_max（动作尺度）→ 加速度限制 |v − v_prev| ≤ "
         f"{g(pc['max_joint_acceleration_rad_s2'])} rad/s² × {g(step_dt)} s = {g(pc['acceleration_step_rad_s'])} rad/s → "
         "保持目标 q* += v · dt → 投影到 `q_meas ± w`（anti-windup，w 见 2.2）→ 夹到关节限位内缩 "
         f"{g(pc['joint_limit_margin_rad'])} rad → 执行速度 = (q*_k − q*_(k−1)) / dt，限在 ±v_max。"

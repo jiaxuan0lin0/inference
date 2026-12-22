@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,11 +15,9 @@ import pytest
 from inference.runtime.checkpoint import read_checkpoint
 from inference.tools.export_robot_settings import robot_settings
 
-CHECKPOINT = Path(os.environ.get(
-    "FG_INFERENCE_CHECKPOINT",
-    "/home/scc/pb24261876/ws/functional_grasping_lstm_sapg_coupled_20261107/logs/coupled_20261107/"
-    "aot_fr3_cumhold_main_r3/runs/aot/2026-12-11_22-21-03_aot/model_6000.pt"))
+CHECKPOINT = os.environ.get("FG_INFERENCE_CHECKPOINT")
 CONTRACT_SOURCE = re.compile(r"^contract:([\w.]+)(?:; .*)?$")
+pytestmark = pytest.mark.skipif(CHECKPOINT is None, reason="set FG_INFERENCE_CHECKPOINT to the deployed model_<N>.pt")
 
 
 @pytest.fixture(scope="module")

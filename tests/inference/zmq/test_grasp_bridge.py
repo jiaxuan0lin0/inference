@@ -173,10 +173,12 @@ def test_recovery_limits_reentry_and_holds_immediately_on_second_dropout(setup_b
     link.take_arm_target.return_value["q_target"][0] = .05
     link.take_hand_command.return_value["q"][0] = .1
     link.take_hand_command.return_value["tau_ff"][0] = 1.
+    arm_step = settings["fr3"]["pc_command"]["max_joint_speed_rad_s"][0] / 60
+    hand_step = settings["sharpa"]["position_increment_rad"][0]
     for step in range(1, 5):
         response = tick(bridge, clock, request, 1 / 60)
-        assert response["arm_q"][0] == pytest.approx(min(.05, step * .8 / 60))
-        assert response["hand_q"][0] == pytest.approx(.025 * step)
+        assert response["arm_q"][0] == pytest.approx(min(.05, step * arm_step))
+        assert response["hand_q"][0] == pytest.approx(hand_step * step)
         assert response["hand_tau_ff"][0] == pytest.approx(min(step * settings["sharpa"]["feedforward_increment_nm"][0], 1.))
     assert tick(bridge, clock, request, .06)["hand_tau_ff"] == [0.] * 22
     assert bridge.reply_reason == "stale_command"

@@ -16,7 +16,7 @@ x L at the identity pose) is the dataset's object frame, so no transform is appl
 * ``palm_position_object_m`` (N, 3), ``palm_quaternion_object_xyzw`` (N, 4, w >= 0): Dexonomy's ``grasp_qpos``
   [:3] and [3:7] (w, x, y, z);
 * ``hand_qpos_pregrasp_rad`` (N, 22): ``grasp_qpos[7:]`` (the stored grasp ~1 mm off its contacts; the dataset's
-  ``hand_qpos_pregrasp_rad``), SHARPA_JOINT_NAMES order;
+  ``hand_qpos_pregrasp_rad``), HAND_JOINT_NAMES order;
 * ``squeeze_joint_torque_nm`` (N, 22): (squeeze_qpos - grasp_qpos)[7:] x the MJCF position gain of each joint
   (Dexonomy's squeeze target is grasp + J^T(10 f_QP) / kp, sim/mujoco_env.py get_squeeze_qpos);
 * ``contact_offset`` (N + 1), ``contact_link`` (C), ``contact_point_object_m`` (C, 3), ``contact_normal_object``
@@ -45,7 +45,7 @@ from pathlib import Path
 
 import numpy as np
 
-from manipulation.sharpa_hand import SHARPA_JOINT_NAMES
+from inference.runtime.robot import HAND_JOINT_NAMES
 
 ADMM_STEPS = 100
 INIT_PROCESSES = 8
@@ -93,7 +93,7 @@ def _init_templates(job: tuple) -> None:
 
 
 def mujoco_hand_model(xml_path: Path) -> dict:
-    """Per hand joint (SHARPA_JOINT_NAMES order) the MJCF position gain, and the hand bodies with collision geoms."""
+    """Per hand joint (HAND_JOINT_NAMES order) the MJCF position gain, and the hand bodies with collision geoms."""
 
     import mujoco
 
@@ -106,9 +106,9 @@ def mujoco_hand_model(xml_path: Path) -> dict:
                         if model.geom_contype[geom] != 0 or model.geom_conaffinity[geom] != 0})
     contact_links = [model.body(body).name for body in colliding]
     joint_order = [model.joint(j).name for j in range(model.njnt) if model.joint(j).name in gain]
-    if joint_order != list(SHARPA_JOINT_NAMES):
-        raise ValueError(f"The MJCF hand joint order differs from SHARPA_JOINT_NAMES: {joint_order}")
-    return {"gain": np.array([gain[name] for name in SHARPA_JOINT_NAMES]), "contact_links": contact_links}
+    if joint_order != list(HAND_JOINT_NAMES):
+        raise ValueError(f"The MJCF hand joint order differs from HAND_JOINT_NAMES: {joint_order}")
+    return {"gain": np.array([gain[name] for name in HAND_JOINT_NAMES]), "contact_links": contact_links}
 
 
 def collect(succ_dir: Path, hand: dict) -> dict[str, np.ndarray]:
@@ -157,7 +157,7 @@ def collect(succ_dir: Path, hand: dict) -> dict[str, np.ndarray]:
         "contact_normal_object": (np.concatenate(contact["contact_normal_object"]).astype(np.float32) if paths
                                   else np.zeros((0, 3), np.float32)),
         "contact_links": np.asarray(hand["contact_links"]),
-        "joint_names": np.asarray(SHARPA_JOINT_NAMES),
+        "joint_names": np.asarray(HAND_JOINT_NAMES),
     }
     return out
 

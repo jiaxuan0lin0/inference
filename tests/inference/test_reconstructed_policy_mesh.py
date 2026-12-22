@@ -2,8 +2,7 @@ import numpy as np
 import pytest
 import trimesh
 
-from inference.runtime.objects import load_mesh
-from scripts.functional_grasping.build_point_token_table import check_mesh
+from inference.runtime.objects import check_mesh, load_mesh
 
 
 @pytest.mark.parametrize("missing_face", [False, True])

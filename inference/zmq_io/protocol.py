@@ -18,7 +18,7 @@ Frames. A PUB/SUB message is two frames ``[topic, payload]``; a REQ/REP message 
 the ASCII message name; the payload a msgpack map. Numbers are float64 (``float``) or int64 (``int``), vectors msgpack
 arrays of floats - every msgpack library reads them (C++: msgpack-c / cppzmq; Python: msgpack).
 
-Joint orders: arm ``fr3_joint1`` .. ``fr3_joint7``; hand ``manipulation.robots.SHARPA_JOINT_NAMES`` (22, the order of
+Joint orders: arm ``fr3_joint1`` .. ``fr3_joint7``; hand ``inference.runtime.robot.HAND_JOINT_NAMES`` (22, the order of
 inference/robot_settings.yaml). Frames: every pose in the FR3 base frame (link0), metres, quaternions xyzw.
 
 Clocks: ``stamp`` is Unix time [s] (``time.time()``; ROS time is the same clock). The policy's object age is its own

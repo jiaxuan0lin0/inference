@@ -221,6 +221,8 @@ def main() -> None:
     parser.add_argument("--policy-config", type=Path, default=ROOT / "inference/zmq_io/config.yaml")
     parser.add_argument("--fp-python", type=Path, default=ROOT / ".venv-fp/bin/python")
     parser.add_argument("--serial", default="", help="L515 serial number")
+    parser.add_argument("--l515-color-fps", type=int, choices=(30, 60), default=30,
+                        help="See python -m inference.perception.l515_latency")
     parser.add_argument("--owl-url", default="http://127.0.0.1:4000/owl_detect")
     parser.add_argument("--sam-url", default="http://127.0.0.1:4000/sam_mask_by_bbox")
     parser.add_argument("--sam3d-url", default="http://127.0.0.1:4021/sam3d_query")
@@ -278,6 +280,7 @@ def main() -> None:
             policy.extend(["--preview-session", preview_session])
         camera = [str(args.fp_python), "-m", "inference.perception.fp_viewer", "--mesh", str(mesh),
                   "--calibration", str(args.calibration), "--serial", args.serial, "--policy-host", LOCALHOST,
+                  "--l515-color-fps", str(args.l515_color_fps),
                   "--state-port", str(ports.get("state_port", p.STATE_PORT)),
                   "--diagnostics-port", str(ports.get("diagnostics_port", p.DIAGNOSTICS_PORT))]
         with ExitStack() as stack:

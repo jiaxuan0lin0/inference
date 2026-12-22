@@ -128,13 +128,13 @@ def cache_directory(name):
 
 def reconstruct_object(args, attempt):
     print(f"Detecting and segmenting {args.object} with the L515", flush=True)
-    camera = L515Source(serial=args.serial, depth_preset="short-range")
+    camera = L515Source(serial=args.serial, color_fps=args.l515_color_fps, depth_preset="short-range")
     try:
         for _ in range(12):
             frame = camera.newest()
         intrinsics = camera.K.copy()
     finally:
-        camera.pipeline.stop()
+        camera.close()
     try:
         box = detect_box(frame, args)
     except TargetNotVisible:
@@ -250,16 +250,19 @@ def track(frames, updates, stop, K, transform, port, args, robot=None):
                     print(f"{args.object} registration: {message}", flush=True)
                     retry_at = time.monotonic() + 2
                 continue  # Registration can take seconds. Verify against a new capture first.
-            overlay, _, _ = tracker.step(frame)
+
+            def deliver(estimate):
+                """Publish the accepted pose before the tracker's bookkeeping and drawing."""
+                pose = matrix_to_pose(transform @ pose_matrix(estimate.pose_base))
+                publisher.send_multipart(p.message(p.OBJECT_POSE, {
+                    "stamp": estimate.stamp_s, "pose": pose, "camera_id": estimate.camera_id, "score": estimate.score,
+                }))
+                latest(updates, (pose, estimate.stamp_s,
+                                 f"{args.object} tracked | depth agreement {estimate.score:.0%}"))
+
+            overlay, _, _ = tracker.step(frame, deliver)
             if overlay is None:
                 latest(updates, (None, 0, tracker.reason))
-                continue
-            estimate = tracker.filter.latest()
-            pose = matrix_to_pose(transform @ pose_matrix(estimate.pose_base))
-            publisher.send_multipart(p.message(p.OBJECT_POSE, {
-                "stamp": estimate.stamp_s, "pose": pose, "camera_id": estimate.camera_id, "score": estimate.score,
-            }))
-            latest(updates, (pose, estimate.stamp_s, f"{args.object} tracked | depth agreement {estimate.score:.0%}"))
 
 
 def policy_services(stack, bind, *, execute=True):
@@ -311,8 +314,8 @@ def run(args):
     transform, _ = load_sim_camera(args.calibration)
     settings = yaml.safe_load((ROOT / "inference/robot_settings.yaml").read_text())
     with ThreadPoolExecutor(max_workers=3) as pool, ExitStack() as stack:
-        camera = L515Source(serial=args.serial, depth_preset="short-range", require_capture_time=True)
-        stack.callback(camera.pipeline.stop)
+        camera = L515Source(serial=args.serial, color_fps=args.l515_color_fps, depth_preset="short-range", require_capture_time=True)
+        stack.callback(camera.close)
         frame = camera.newest()
         K = camera.K.copy()
         h, w = frame.color.shape[:2]
@@ -481,6 +484,8 @@ def main():
     parser.add_argument("--grasp-count", type=int, help="initial candidate count (default: up to 10)")
     parser.add_argument("--tracking-mesh", type=Path, help="lighter tracking mesh in the same frame as the targets")
     parser.add_argument("--calibration", type=Path, default=ROOT / "inference/l515_camera.yaml")
+    parser.add_argument("--l515-color-fps", type=int, choices=(30, 60), default=30,
+                        help="L515 color rate; inference.perception.l515_latency measures which one arrives earlier")
     parser.add_argument("--serial", default="")
     parser.add_argument("--bind", default="tcp://172.16.0.51:5555", help="controller-facing remote_policy endpoint")
     parser.add_argument("--owl-url", default="http://127.0.0.1:4000/owl_detect")

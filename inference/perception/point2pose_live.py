@@ -237,7 +237,7 @@ def main():
         Viewer(args, config).run(source)
     finally:
         if isinstance(source, L515Source):
-            source.pipeline.stop()
+            source.close()
         cv2.destroyAllWindows()
 
 

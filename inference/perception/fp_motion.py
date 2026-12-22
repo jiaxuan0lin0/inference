@@ -72,9 +72,14 @@ class MotionReference:
         cls, gray: np.ndarray, depth: np.ndarray, support: np.ndarray, K: np.ndarray, pose: np.ndarray, stamp: float,
     ) -> MotionReference | None:
         mask = cv2.resize(support.astype(np.uint8), gray.shape[::-1], interpolation=cv2.INTER_NEAREST)
-        points = cv2.goodFeaturesToTrack(gray, maxCorners=80, qualityLevel=0.01, minDistance=4, mask=mask)
+        x, y, width, height = cv2.boundingRect(mask)
+        # The corners of the masked part need only the image around it (the detector reads 3 pixels to each side).
+        left, top = max(0, x - 8), max(0, y - 8)
+        region = np.s_[top:y + height + 8, left:x + width + 8]
+        points = cv2.goodFeaturesToTrack(gray[region], maxCorners=80, qualityLevel=0.01, minDistance=4, mask=mask[region])
         if points is None:
             return None
+        points += np.float32([left, top])
         xyz, valid = _backproject(points, depth, K)
         if np.count_nonzero(valid) < 6:
             return None

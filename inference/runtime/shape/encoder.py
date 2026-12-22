@@ -7,7 +7,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
-from .set_abstraction import GlobalSetAbstraction, SetAbstraction, resolve_fps_backend
+from .set_abstraction import GlobalSetAbstraction, SetAbstraction
 
 SHAPE_LATENT_DIM = 128
 """Width of the shape latent."""
@@ -26,23 +26,19 @@ class ShapeEncoder(nn.Module):
     Three set-abstraction levels with the policy encoder's centre counts and MLP widths: 512 furthest-point centres
     over the cloud, 128 over those, then all 128 pooled into 1024 features. Each ball groups every point within its
     radius (no neighbour cap, see ``set_abstraction``); the radii are relative to the object radius and the head has
-    no per-sample normalization. ``fps_backend`` only selects the furthest-point sampling implementation; the
-    parameters are the same for both. :meth:`encode` also returns the 128 second-level centres and their features,
+    no per-sample normalization. :meth:`encode` also returns the 128 second-level centres and their features,
     the tokens of the local shape field.
     """
 
-    def __init__(self, *, latent_dim: int = SHAPE_LATENT_DIM, ball_radii: tuple[float, float] = SHAPE_BALL_RADII,
-                 fps_backend: str = "auto"):
+    def __init__(self, *, latent_dim: int = SHAPE_LATENT_DIM, ball_radii: tuple[float, float] = SHAPE_BALL_RADII):
         super().__init__()
         if latent_dim <= 0:
             raise ValueError("latent_dim must be positive.")
-        self.fps_backend = resolve_fps_backend(fps_backend)
         self.latent_dim = int(latent_dim)
         self.ball_radii = tuple(float(r) for r in ball_radii)
-        self.sa1 = SetAbstraction(npoint=512, radius=self.ball_radii[0], in_channels=0, widths=(64, 64, 128),
-                                  fps_backend=self.fps_backend)
+        self.sa1 = SetAbstraction(npoint=512, radius=self.ball_radii[0], in_channels=0, widths=(64, 64, 128))
         self.sa2 = SetAbstraction(npoint=128, radius=self.ball_radii[1], in_channels=128,
-                                  widths=(128, 128, SHAPE_TOKEN_DIM), fps_backend=self.fps_backend)
+                                  widths=(128, 128, SHAPE_TOKEN_DIM))
         self.sa3 = GlobalSetAbstraction(in_channels=SHAPE_TOKEN_DIM, widths=(256, 512, 1024))
         self.head = nn.Sequential(nn.Linear(1024, 512), nn.ReLU(inplace=True), nn.Linear(512, self.latent_dim))
 
@@ -51,8 +47,8 @@ class ShapeEncoder(nn.Module):
         (B, N, 3), N >= 512, unit radius about the object-frame origin."""
         if points.ndim != 3 or points.shape[-1] != 3 or points.shape[1] < 512:
             raise ValueError(f"ShapeEncoder expects (B, N >= 512, 3) clouds; got {tuple(points.shape)}.")
-        if points.dtype != torch.float32 or (self.fps_backend == "cuda" and not points.is_cuda):
-            raise ValueError("ShapeEncoder needs float32 clouds (on CUDA for the pointnet2_ops sampling).")
+        if points.dtype != torch.float32 or points.is_cuda:
+            raise ValueError("ShapeEncoder needs float32 clouds on the CPU.")
         xyz, features = self.sa1(points, None)
         centres, tokens = self.sa2(xyz, features)
         return self.head(self.sa3(centres, tokens)), centres, tokens

@@ -8,7 +8,7 @@ std_msgs/Header header
 # The policy step's index in the episode; the four publications of a step share it.
 uint32 seq
 
-# In the order of manipulation.sharpa_hand.SHARPA_JOINT_NAMES: position target [rad], velocity target (zero) [rad/s],
+# In the order of inference.runtime.robot.HAND_JOINT_NAMES: position target [rad], velocity target (zero) [rad/s],
 # feed-forward torque [N m].
 float32[22] q
 float32[22] qd

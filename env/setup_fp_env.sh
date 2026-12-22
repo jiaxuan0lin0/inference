@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FoundationPose with TensorRT (seawee1/FoundationPose-TensorRT, no ROS) in its own venv: Python 3.10, PyTorch 2.5 cu124,
+# FoundationPose with TensorRT (seawee1/FoundationPose-TensorRT, no ROS) in its own venv: Python 3.11, PyTorch 2.5 cu124,
 # nvdiffrast, pytorch3d, TensorRT 10.9 (FP16 engines). CUDA 12.4 / cuDNN 9.8 / TensorRT 10.9 go into the checkout's deps/ (the
 # project's scripts/deps.sh: ~12 GB of downloads from NVIDIA, no sudo). Usage:
 #
@@ -29,19 +29,21 @@ export NVCC_APPEND_FLAGS="${NVCC_APPEND_FLAGS:-} -allow-unsupported-compiler"
 export TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-8.9}"   # RTX 40 (Ada); 8.6 for RTX 30, 12.0 for RTX 50
 export MAX_JOBS="${MAX_JOBS:-$(( $(free -g | awk '/Mem:/{print $2}') / 2 ))}"   # ~2 GB RAM per CUDA/torch compile job
 
-# 2. The venv (uv's managed Python 3.10, which ships its headers).
-[ -d "$VENV" ] || "$UV" venv --python 3.10 "$VENV"
+# 2. The venv (uv's managed Python 3.11, which ships its headers; Warp 1.20 and MuJoCo 4.2 need 3.11).
+[ -d "$VENV" ] || "$UV" venv --python 3.11 "$VENV"
 PIP=("$UV" pip install --python "$VENV/bin/python")
 "${PIP[@]}" torch==2.5.0 torchvision==0.20.0 --index-url https://download.pytorch.org/whl/cu124
 "${PIP[@]}" setuptools wheel ninja "numpy<2"
 "${PIP[@]}" --no-build-isolation "git+https://github.com/NVlabs/nvdiffrast.git@729261dc64c4241ea36efda84fbf532cc8b425b8"
-"${PIP[@]}" trimesh imageio opencv-python open3d warp-lang==1.0.2 kornia==0.7.2 gdown transformations "numpy<2"
+"${PIP[@]}" trimesh imageio opencv-python open3d warp-lang==1.20.1 kornia==0.7.2 gdown transformations "numpy<2"
 "${PIP[@]}" --no-build-isolation \
   "git+https://github.com/facebookresearch/pytorch3d.git@d098beb7a7f92ee226de97b1b7905ee735aeed56"
-"${PIP[@]}" "$TENSORRT_HOME/python/tensorrt-10.9.0.34-cp310-none-linux_x86_64.whl"
+"${PIP[@]}" "$TENSORRT_HOME/python/tensorrt-10.9.0.34-cp311-none-linux_x86_64.whl"
 "${PIP[@]}" -e "$FP_DIR"
-# Our perception process: the ZeroMQ link and the pose fusion (inference.perception, numpy / scipy).
-"${PIP[@]}" pyzmq msgpack pyyaml scipy "numpy<2"
+# Our perception process: the ZeroMQ link, the pose fusion, the MuJoCo camera (inference.perception), and the native
+# camera and depth code (inference/core, g++).
+"${PIP[@]}" pyzmq msgpack pyyaml scipy mujoco==4.2.0 "numpy<2"
+(cd "$ROOT" && "$VENV/bin/python" -m inference.core)
 
 # 3. FP16 TensorRT engines from the Isaac ROS FoundationPose ONNX models (NGC 1.0.1_onnx). The project's
 #    convert_onnx.sh builds FP32 engines: at batch 252 the FP32 refiner does not build in 8 GB and the FP32 scorer

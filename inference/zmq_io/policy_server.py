@@ -532,7 +532,7 @@ def make_runtime(policy: dict, hold: bool):
     from inference.runtime import InferenceRuntime
 
     return InferenceRuntime(policy_file(policy, "checkpoint"), shape_encoder=policy_file(policy, "shape_encoder"),
-                            block=int(policy.get("block", 2)), device=policy.get("device", "cuda"))
+                            block=int(policy.get("block", 2)))
 
 
 def policy_file(policy: dict, prefix: str) -> str | HubCheckpoint:
@@ -561,10 +561,6 @@ def main() -> None:
         parser.error("--continuous requires --require-hardware")
     server_config.continuous = args.continuous
     server_config.preview_session = args.preview_session
-    if not args.hold:
-        import torch
-
-        torch.set_num_threads(int(policy.get("torch_threads", 1)))
     runtime = make_runtime(policy, args.hold)
     server = PolicyServer(runtime, server_config)
     try:

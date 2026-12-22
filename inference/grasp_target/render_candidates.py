@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from manipulation.sharpa_hand import SHARPA_JOINT_NAMES
+from inference.runtime.robot import HAND_JOINT_NAMES
 
 from . import candidates
 
@@ -125,7 +125,7 @@ def render(targets: Path, dexonomy: Path, *, selected_rows: list[int] | None = N
     model = scene_model(dexonomy, vertices, np.asarray(mesh.faces), object_pose)
     data = mujoco.MjData(model)
     renderer = mujoco.Renderer(model, VIEW_PX, VIEW_PX)
-    joint_address = [model.joint(name).qposadr[0] for name in SHARPA_JOINT_NAMES]
+    joint_address = [model.joint(name).qposadr[0] for name in HAND_JOINT_NAMES]
     font = ImageFont.load_default(size=22)
     caption_font = ImageFont.load_default(size=16)
     object_points = object_pose[:3] + candidates.rotate(object_pose[3:], vertices)

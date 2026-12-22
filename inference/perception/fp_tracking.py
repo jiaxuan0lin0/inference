@@ -12,6 +12,7 @@ along with the hand (the object held in the grasp).
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import time
 
@@ -19,6 +20,8 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 import trimesh
+
+from inference.core import nearest_depth, without_robot
 
 from .fp_live import Frame, matrix_to_pose
 from .fp_mesh_view import draw_axes, draw_bounds
@@ -46,40 +49,16 @@ def pose_matrix(pose: np.ndarray) -> np.ndarray:
     return matrix
 
 
-def nearest_depth(points: np.ndarray, K: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
-    """The nearest depth of camera-frame points in each cell of a ``shape`` grid of ``STRIDE`` pixels (inf: none)."""
-    points = points[points[:, 2] > 0.1]
-    z = points[:, 2]
-    u, v = np.rint((points @ K[:2].T) / z[:, None] / STRIDE).astype(np.intp).T
-    height, width = shape
-    inside = (u >= 0) & (v >= 0) & (u < width) & (v < height)
-    nearest = np.full(height * width, np.inf)
-    np.minimum.at(nearest, v[inside] * width + u[inside], z[inside])
-    return nearest.reshape(shape)
-
-
 def robot_depth(view: RobotView, K: np.ndarray, depth: np.ndarray) -> np.ndarray:
     """The robot's nearest depth per grid cell of the image ``depth``, widened by ``ROBOT_MARGIN_CELLS`` (inf: none)."""
-    nearest = nearest_depth(view.points, K, depth[::STRIDE, ::STRIDE].shape)
+    nearest = nearest_depth(view.points, K, STRIDE, depth[::STRIDE, ::STRIDE].shape)
     size = 2 * ROBOT_MARGIN_CELLS + 1
     return cv2.erode(nearest, np.ones((size, size), dtype=np.uint8))
 
 
 def depth_without_robot(depth: np.ndarray, robot: np.ndarray) -> np.ndarray:
     """``depth`` with the pixels that show the robot set to zero (FoundationPose's missing depth)."""
-    present = np.isfinite(robot)
-    rows, columns = np.flatnonzero(present.any(axis=1)), np.flatnonzero(present.any(axis=0))
-    if not len(rows):
-        return depth
-    # Only the image region the robot is in is compared, at full resolution.
-    cells = np.s_[rows[0]:rows[-1] + 1, columns[0]:columns[-1] + 1]
-    pixels = np.s_[rows[0] * STRIDE:(rows[-1] + 1) * STRIDE, columns[0] * STRIDE:(columns[-1] + 1) * STRIDE]
-    region = depth[pixels]
-    surface = cv2.resize(robot[cells].astype(np.float32), None, fx=STRIDE, fy=STRIDE, interpolation=cv2.INTER_NEAREST)
-    shows_robot = cv2.inRange(region - surface[:region.shape[0], :region.shape[1]], *ROBOT_DEPTH_BAND_M)
-    blanked = depth.copy()
-    blanked[pixels][shows_robot > 0] = 0
-    return blanked
+    return without_robot(depth, robot, STRIDE, ROBOT_DEPTH_BAND_M)
 
 
 @dataclass(frozen=True)
@@ -125,7 +104,7 @@ def depth_match(
     """
     observed = depth[::STRIDE, ::STRIDE]
     # A coarse z-buffer keeps the nearest surface, even for a hollow mug or its handle.
-    model_depth = nearest_depth(samples @ pose[:3, :3].T + pose[:3, 3], K, observed.shape)
+    model_depth = nearest_depth(samples @ pose[:3, :3].T + pose[:3, 3], K, STRIDE, observed.shape)
     silhouette = np.isfinite(model_depth)
     measured = observed > 0
     hidden = measured & (observed < model_depth - DEPTH_TOLERANCE_M)
@@ -163,6 +142,7 @@ class TrackingSession:
         """
         self.wrapper = wrapper
         self.robot = robot
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="robot-view")
         self.hand_anchor: tuple[np.ndarray, np.ndarray] | None = None
         self.bounds = mesh.bounds
         self.diameter = max(0.001, float(np.linalg.norm(mesh.extents)))
@@ -284,12 +264,17 @@ class TrackingSession:
         self.model.tracking_pose = self.seed.clone()
         return False
 
-    def step(self, frame: Frame) -> tuple[np.ndarray | None, float, float]:
+    def step(self, frame: Frame, deliver=None) -> tuple[np.ndarray | None, float, float]:
+        """Track the object in ``frame``: (the frame's picture with the pose drawn, or None without an accepted pose; the
+        time until the pose was known [ms]; the depth agreement). ``deliver`` is called with the filter's estimate as
+        soon as the pose is accepted, before the bookkeeping for the next frame and the drawing."""
         started = time.perf_counter()
         K = self.wrapper.camera_intrinsics
+        # The robot's view and the image motion do not depend on each other: both are computed at once.
+        scene = self.pool.submit(self._scene, frame)
         gray = _gray(frame)
-        view, robot, depth = self._scene(frame)
         motion = None if self.reference is None else self.reference.predict(gray, frame.depth, K, frame.stamp)
+        view, robot, depth = scene.result()
         prediction = self.filter.predict_at(frame.stamp)
         prior = None if prediction is None else pose_matrix(prediction)
         seeds = [(motion, True), (prior, False)] if motion is not None else [(prior, False)]
@@ -320,8 +305,10 @@ class TrackingSession:
                             estimate.mode = "register"
                             update = self.filter.add(estimate)
                     if update.accepted:
-                        self._remember(frame, pose, gray, match.matched, view)
                         track_ms = (time.perf_counter() - started) * 1000
+                        if deliver is not None:
+                            deliver(self.filter.latest())
+                        self._remember(frame, pose, gray, match.matched, view)
                         pose = pose_matrix(update.delivered.pose_base)
                         image = cv2.cvtColor(frame.color, cv2.COLOR_RGB2BGR)
                         draw_bounds(image, self.bounds, pose, K)

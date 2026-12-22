@@ -82,4 +82,5 @@ Python 的底层进程可以直接用 `RobotLink`；C++ 用 cppzmq + msgpack-c�
 | CPU（默认） | 11.1 / 13.8 ms | 0 / 179 | 4.5 s（物体编码 3 s） |
 | CUDA | 14.9 / 31.3 ms | 10 / 178 | 24 s（warp 编译 + CUDA 预热） |
 
-batch 为 1，CPU 更快；`config.yaml` 默认 `device: cpu`。
+以上是旧版（策略步在 PyTorch 里）。2026-12-22 起策略步在 C++ 核心里、单个 CPU 线程上跑，不再有 `device` 选项。集群 CPU 上量到：
+策略步中位 9.1 → 1.6 ms，物体编码 1.16 → 0.43 s；笔记本上还没量。

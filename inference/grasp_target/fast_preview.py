@@ -10,7 +10,7 @@ import numpy as np
 
 from inference.grasp_target.candidates import COUNT, select
 from inference.grasp_target.dexonomy_generate import _init_templates, _seed, compose
-from manipulation.sharpa_hand import SHARPA_JOINT_NAMES
+from inference.runtime.robot import HAND_JOINT_NAMES
 
 
 def generate(work, dexonomy, output):
@@ -54,7 +54,7 @@ def generate(work, dexonomy, output):
     np.savez(output, mesh_path=frame["mesh"], normalisation_length_m=frame["length_m"],
              grasp_type=names[rows], palm_position_object_m=positions[rows],
              palm_quaternion_object_xyzw=quaternions[rows], hand_qpos_grasp_rad=poses[rows, 7:],
-             joint_names=np.asarray(SHARPA_JOINT_NAMES), preview_only=True)
+             joint_names=np.asarray(HAND_JOINT_NAMES), preview_only=True)
     print(f"Saved {len(rows)} preview grasps to {output}", flush=True)
 
 

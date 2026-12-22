@@ -26,8 +26,11 @@ sudo systemctl disable --now systemd-timesyncd   # 与 WSL 自带的对时互相
 
 ## 安装（无 sudo）
 
+2026-12-22 起 `.venv-fp` 从 Python 3.10 换成 3.11（Warp 1.20、MuJoCo 4.2 的要求）。已有旧环境时先删掉 `.venv-fp` 和
+`third_party/librealsense/build`，再跑下面两条；已下载的依赖和建好的 engine 会保留。
+
 ```bash
-bash env/setup_fp_env.sh   # .venv-fp（Python 3.10, torch 2.5 cu124, nvdiffrast, pytorch3d, TensorRT 10.9）+ FP16 engines
+bash env/setup_fp_env.sh   # .venv-fp（Python 3.11, torch 2.5 cu124, Warp 1.20, MuJoCo 4.2, nvdiffrast, pytorch3d, TensorRT 10.9）+ FP16 engines
 bash env/setup_l515.sh     # librealsense 2.54.2（最后支持 L515 的版本，RSUSB 后端）+ pyrealsense2 进 .venv-fp
 ```
 约 12 GB 下载（CUDA 12.4 / cuDNN 9.8 / TensorRT 10.9 装在 `third_party/FoundationPose-TensorRT/deps`），编译 + 建 engine 约 30 min。
@@ -44,11 +47,29 @@ python -m inference.perception.fp_live --replay data/fp_demo/mustard0 --mesh dat
 # L515：第一帧上框选物体做注册掩码；位姿发到 policy_server
 python -m inference.perception.fp_live --l515 --mesh OBJECT.obj --calibration camera_0.yaml --policy-host 127.0.0.1
 ```
+先量一次相机（约 20 s，相机不能被别的程序占用），再决定彩色用 30 还是 60 fps：
+```bash
+python -m inference.perception.l515_latency      # 每种帧率：两个传感器各自的到达延迟、配成一对的延迟、去畸变后的延迟
+python -m inference.perception.fp_viewer --l515-color-fps 60 ...      # fp_live、book_twin 同名参数
+```
 每 2 s 打印：处理 / 丢弃帧率、跟踪耗时、卡尔曼耗时、发布时位姿年龄（发布时刻 − 采集时刻）。
 
 **BLAS / OpenMP 必须单线程**（`fp_live` 和 `.venv-fp/bin/activate` 已设置）：多线程 OpenBLAS 的空转线程会让跟踪从 17 ms 变成 36 ms。
 
-## 实测（RTX 4070 Laptop 8 GB，WSL2，2026-12-08）
+## 一帧的路径（2026-12-22 起）
+
+1. 两个传感器各自回调（`fp_live.FramePairs`），不经过 librealsense 的 pipeline 和同步器：深度一到，配上时间差不超过
+   半个深度周期的彩色帧就放行；没来得及用的深度帧直接丢掉，只留最新一对。
+2. 采集线程里一遍 C++（`inference/core/camera.cpp`，多线程）完成彩色去畸变和深度对齐。深度是沿**彩色相机**光轴量的，和
+   `T_base_camera` 同一坐标系；librealsense 的 `align` 保留深度镜头自己的读数，两镜头沿光轴有几毫米的差。
+3. 跟踪线程：机器人遮挡和图像运动同时算，再 refine（`refiner.py`：渲染、裁剪、点图合成一个 Warp kernel）。
+4. 位姿一被接受就发布，然后才更新参考帧、画图；窗口在主线程，画得慢不影响跟踪。
+
+处理一帧短于 33 ms 时每帧都处理，没有排队；超过时会隔帧，多出约半帧到一帧的延迟。
+
+核在两帧之间会降频，单线程的耗时会翻倍以上，所以笔记本运行时用性能模式（Windows 电源计划“最佳性能”）。
+
+## 实测（旧版代码，RTX 4070 Laptop 8 GB，WSL2，2026-12-08）
 
 | 项 | 结果 |
 |---|---|
@@ -62,3 +83,11 @@ python -m inference.perception.fp_live --l515 --mesh OBJECT.obj --calibration ca
 
 物体位姿总延迟估计 ≈ 相机 30–50 ms + 跟踪与融合 20–25 ms ≈ 55–75 ms，训练容许 150 ms。
 单步 refiner（batch 1）纯 GPU 只要 1.1 ms：跟踪耗时主要是 Python 前后处理的 kernel 启动开销。
+
+新版代码只在集群上量过（RTX 5090，同时有训练在跑；没有相机，也没有 TensorRT），笔记本上要重新量：
+
+| 项 | 旧 → 新 |
+|---|---|
+| 深度对齐 + 去畸变，30 Hz 节奏，4 线程 | 约 11 → 5 ms |
+| 一步跟踪里 refine 以外的部分 | 14.4 → 6.4 ms |
+| refine 1 / 2 / 3 次（PyTorch FP16 网络） | 31.7 / 70.3 / 107.6 → 3.6 / 7.1 / 8.4 ms |

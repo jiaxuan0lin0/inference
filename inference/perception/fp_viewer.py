@@ -8,6 +8,7 @@ from concurrent.futures import Future
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import queue
 import tempfile
 import threading
 import time
@@ -68,7 +69,9 @@ def register(
 ) -> tuple[TrackingSession, float]:
     """Registers the object in the frame. ``robot``: the robot's view at a capture time (``RobotObserver``) for the
     new session's occlusion handling; ``previous`` keeps its own."""
-    from foundationpose_tensorrt import FoundationPoseWrapper, FoundationPoseWrapperConfig
+    from foundationpose_tensorrt import FoundationPoseWrapperConfig
+
+    from .refiner import Tracker
 
     automatic = box is None and mask is None
     if automatic:
@@ -124,7 +127,7 @@ def register(
             mesh.visual.material = material.to_simple()
         if mesh.visual.uv is None or getattr(mesh.visual.material, "image", None) is None:
             mesh.visual = mesh.visual.to_color()
-    tracker = FoundationPoseWrapper(cfg=FoundationPoseWrapperConfig(
+    tracker = Tracker(cfg=FoundationPoseWrapperConfig(
         chunk_size=252, track_refine_iter=args.track_refine_iter,
     ))
     tracker.set_camera_intrinsics(K)
@@ -153,6 +156,10 @@ def register(
 
 
 class Viewer:
+    """The tracker with its window. :meth:`run` keeps the window on the main thread, as OpenCV requires; a worker thread
+    owns everything else: it takes the camera's newest frame, tracks, publishes and composes the picture. A slow window
+    delays only the picture. The window's mouse and key events reach the worker through a queue."""
+
     def __init__(self, args: argparse.Namespace, publish_pose=None, publish_frame=None, robot=None):
         self.args = args
         self.publish_pose = publish_pose
@@ -183,6 +190,10 @@ class Viewer:
         self.auto_start = bool(args.object or args.replay)
         self.preview = MeshPreview()
         self.view_width = 960
+        self.events: queue.SimpleQueue = queue.SimpleQueue()
+        self.picture: np.ndarray | None = None
+        self.failure: BaseException | None = None
+        self.finished = threading.Event()
 
     def mouse(self, event, x, y, _flags, _param):
         if self.start is None and (x >= self.view_width or self.preview.drag is not None):
@@ -297,7 +308,7 @@ class Viewer:
                 return None
             try:
                 self.source = L515Source(
-                    self.args.serial, depth_preset=self.args.l515_preset,
+                    self.args.serial, color_fps=self.args.l515_color_fps, depth_preset=self.args.l515_preset,
                     require_capture_time=self.publish_pose is not None,
                 )
                 self.status = "Draw a box around the object."
@@ -320,10 +331,7 @@ class Viewer:
 
     def stop_camera(self):
         if isinstance(self.source, L515Source):
-            try:
-                self.source.pipeline.stop()
-            except RuntimeError:
-                pass
+            self.source.close()
         self.source = None
 
     def update(self):
@@ -369,21 +377,26 @@ class Viewer:
         pose_base = None
         if self.tracker is not None and self.frame.index != self.previous_index:
             try:
-                overlay, elapsed, support = self.tracker.step(self.frame)
+                delivered = []
+
+                def deliver(estimate):
+                    pose = None if self.publish_pose is None else self.publish_pose(estimate)
+                    delivered.append((estimate, pose, (time.time() - self.frame.stamp) * 1000))
+
+                overlay, elapsed, support = self.tracker.step(self.frame, deliver)
                 skipped = 0 if self.previous_index is None else max(0, self.frame.index - self.previous_index - 1)
                 self.previous_index = self.frame.index
                 if overlay is not None:
                     image = overlay
-                    estimate = self.tracker.filter.latest()
+                    (estimate, published_pose, age), = delivered
+                    if new_frame is not None and estimate.stamp_s == new_frame.stamp:
+                        pose_base = published_pose
                     self.preview.observe(self.frame, self.source.K, pose_matrix(estimate.pose_base))
-                    if self.publish_pose is not None:
-                        published_pose = self.publish_pose(estimate)
-                        if new_frame is not None and estimate.stamp_s == new_frame.stamp:
-                            pose_base = published_pose
                     if self.status.startswith("Pose rejected"):
                         self.status = "Tracking  |  Kalman filter active"
                     self.samples.append((
-                        time.monotonic(), elapsed, (time.time() - self.frame.stamp) * 1000, skipped, support,
+                        time.monotonic(), elapsed, age, skipped, support,
+                        (self.frame.received - self.frame.stamp) * 1000,
                     ))
                 else:
                     self.status = f"Pose rejected: {self.tracker.reason}"
@@ -412,11 +425,11 @@ class Viewer:
     def panel(self, image: np.ndarray) -> np.ndarray:
         rows = [self.status]
         if len(self.samples) > 1:
-            stamps, tracking, age, skipped, support = np.asarray(self.samples).T
+            stamps, tracking, age, skipped, support, camera = np.asarray(self.samples).T
             fps = (len(stamps) - 1) / (stamps[-1] - stamps[0])
             metrics = (f"{fps:.1f} FPS   |   Track p50 {np.median(tracking):.1f} ms / "
                        f"p95 {np.percentile(tracking, 95):.1f} ms   |   "
-                       f"Frame age {np.median(age):.0f} ms   |   Skipped {int(skipped.sum())}   |   "
+                       f"Published at {np.median(age):.0f} ms (camera {np.median(camera):.0f})   |   Skipped {int(skipped.sum())}   |   "
                        f"Depth fit {support[-1]:.0%}")
             rows.append(metrics)
             if len(stamps) >= 30 and stamps[-1] >= self.report_at:
@@ -437,47 +450,80 @@ class Viewer:
                         scale, color, 1, cv2.LINE_AA)
         return canvas
 
+    def key(self, key: int) -> None:
+        if self.job is not None:
+            return
+        if key == ord("r"):
+            self.tracker = self.recovery = self.selected = self.box = self.start = None
+            self.preview.set_session(None)
+            self.samples.clear()
+            self.status = "Draw a box around the object."
+            if self.args.replay:
+                self.source = ReplaySource(self.args.replay)
+                self.frame = None
+                self.auto_start = True
+        if key in (10, 13) and self.selected is not None and self.box is not None:
+            self.recovery = None
+            self.start_registration(self.selected, self.box)
+        if (key == ord("d") and self.args.object and self.frame is not None and self.source is not None
+                and self.detection is None):
+            previous = self.tracker or self.recovery
+            self.recovery = previous
+            self.lost_at = time.perf_counter()
+            self.tracker = self.selected = self.box = self.start = None
+            self.samples.clear()
+            self.start_registration(self.frame, previous=previous)
+
+    def work(self) -> None:
+        """The worker thread: the window's events, then one frame, until the window closes."""
+        try:
+            while not self.finished.is_set():
+                while not self.events.empty():
+                    handler, values = self.events.get()
+                    handler(*values)
+                index = None if self.frame is None else self.frame.index
+                self.picture = self.update()
+                if self.frame is None or self.frame.index == index:
+                    # Without a new frame nothing paced this round.
+                    time.sleep(0.01)
+        except BaseException as error:  # noqa: BLE001 - raised again by run()
+            self.failure = error
+        finally:
+            self.stop_camera()
+            self.finished.set()
+
     def run(self):
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(WINDOW, 960 + 2 * PREVIEW_WIDTH, 660)
-        cv2.setMouseCallback(WINDOW, self.mouse)
+        cv2.setMouseCallback(WINDOW, lambda *event: self.events.put((self.mouse, event)))
+        worker = threading.Thread(target=self.work, name="tracking", daemon=True)
+        worker.start()
+        shown = None
         try:
-            while cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) >= 1:
-                cv2.imshow(WINDOW, self.update())
-                key = cv2.waitKey(15 if self.source is None or self.selected is not None else 1) & 0xFF
+            while not self.finished.is_set() and cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) >= 1:
+                picture = self.picture
+                if picture is not None and picture is not shown:
+                    cv2.imshow(WINDOW, picture)
+                    shown = picture
+                key = cv2.waitKey(15) & 0xFF
                 if key in (27, ord("q")):
                     break
-                if self.job is not None:
-                    continue
-                if key == ord("r"):
-                    self.tracker = self.recovery = self.selected = self.box = self.start = None
-                    self.preview.set_session(None)
-                    self.samples.clear()
-                    self.status = "Draw a box around the object."
-                    if self.args.replay:
-                        self.source = ReplaySource(self.args.replay)
-                        self.frame = None
-                        self.auto_start = True
-                if key in (10, 13) and self.selected is not None and self.box is not None:
-                    self.recovery = None
-                    self.start_registration(self.selected, self.box)
-                if (key == ord("d") and self.args.object and self.frame is not None and self.source is not None
-                        and self.detection is None):
-                    previous = self.tracker or self.recovery
-                    self.recovery = previous
-                    self.lost_at = time.perf_counter()
-                    self.tracker = self.selected = self.box = self.start = None
-                    self.samples.clear()
-                    self.start_registration(self.frame, previous=previous)
+                if key != 0xFF:
+                    self.events.put((self.key, (key,)))
         except KeyboardInterrupt:
             pass
         finally:
-            self.stop_camera()
+            self.finished.set()
+            worker.join(timeout=5.0)
             cv2.destroyAllWindows()
+        if self.failure is not None:
+            raise self.failure
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--l515-color-fps", type=int, choices=(30, 60), default=30,
+                        help="L515 color rate; inference.perception.l515_latency measures which one arrives earlier")
     parser.add_argument("--serial", default="", help="L515 serial number")
     parser.add_argument("--l515-preset", choices=("short-range", "max-range"), default="short-range",
                         help="L515 depth preset (default: short-range for close objects)")

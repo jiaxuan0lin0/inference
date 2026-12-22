@@ -143,7 +143,7 @@ def main() -> int:
                 frame = l515.newest()
                 view = RGBDView(frame.color, frame.depth, l515.K, camera, np.zeros(frame.depth.shape, dtype=bool), 0)
             finally:
-                l515.pipeline.stop()
+                l515.close()
         else:
             view = load_snapshot(args.data)
         result = onboard(view, args)

@@ -1,138 +1,81 @@
 """``InferenceRuntime``: a trained AdjustOnTable policy on the real FR3 + Sharpa Wave, one 60 Hz control step at a time.
 
-Per control step (:meth:`InferenceRuntime.step`): the readings -> the palm by forward kinematics -> the actor's
-observation groups (observations.py) -> the actor (its LSTM memory advanced; the D2 split head's env actions) -> the PC
-side (commands.py) -> the command, held until the next step. No simulator runs: every definition is the training code's,
-imported (checkpoint.py, observations.py, commands.py, objects.py say which).
+Per control step the native core (inference/core) turns the readings into the palm pose, the actor's inputs, the network's
+output and the commands held until the next step. It runs on one CPU thread; PyTorch reads the checkpoint and encodes a
+new object, and nothing here needs the training code or a simulator.
 
-The checkpoint's line has no force unloading: its action terms read no contact force (commands.py).
-
-Commands: the arm's held joint target after the PC-side processing (command filter, acceleration limit, windup
-projection, joint limits); the low-level PC ramps linearly to each arrived target over one control step (its rate
-within libfranka's velocity envelope) and tracks the ramp with its joint PD and gravity compensation (training's plant:
-K = 600, 1000, 600, 1000, 250, 450, 112.5 N m/rad, D = 64, 90, 62, 77, 11.2, 18, 6.8 N m s/rad). The hand's MIT command
-(q*, qd* = 0, tau_ff), held for the step, runs with the MIT gains of the training's hand USD.
+Commands: the arm's held joint target after the acceleration limit, the windup bound and the joint limits; the low-level
+PC ramps linearly to each arrived target over one control step (its rate within libfranka's velocity envelope) and tracks
+the ramp with its joint PD and gravity compensation. The hand's MIT command (q*, qd* = 0, tau_ff) is held for the step.
+The gains are in real_world/ROBOT_SETTINGS.md.
 
 Frames (every reading, the task and the commands are in the FR3 base frame, link0):
-* Training's world: per environment, the table top at z = 0 (the box x in [-0.25, 0.30], y in [-0.35, 0.35] m, 0.30 m
-  thick) and the FR3 base at (-0.50, 0, -dh) with identity orientation; dh ~ U(-1, 1) cm per training episode (the
-  table-height randomization moves the base), 0 in playback. A training-world pose maps to the base frame by
-  subtracting the base position (no rotation). In the base frame the table top is at z = dh (nominal 0: the base's
-  mounting face level with the table top) and the table spans x in [0.25, 0.80], y in [-0.35, 0.35] m.
-* The palm is the Sharpa ``right_hand_C_MC`` link frame, from the arm joints by the FR3 chain and the hand mount of
-  manipulation/robots/fr3_sharpa_geometry.HAND_MOUNT (``FR3_ADAPTER``, default the V3 AxialNut adapter: the
-  checkpoint's recorded mount); ``TaskSpec``'s palm pose is that frame in the object frame.
-* The object frame is the frame of the mesh given to :meth:`set_object` (the asset's root origin in training): the
-  perception reports its pose, ``TaskSpec`` is expressed in it. Training objects have their origin at their
-  axis-aligned bounding-box centre (objects.py).
-* The lift target T is the base height + H (H ~ U(0.25, 0.35) m drawn per training episode, fixed for the episode):
-  T = H here. The actor reads (T - z_obj) / 0.30 m clamped to [-1, 2], z_obj the perceived object origin's height.
+* The table top is level with the base's mounting face (training: within +-1 cm) and spans x in [0.25, 0.80],
+  y in [-0.35, 0.35] m.
+* The palm is the Sharpa ``right_hand_C_MC`` link frame, from the arm joints by the FR3 chain and the hand mount the
+  checkpoint records; ``TaskSpec``'s palm pose is that frame in the object frame.
+* The object frame is the frame of the mesh given to :meth:`set_object`: the perception reports its pose, ``TaskSpec`` is
+  expressed in it (objects.py).
+* The lift target is the height H above the base (training: H ~ U(0.25, 0.35) m per episode).
 
-The real setup must calibrate: the camera -> FR3 base extrinsics (the object pose in the base frame); the table top
-level with the base's mounting face (trained within +-1 cm) and the table at the trained place; the hand mount as the
-checkpoint's (checked against fr3_sharpa_geometry at construction); the object mesh in metres, in the perception's
-model frame, its origin at the bounding-box centre; the camera clock against the robot's (``Reading.object_age_s``,
-which the actor does not read - the policy node's check of the pose's age against training's range); joint orders
-(FR3_JOINT_NAMES, SHARPA_JOINT_NAMES) and zeros as the simulator's. Training's sensing ranges the real loop should stay
-within: proprioception delay 0-25 ms, arm / hand command delay 0-33 / 0-25 ms, object pose delay 0-150 ms with 30 Hz
-frames and 2.5 % dropped frames (no outages) (core/sensing/sensor_model.py, the checkpoint's sensor_model record).
+The real setup must calibrate the camera -> FR3 base extrinsics, the camera clock against the robot's
+(``Reading.object_age_s``, which the actor does not read) and the joint orders and zeros (robot.py).
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
-import torch
+
+from inference.core import PolicyCore
 
 from .api import HubCheckpoint, Reading, RobotCommand, TaskSpec
-from .checkpoint import (
-    CheckpointConstants,
-    build_actor,
-    check_robot_geometry,
-    read_checkpoint,
-    resolve_checkpoint,
-    use_training_numerics,
-)
-from .commands import CommandSide
+from .checkpoint import CheckpointConstants, check_structure, network, read_checkpoint, resolve_checkpoint
 from .objects import ObjectEncoder, ObjectRows
-from .observations import GROUP_WIDTHS, ActorObservations, Readings, Task
-from .palm import PalmReading
 
 
 class InferenceRuntime:
-    """One trained AdjustOnTable checkpoint as a 60 Hz controller (module docstring): ``checkpoint`` a local file or a
-    hub reference, ``shape_encoder`` the frozen v2 shape encoder file the training's shape table was built with (a
-    local file or a hub reference; :meth:`set_object` encodes the object with it), ``block`` the SAPG block it plays,
-    ``device`` the actor's device (the CPU, or CUDA with the training's TF32 numerics)."""
+    """One trained checkpoint as a 60 Hz controller (module docstring): ``checkpoint`` a local file or a hub reference,
+    ``shape_encoder`` the frozen v2 shape encoder file (a local file or a hub reference), ``block`` the SAPG block it
+    plays."""
 
     def __init__(self, checkpoint: str | Path | HubCheckpoint, *, shape_encoder: str | Path | HubCheckpoint,
-                 block: int, device: str = "cpu") -> None:
-        self.device = torch.device(device)
-        loaded, contract = read_checkpoint(checkpoint)
-        check_robot_geometry(contract)
+                 block: int) -> None:
+        weights, contract = read_checkpoint(checkpoint)
+        check_structure(contract)
         self.constants = CheckpointConstants.from_contract(contract)
         if not 0 <= int(block) < self.constants.sapg_blocks:
             raise ValueError(f"block must be 0..{self.constants.sapg_blocks - 1} (the leader is "
                              f"{self.constants.sapg_leader}).")
-        use_training_numerics(self.device)
-        self.actor = build_actor(loaded, self.constants, GROUP_WIDTHS, self.device)
-        self.actor.ensure_memory(1)
-        self.commands = CommandSide(self.constants, 1, self.device)
-        self.observations = ActorObservations(self.constants, 1, self.device, block=int(block))
-        self.palm = PalmReading(1, self.device)
+        arrays, layers = network(weights, int(block))
+        self.core = PolicyCore({**self.constants.arrays(), **arrays}, layers)
         self.encoder = ObjectEncoder(resolve_checkpoint(shape_encoder))
         self.objects: ObjectRows | None = None
-        self.task: Task | None = None
-        # The latest step's observation groups and env actions (diagnostics).
-        self.last_observations = None
-        self.last_actions = None
 
-    def set_object(self, mesh_path: str) -> None:
+    def set_object(self, mesh_path: str | Path) -> None:
         """Encode the object of the metric mesh file ``mesh_path`` (objects.py) and use it."""
         self.use_object(self.encoder.mesh_rows(mesh_path))
 
     def use_object(self, rows: ObjectRows) -> None:
-        """Use one object's encoding rows (slot 0): the ``object_shape`` row, the snapshot's and the actor attention's
-        point-token row."""
-        self.objects = rows.to(self.device)
-        self.actor.hand_object_attention.set_token_table(self.objects.points, self.objects.normals,
-                                                         self.objects.scales)
+        for name, value in rows.arrays().items():
+            self.core.set(name, value)
+        self.objects = rows
 
-    @torch.inference_mode()
     def reset(self, task: TaskSpec, reading: Reading) -> None:
-        """A new episode: the held targets at the measured joints, both command filters at rest, no feed-forward, the
-        LSTM memory zero, the task fixed for the episode."""
-        f = self._tensor
-        quaternion = f(task.palm_quaternion_object)
-        self.task = Task(palm_position=f(task.palm_position_object),
-                         palm_quaternion=quaternion / torch.linalg.vector_norm(quaternion, dim=-1, keepdim=True),
-                         hand_q=f(task.hand_q_target), object_slot=torch.zeros(1, dtype=torch.long, device=self.device),
-                         lift_target=f([task.lift_height_m])[0])
-        lanes = torch.zeros(1, dtype=torch.long, device=self.device)
-        self.commands.reset(lanes, f(reading.arm_q), f(reading.hand_q))
-        self.actor.reset(torch.ones(1, dtype=torch.bool, device=self.device))
+        """A new episode: the held targets at the measured joints, no feed-forward, the LSTM memory zero, the task fixed
+        for the episode."""
+        if self.objects is None:
+            raise RuntimeError("No object is set.")
+        quaternion = np.asarray(task.palm_quaternion_object, dtype=np.float64)
+        self.core.reset(np.concatenate((task.palm_position_object, quaternion / np.linalg.norm(quaternion),
+                                        task.hand_q_target, [task.lift_height_m])), reading.arm_q, reading.hand_q)
 
-    @torch.inference_mode()
     def step(self, reading: Reading) -> RobotCommand:
         """One control step: this step's readings in, the command to hold until the next step out."""
-        f = self._tensor
-        arm_q, arm_dq = f(reading.arm_q), f(reading.arm_dq)
-        palm_pose, palm_vel = self.palm(arm_q, arm_dq)
-        readings = Readings(arm_q=arm_q, arm_dq=arm_dq, hand_q=f(reading.hand_q), hand_dq=f(reading.hand_dq),
-                            palm_pose=palm_pose, palm_vel=palm_vel, object_pose=f(reading.object_pose))
-        obs = self.observations.build(readings, self.task, self.commands, self.objects)
-        actions = self.actor.env_actions(self.actor(obs), obs)
-        self.commands.step(actions, readings.arm_q, readings.hand_q)
-        self.last_observations, self.last_actions = obs, actions
-        numpy = lambda value: value[0].detach().cpu().numpy().astype(np.float64)  # noqa: E731
-        return RobotCommand(arm_q_target=numpy(self.commands.held_target),
-                            hand_q_target=numpy(self.commands.hand_target),
-                            hand_qd_target=np.zeros(len(self.constants.hand_command_velocity)),
-                            hand_tau_ff=numpy(self.commands.feedforward_torque))
-
-    def _tensor(self, value) -> torch.Tensor:
-        """A (1, ...) float32 lane tensor of a reading or task value."""
-        return torch.as_tensor(np.asarray(value, dtype=np.float32), device=self.device)[None]
+        command = self.core.step(np.concatenate(
+            (reading.arm_q, reading.arm_dq, reading.hand_q, reading.hand_dq, reading.object_pose))).astype(np.float64)
+        return RobotCommand(arm_q_target=command[:7], hand_q_target=command[7:29], hand_qd_target=np.zeros(22),
+                            hand_tau_ff=command[29:])
 
 
 __all__ = ["InferenceRuntime"]

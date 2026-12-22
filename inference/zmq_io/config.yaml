@@ -9,11 +9,12 @@ zmq:
   control_port: 5559        # REP: run_grasp, cancel, status
 
 policy:
-  # aot_fr3_padfric model_4900, SAPG block 1 (a public Hugging Face repository: no login needed).
+  # This published checkpoint (aot_fr3_padfric model_4900, block 1) belongs to the earlier line: the runtime here refuses
+  # it. Until a checkpoint of schema 211 is published, set checkpoint_path to a local one, and block to its best SAPG block.
   checkpoint_repo_id: GayunLam/functional-grasping-checkpoints
   checkpoint_file: aot_fr3_padfric/model_4900.pt
   checkpoint_revision: 18799b6b202696aec91d64b14ef91fe490b2a1a9
-  # A local file instead (non-empty: used). This code runs rule-B checkpoints (schema >= 172) only, with block = the
+  # A local file instead (non-empty: used). The runtime plays checkpoints of schema 211 only, with block = the
   # checkpoint's best SAPG block (inference/README.md).
   checkpoint_path: ""
   # The frozen v2 shape encoder the training's shape table was built with: run_grasp's mesh is encoded with it.
@@ -22,8 +23,6 @@ policy:
   shape_encoder_revision: 10a162a4e7a8a17f8b937df66e8e7549ae7c85cc
   shape_encoder_path: ""              # a local file instead (non-empty: used)
   block: 1
-  device: cpu                         # batch 1: CPU 11 ms median / 0 skipped, CUDA 15 ms / 6 % skipped (RTX 4070 laptop, 2026-12-08)
-  torch_threads: 1
   episode_length_s: 15.0
   # The oldest object pose training's actor reads: the 150 ms delay range + two 30 Hz frame periods (a dropped frame).
   object_age_training_max_s: 0.2167

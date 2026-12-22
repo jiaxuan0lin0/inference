@@ -16,35 +16,12 @@ from collections.abc import Sequence
 import torch
 from torch import Tensor, nn
 
-from . import pointnet2_torch
-
-FPS_BACKENDS = ("auto", "cuda", "torch")
+from inference.core import farthest_points
 
 
-def resolve_fps_backend(backend: str) -> str:
-    """``cuda`` = furthest-point sampling of the pointnet2_ops extension, ``torch`` = its pure-PyTorch port.
-
-    ``auto`` prefers the extension when it is installed and CUDA is available. Both start at point 0 and pick the same
-    points up to float32 near-ties (see ``pointnet2_torch``).
-    """
-    if backend not in FPS_BACKENDS:
-        raise ValueError(f"fps_backend must be one of {FPS_BACKENDS}; got {backend!r}.")
-    if backend != "auto":
-        return backend
-    try:
-        import pointnet2_ops.pointnet2_utils  # noqa: F401
-    except ImportError:
-        return "torch"
-    return "cuda" if torch.cuda.is_available() else "torch"
-
-
-def furthest_point_sample(xyz: Tensor, npoint: int, backend: str) -> Tensor:
+def furthest_point_sample(xyz: Tensor, npoint: int) -> Tensor:
     """Indices, shape (B, npoint), of furthest-point samples of clouds of shape (B, N, 3), starting at point 0."""
-    if backend == "cuda":
-        from pointnet2_ops.pointnet2_utils import furthest_point_sample as cuda_furthest_point_sample
-
-        return cuda_furthest_point_sample(xyz.contiguous(), npoint).long()
-    return pointnet2_torch.furthest_point_sample(xyz, npoint)
+    return torch.stack([torch.from_numpy(farthest_points(cloud.numpy(), npoint, 0)) for cloud in xyz])
 
 
 @torch.no_grad()
@@ -80,20 +57,19 @@ class SetAbstraction(nn.Module):
     The MLP input of a pair is the point's offset from the centre followed by the point's feature.
     """
 
-    def __init__(self, *, npoint: int, radius: float, in_channels: int, widths: Sequence[int], fps_backend: str):
+    def __init__(self, *, npoint: int, radius: float, in_channels: int, widths: Sequence[int]):
         super().__init__()
         if npoint <= 0 or radius <= 0.0 or not widths:
             raise ValueError("A set abstraction needs npoint > 0, radius > 0 and at least one MLP layer.")
         self.npoint = int(npoint)
         self.radius = float(radius)
-        self.fps_backend = resolve_fps_backend(fps_backend)
         self.mlp = shared_mlp([in_channels + 3, *widths])
 
     def forward(self, xyz: Tensor, features: Tensor | None) -> tuple[Tensor, Tensor]:
         """Centres (B, npoint, 3) and pooled features (B, npoint, widths[-1]) of points (B, N, 3) with features
         (B, N, in_channels), or ``None`` when ``in_channels`` is 0."""
         batch, size, _ = xyz.shape
-        index = furthest_point_sample(xyz, self.npoint, self.fps_backend)
+        index = furthest_point_sample(xyz, self.npoint)
         centres = xyz.gather(1, index[..., None].expand(-1, -1, 3))
         pair_centre, pair_point = ball_pairs(centres, xyz, self.radius)
         inputs = xyz.reshape(-1, 3)[pair_point] - centres.reshape(-1, 3)[pair_centre]
@@ -120,12 +96,4 @@ class GlobalSetAbstraction(nn.Module):
         return hidden.view(batch, size, -1).amax(dim=1)
 
 
-__all__ = [
-    "FPS_BACKENDS",
-    "GlobalSetAbstraction",
-    "SetAbstraction",
-    "ball_pairs",
-    "furthest_point_sample",
-    "resolve_fps_backend",
-    "shared_mlp",
-]
+__all__ = ["GlobalSetAbstraction", "SetAbstraction", "ball_pairs", "furthest_point_sample", "shared_mlp"]

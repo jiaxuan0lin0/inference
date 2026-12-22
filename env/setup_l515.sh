@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # librealsense 2.54.2 (the last release that supports the L515) with the RSUSB backend (no kernel patches: works under
-# WSL2 / usbipd) and pyrealsense2 for the FoundationPose venv's Python 3.10. No sudo here; once beforehand:
+# WSL2 / usbipd) and pyrealsense2 for the FoundationPose venv's Python 3.11. No sudo here; once beforehand:
 #
 #   sudo apt-get install -y libusb-1.0-0-dev libudev-dev libssl-dev pkg-config
 #   sudo curl -fsSL https://raw.githubusercontent.com/IntelRealSense/librealsense/v2.54.2/config/99-realsense-libusb.rules \
@@ -13,7 +13,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/third_party/librealsense"
 PREFIX="$SRC/install"
 VENV="${VENV_FP:-$ROOT/.venv-fp}"
-PYTHON="${PYTHON:-$("${UV:-$HOME/.local/bin/uv}" python find 3.10)}"
+PYTHON="${PYTHON:-$("${UV:-$HOME/.local/bin/uv}" python find 3.11)}"
 
 [ -d "$SRC/.git" ] || git clone --depth 1 --branch v2.54.2 https://github.com/IntelRealSense/librealsense.git "$SRC"
 cmake -S "$SRC" -B "$SRC/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \

@@ -6,7 +6,7 @@ bringup launch files):
 | Topic | Type | Content |
 |---|---|---|
 | `color/image` | `sensor_msgs/Image` rgb8 | rectified color |
-| `aligned_depth/image` | `sensor_msgs/Image` 32FC1 | depth [m] aligned to the rectified color, 0 = no return |
+| `aligned_depth/image` | `sensor_msgs/Image` 32FC1 | depth [m] along the color camera's axis, at the rectified color's pixels, 0 = no return |
 | `color/camera_info` | `sensor_msgs/CameraInfo` | pinhole K, zero distortion |
 
 All three share the capture stamp and `frame_id` (the color optical frame). This is the input format of Isaac ROS

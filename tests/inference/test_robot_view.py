@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from inference.perception.fp_live import load_calibration
-from inference.perception.fp_tracking import nearest_depth, robot_depth
+from inference.core import nearest_depth
+from inference.perception.fp_tracking import STRIDE, robot_depth
 from inference.perception.robot_view import ROOT, URDF, RobotModel, RobotObserver, RobotStates, RobotView
 
 
@@ -51,7 +52,7 @@ def test_widened_surface_points_leave_no_holes_in_the_robot_silhouette(model):
     for _ in range(12):
         q = np.r_[home + rng.uniform(-0.5, 0.5, 7), rng.uniform(0.0, 1.0, 22)]
         widened = robot_depth(RobotView(model.surface(T_camera_base @ model.link_poses(q)), np.eye(4)), K, depth)
-        reference = nearest_depth(dense.surface(T_camera_base @ dense.link_poses(q)), K, widened.shape)
+        reference = nearest_depth(dense.surface(T_camera_base @ dense.link_poses(q)), K, STRIDE, widened.shape)
         seen = np.isfinite(reference)
         assert np.all(np.isfinite(widened[seen]))
         cells += np.count_nonzero(seen)

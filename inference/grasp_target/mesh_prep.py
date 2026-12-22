@@ -17,7 +17,7 @@ floating scene; Dexonomy's DGN_5k objects were made this way: their CoACD pieces
 
 The object USD has the training objects' layout (the dataset's v2 USDs as the v3_mass build authors them,
 scripts/functional_grasping/targets/build_authored_mass_dataset.py): a rigid body ``/Object`` with the authored mass,
-centre of mass and inertia of the printed solid (core/scene/object_mass_properties.py: m = min(450 kg/m^3 V, 0.5 kg));
+centre of mass and inertia of the printed solid (mass.py: m = min(450 kg/m^3 V, 0.5 kg));
 ``/Object/visual`` the watertight ``simplified.obj`` (the v2 visual mesh is Dexonomy's ``simplified.obj``) and
 ``/Object/collisions/piece_*`` convex pieces (``convexHull``, guide purpose, friction 0.6), all at unit scale with
 ``xformOp:scale`` (L, L, L) like the v3 USDs, spawned at scale 1. The v2 pieces' generator is not recorded (convex
@@ -43,7 +43,7 @@ from pathlib import Path
 
 import numpy as np
 
-from manipulation.tasks.functional_grasping.core.scene.object_mass_properties import (
+from .mass import (
     OBJECT_MASS_MAX_KG,
     PRINT_DENSITY_KG_M3,
     nominal_mass_properties,

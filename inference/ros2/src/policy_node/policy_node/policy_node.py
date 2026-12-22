@@ -12,13 +12,10 @@ it; one still waiting at the next policy tick is replaced by that tick's (counte
 The episode ends after ``episode_length_s`` (training's 15 s) or on cancel; the node then stops publishing and the
 low-level PC holds the last targets.
 
-Threads and the interpreter lock: the runtime's step is mostly Python (a single-lane actor and its observation terms),
-so it holds the interpreter lock most of its time, and a waiting thread gets the lock only after the switch interval
-(5 ms by default, longer than a tick). The node sets the switch interval to ``LOCK_SWITCH_INTERVAL_S`` (0.2 ms): with
-steps that hold the lock throughout (tests/inference/ros2/test_policy_node.py) a tick's publication came at most
-0.8 ms late, 5.4 ms with the default. Threads rather than a separate runtime process: the runtime keeps its state (the
-LSTM memory, the command filters) in the node's process and needs no transport; the tick delays are reported in
-PolicyStep. ``torch_threads`` sets the runtime's CPU threads (main; one measured best on four cores).
+Threads and the interpreter lock: the runtime's step is native code that releases the interpreter lock (about 1.6 ms on
+one CPU thread), so the hand ticks are not held up by it. Around it the step thread runs little Python; the node keeps
+the switch interval at ``LOCK_SWITCH_INTERVAL_S`` (0.2 ms, 5 ms by default) for those parts. The tick delays are
+reported in PolicyStep.
 
 Object age: an age beyond ``object_age_training_max_s`` (training's delay range and two frame periods: a dropped
 frame) is outside training. It is
@@ -37,8 +34,8 @@ Readings: the joint states may arrive at the low-level PC's kHz rate. Their subs
 spins and the policy tick takes the newest message of each (``Newest``), so incoming messages cost no executor
 callbacks: with callbacks, rclpy's executor took the interpreter from the loop and steps came seconds late.
 
-The node runs in the Python environment of the training code (torch, the ``manipulation`` package): its script runs
-the ``python3`` first on PATH.
+The node runs in the runtime's Python environment (env/requirements-runtime.txt): its script runs the ``python3`` first on
+PATH.
 """
 
 from __future__ import annotations
@@ -78,14 +75,14 @@ class PolicyNode(Node):
     """Parameters: the checkpoint - ``checkpoint_repo_id``, ``checkpoint_file`` and ``checkpoint_revision`` (a Hugging
     Face model repository, the file's path in it and the revision), or a local file ``checkpoint_path`` (non-empty:
     used instead) -, the frozen shape encoder the same way (``shape_encoder_repo_id``, ``shape_encoder_file``,
-    ``shape_encoder_revision``, ``shape_encoder_path``), ``block`` (the SAPG block), ``device``, ``torch_threads``, ``episode_length_s``,
+    ``shape_encoder_revision``, ``shape_encoder_path``), ``block`` (the SAPG block), ``episode_length_s``,
     ``object_age_training_max_s``, the JointState names in the runtime's order ``arm_joint_names`` (fr3_joint1 ..
-    fr3_joint7) and ``hand_joint_names`` (manipulation.sharpa_hand.SHARPA_JOINT_NAMES), and the topics
+    fr3_joint7) and ``hand_joint_names`` (inference.runtime.robot.HAND_JOINT_NAMES), and the topics
     ``arm_joint_state_topic``, ``hand_joint_state_topic``, ``object_pose_topic``, ``arm_target_topic``,
     ``hand_command_topic``.
 
     Args:
-        make_runtime: ``(checkpoint, *, shape_encoder, block, device)`` -> the runtime (``InferenceRuntime``);
+        make_runtime: ``(checkpoint, *, shape_encoder, block)`` -> the runtime (``InferenceRuntime``);
             ``checkpoint`` and ``shape_encoder`` each a local path or a ``HubCheckpoint``.
     """
 
@@ -98,7 +95,6 @@ class PolicyNode(Node):
 
         self.episode_steps = round(parameter("episode_length_s", 15.0) * CONTROL_HZ)
         self.object_age_training_max_s = parameter("object_age_training_max_s", 0.2167)
-        self.torch_threads = parameter("torch_threads", 1)
         self.arm_joint_names = list(parameter("arm_joint_names", Parameter.Type.STRING_ARRAY))
         self.hand_joint_names = list(parameter("hand_joint_names", Parameter.Type.STRING_ARRAY))
         def file(prefix: str):
@@ -112,7 +108,6 @@ class PolicyNode(Node):
             file("checkpoint"),
             shape_encoder=file("shape_encoder"),
             block=parameter("block", 2),
-            device=parameter("device", "cuda"),
         )
         self.running = False
         # The readings' subscriptions live on a node no executor spins: the control loop takes their newest messages
@@ -410,13 +405,10 @@ def _age(now: Time, header: Header) -> float:
 
 
 def main(args=None):
-    import torch
-
     from inference.runtime import InferenceRuntime
 
     rclpy.init(args=args)
     node = PolicyNode(InferenceRuntime)
-    torch.set_num_threads(node.torch_threads)
     executor = MultiThreadedExecutor(num_threads=3)
     executor.add_node(node)
     try:

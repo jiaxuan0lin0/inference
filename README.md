@@ -1,7 +1,7 @@
 # Functional grasping inference (FR3 + Sharpa Wave)
 
-Real-robot inference for the `aot_fr3_padfric` policy (`model_4900`, SAPG block 1): policy server over ZeroMQ and
-L515 + FoundationPose perception. No Isaac Sim, no ROS.
+Real-robot inference for the AdjustOnTable policy: policy server over ZeroMQ and L515 + FoundationPose perception. The
+policy steps in this repository's own C++ core; no training code, simulator or ROS is needed on the robot's PC.
 
 ## Setup
 
@@ -95,7 +95,6 @@ Add `--mesh OBJECT.glb --pose OBJECT.pose.json` to preview a reconstructed objec
 git clone --depth 1 --filter=blob:none --sparse https://github.com/google-deepmind/mujoco_menagerie.git third_party/mujoco_menagerie
 git -C third_party/mujoco_menagerie sparse-checkout set franka_fr3
 source .venv-fp/bin/activate
-python -m pip install mujoco==3.3.3
 python -m inference.mujoco_sim --mesh OBJECT.glb --pose OBJECT.pose.json \
   --calibration SIM_CAMERA.yaml --mass-g 1000 --track-camera
 ```
@@ -121,7 +120,6 @@ Open the desktop workbench from the repository root in the policy environment wi
 the setup above.
 
 ```bash
-.venv/bin/python -m pip install mujoco==3.3.3
 .venv/bin/python -m inference.grasp_ui --targets DIR/targets.npz --count 6
 ```
 
@@ -181,11 +179,12 @@ Message format: [`inference/zmq_io/protocol.py`](inference/zmq_io/protocol.py). 
 
 | Path | Contents |
 |---|---|
-| `inference/runtime/` | `InferenceRuntime` |
+| `inference/runtime/` | `InferenceRuntime`: a checkpoint as a 60 Hz controller |
+| `inference/core/` | the C++ core: the policy step, camera frames, depth checks (built with g++ on first use) |
 | `inference/zmq_io/` | ZeroMQ protocol, policy server, robot client, operator CLI |
 | `inference/perception/` | OWLv2, SAM3D onboarding, live FoundationPose, pose fusion, mesh alignment, segmentation |
 | `inference/grasp_target/` | grasp target generation |
-| `manipulation/` | training code used by the runtime |
+| `manipulation/`, `scripts/` | training code, used only by `evalbench/` and the checks against the simulator |
 | `evalbench/` | the MuJoCo test of the policy with the `gt` / `gt_noise` / FoundationPose observation ([`inference/README.md`](inference/README.md)) |
 | `assets/` | robot assets (`sharpa_wave` is a submodule); FR3 + Sharpa URDF: `assets/fr3_sharpa/urdf/fr3_sharpa_v3_axialnut.urdf` |
 | `env/` | environment setup and checks |
