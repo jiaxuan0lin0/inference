@@ -6,8 +6,8 @@ import io
 
 import torch
 from rsl_rl.utils.logger import Logger
-from .episode_metrics import (divert_target_metrics, episode_means, expand_tables, flush_target_metrics,
-                              one_event_per_step, write_scalar_metrics)
+from .episode_metrics import (divert_target_metrics, episode_means, flush_target_metrics, one_event_per_step,
+                              write_scalar_metrics, writer_means_view)
 
 LoggerConsole = Callable[..., None]
 
@@ -38,18 +38,14 @@ class TaskLogger(Logger):
             self.cur_reward_sum += rewards
         self.cur_episode_length += 1
         done = dones > 0
-        # The reported episodes are the training lanes' (environments 0 .. training_lanes - 1); the smoothness lanes'
-        # episodes restart their sums without entering the history. Without a host synchronization: the step keeps
-        # its training lanes' done mask and every training lane's sums (a copy, before the finished ones restart);
-        # _flush_episode_history selects the finished rows once per update, in the same order.
-        training = getattr(self, "training_lanes", None)
-        lanes = slice(None) if training is None else slice(0, training)
-        history = [self.cur_reward_sum[lanes], self.cur_episode_length[lanes]]
+        # Without a host synchronization: the step keeps its done mask and every lane's sums (a copy, before the finished
+        # ones restart); _flush_episode_history selects the finished rows once per update, in the same order.
+        history = [self.cur_reward_sum, self.cur_episode_length]
         if intrinsic_rewards is not None:
-            history.extend((self.cur_ereward_sum[lanes], self.cur_ireward_sum[lanes]))
+            history.extend((self.cur_ereward_sum, self.cur_ireward_sum))
         if not hasattr(self, "_pending_episode_history"):
             self._pending_episode_history = []
-        self._pending_episode_history.append((done[lanes], torch.stack(history, dim=1)))
+        self._pending_episode_history.append((done, torch.stack(history, dim=1)))
         self.cur_reward_sum.masked_fill_(done, 0)
         self.cur_episode_length.masked_fill_(done, 0)
         if intrinsic_rewards is not None:
@@ -154,10 +150,11 @@ class TaskLogger(Logger):
 
     def write_log(self, payload: dict) -> None:
         """The writer process's part of one report: the logger holds the training process's values (its episode means
-        as one pooled entry - every MetricTable expanded into its scalars, the tags and values one process logged
-        before - the course's metrics, the reward history), then the report as it ran synchronously; then the writer's
-        count of the reports it dropped (``Perf/log_writer_dropped_updates``, LogWriter)."""
-        self.ep_extras = [expand_tables(payload["means"])]
+        as one pooled entry - episode_metrics.writer_means_view: its MetricTables expanded into the scalars one process
+        logged before, above the per-target limit only the episode family's - the course's metrics, the reward
+        history), then the report as it ran synchronously; then the writer's count of the reports it dropped
+        (``Perf/log_writer_dropped_updates``, LogWriter)."""
+        self.ep_extras = [writer_means_view(self, payload["means"])]
         curriculum = payload["curriculum"]
         self.curriculum_metrics_provider = None if curriculum is None else (lambda: curriculum)
         for name, values in payload["buffers"].items():

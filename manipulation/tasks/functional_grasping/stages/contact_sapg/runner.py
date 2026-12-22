@@ -46,8 +46,7 @@ class ContactSapgRunner(StageRunner):
         return int(self.cfg.get("contact_stop_min_iteration", 0))
 
     def print_lanes(self) -> None:
-        print(f"[CONTACT LANES] {self.alg.storage.num_envs} PPO training lanes per GPU in the SAPG blocks; the hand "
-              f"mean high-pass replays the {len(self.alg.hand_command_smoothness.lane_ids)} smoothness lanes only.")
+        print(f"[CONTACT LANES] {self.alg.storage.num_envs} PPO training lanes per GPU in the SAPG blocks.")
 
     def learn(self, num_learning_iterations: int, init_at_random_ep_len: bool = False) -> None:
         """Train until the stop rule holds (then save that iteration) or the budget ends."""

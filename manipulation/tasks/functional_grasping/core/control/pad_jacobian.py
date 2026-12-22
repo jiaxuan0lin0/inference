@@ -6,7 +6,7 @@ speed of joint j, in the palm frame (``right_hand_C_MC``). ``J_i^T a`` are the j
 [N] at the pad: every joint of the finger takes its lever arm's share, no other joint any.
 
 The chains come from the deployment URDF (manipulation/robots/sharpa_kinematics.py), the pad points are the task's own
-(stages/adjustontable/object_reach.pad_points: on each elastomer's palmar face). One batched pass over the chain's
+(core/sensing/pad_points.pad_points: on each pad's palmar face, in its DP's frame). One batched pass over the chain's
 segments - a loop over the URDF's fixed segment count, not over rows, fingers or joints.
 """
 
@@ -20,8 +20,7 @@ from torch import Tensor, nn
 
 from manipulation.robots import SHARPA_JOINT_NAMES
 from manipulation.robots.sharpa_kinematics import SHARPA_ROOT_LINK_NAME, SHARPA_URDF_PATH
-
-FINGERS = ("thumb", "index", "middle", "ring", "pinky")
+from manipulation.tasks.functional_grasping.core.sensing.pad_points import FINGERS, pad_points
 
 
 def _rpy(roll: float, pitch: float, yaw: float) -> np.ndarray:
@@ -32,7 +31,7 @@ def _rpy(roll: float, pitch: float, yaw: float) -> np.ndarray:
 
 
 def pad_chains(urdf_path=SHARPA_URDF_PATH, root_link: str = SHARPA_ROOT_LINK_NAME) -> tuple[dict, np.ndarray]:
-    """Per finger the URDF chain from the palm to its elastomer link, root first, as (xyz (3,), rotation (3, 3), joint
+    """Per finger the URDF chain from the palm to its DP link, root first, as (xyz (3,), rotation (3, 3), joint
     index in SHARPA_JOINT_NAMES or -1 for a fixed joint, unit axis (3,)) per joint; and the joints' rated torques
     (22,) [N m] (the URDF's effort limits)."""
     names = list(SHARPA_JOINT_NAMES)
@@ -55,7 +54,7 @@ def pad_chains(urdf_path=SHARPA_URDF_PATH, root_link: str = SHARPA_ROOT_LINK_NAM
         parents[joint.find("child").get("link")] = (joint.find("parent").get("link"), xyz, _rpy(*rpy), index, direction)
     chains = {}
     for finger in FINGERS:
-        link, chain = f"right_{finger}_elastomer", []
+        link, chain = f"right_{finger}_DP", []
         while link != root_link:
             link, xyz, rotation, index, direction = parents[link]
             chain.append((xyz, rotation, index, direction))
@@ -70,11 +69,9 @@ class PadJacobian(nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        from manipulation.tasks.functional_grasping.stages.adjustontable.object_reach import pad_points
-
         bodies, points = pad_points()
-        if bodies != tuple(f"right_{finger}_elastomer" for finger in FINGERS):
-            raise ValueError("The pad points must be the five elastomers' in finger order.")
+        if bodies != tuple(f"right_{finger}_DP" for finger in FINGERS):
+            raise ValueError("The pad points must be on the five distal phalanges in finger order.")
         chains, rated = pad_chains()
         joints, segments = len(SHARPA_JOINT_NAMES), max(len(chain) for chain in chains.values())
         xyz, fixed = np.zeros((len(FINGERS), segments, 3)), np.tile(np.eye(3), (len(FINGERS), segments, 1, 1))

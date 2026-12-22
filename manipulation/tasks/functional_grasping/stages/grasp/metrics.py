@@ -298,10 +298,10 @@ import io
 import statistics
 from contextlib import redirect_stdout
 from rsl_rl.utils.logger import Logger
-from ...core.rl.episode_metrics import divert_target_metrics, diverts_target_metrics, episode_means, write_scalar_metrics
+from ...core.rl.episode_metrics import divert_target_metrics, diverts_target_metrics, episode_means, expand_tables, write_scalar_metrics
 
 def log_console(logger, it, start_it, total_it, collect_time, learn_time, loss_dict, learning_rate, action_std, rnd_weight, print_minimal=False, width=80, pad=40) -> None:
-    metrics = readable_metrics(episode_means(logger))
+    metrics = readable_metrics(expand_tables(episode_means(logger)))
     if 'ContinuationPool/updated' in loss_dict:
         metrics.update({key: value for key, value in loss_dict.items() if key.startswith('ContinuationPool/')})
     provider = logger.curriculum_metrics_provider

@@ -233,12 +233,16 @@ class LiftState:
         self.episode_active = flags.clone()
         self.episode_step_rise = zeros.clone()
 
+    def reset_rows(self) -> list:
+        """The (buffer, value) row fills of a reset (the tracker's reset writes them in one launch): every tensor
+        but the start's (_START_FIELDS, written by the episode start before this reset)."""
+        return [(value, 0) for name, value in vars(self).items()
+                if isinstance(value, torch.Tensor) and name not in _START_FIELDS]
+
     def reset(self, env_ids=None) -> None:
         ids = row_index(env_ids)
-        for name, value in vars(self).items():
-            # The start's tensors (_START_FIELDS) were written by the episode start before this reset.
-            if isinstance(value, torch.Tensor) and name not in _START_FIELDS:
-                fill_rows(value, ids, 0)
+        for buffer, value in self.reset_rows():
+            fill_rows(buffer, ids, value)
 
     def begin_control_step(self) -> None:
         """The control step's start (task_state._on_control_step_begin): its first tick restarts ``step_charge``."""
@@ -410,20 +414,19 @@ class LiftEventLog:
 
     TAGS = tuple(f"Metrics/lift_events/{name}" for name in EVENT_COLUMNS) + ("Metrics/lift_events/drop_episode_share",)
 
-    def __init__(self, lift: LiftState, ladder) -> None:
+    def __init__(self, lift: LiftState) -> None:
         self.lift = lift
-        self.ladder = ladder
         # The tags' sums, then the episode count.
         self.sums = torch.zeros(len(self.TAGS) + 1, dtype=torch.float64, device=lift.events.device)
 
-    def add(self, ids: torch.Tensor) -> None:
-        """The ended episodes of ``ids`` (the training lanes': ladder.LadderState.training_lanes), before the lift's
-        reset; no host synchronization."""
+    def add(self, ids: torch.Tensor, weight: torch.Tensor | None = None) -> None:
+        """The ended episodes of ``ids``, before the lift's reset; ``weight`` (len(ids),) float64 1 for a counted
+        episode, 0 for one the solver fault ended (None: all counted); no host synchronization."""
         events = self.lift.events[ids]
         dropped = events[:, 2:].sum(-1, keepdim=True) > 0
-        lanes = (ids < self.ladder.training_lanes).to(torch.float64)
-        values = torch.cat((events.to(torch.float64), dropped.to(torch.float64), torch.ones_like(lanes)[:, None]), -1)
-        self.sums += (values * lanes[:, None]).sum(0)
+        counted = torch.ones(ids.shape[0], dtype=torch.float64, device=events.device) if weight is None else weight
+        values = torch.cat((events.to(torch.float64), dropped.to(torch.float64), torch.ones_like(counted)[:, None]), -1)
+        self.sums += (values * counted[:, None]).sum(0)
 
     def clear(self) -> None:
         self.sums.zero_()

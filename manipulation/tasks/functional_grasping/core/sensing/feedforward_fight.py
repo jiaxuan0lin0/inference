@@ -4,6 +4,7 @@ import math
 
 import torch
 
+from manipulation.tasks.functional_grasping.core.rl.episode_metrics import EpisodePair
 from manipulation.tensor_rows import fill_rows, row_index
 from manipulation.tasks.functional_grasping.core.sensing.pose_metrics import (
     pseudo_huber_cost,
@@ -15,8 +16,8 @@ At fixed MIT gains a hand joint's static drive is ``Kp (q* - q) + tau_ff``: insi
 ``q* + tau_ff / Kp`` acts, so the pair (q*, tau_ff) has a one-dimensional null space per joint, and a policy can hold a
 joint with a target far from it and a feed-forward torque pulling it back (incremental feed-forward traces: 85-99 % of
 the feed-forward torque of free fingers cancelled by an opposing PD offset; logs/training/ff_penalty_20261008). Per
-joint and control step, in the fixed cost unit ``s0`` (velocity limit x 0.05 s, the 20 Hz increment;
-hand_command_over_limit.HAND_STATE_COST_UNIT_S - a held-state torque, not a per-step increment, so the same opposition
+joint and control step, in the fixed cost unit ``s0`` (0.075 rad, the 20 Hz increment at 1.5 rad/s;
+hand_command_over_limit.HAND_STATE_COST_UNIT_RAD - a held-state torque, not a per-step increment, so the same opposition
 costs the same at any control rate; 60 Hz line, 2026-11-15):
 
     P = Kp (q* - Pi_C(q)),   F = tau_ff,   w = min(|P|, |F|) / (Kp s0) where P F < 0, else 0,
@@ -111,20 +112,26 @@ class HandFeedforwardFightMeter:
         self.overlap_sum += phase * raw.sum(dim=-1, keepdim=True)
         self.feedforward_sum += phase * (feedforward.abs() / unit).sum(dim=-1, keepdim=True)
 
+    def reset_rows(self) -> list:
+        """The (buffer, value) row fills of a reset (the tracker's reset writes them in one launch)."""
+        return [(value, 0.0) for value in (self.step_cost, self.cost_s, self.raw_cost_s, self.outside_cost_s,
+                                           self.time_s, self.fight_steps, self.beyond_effort_steps,
+                                           self.outside_steps, self.overlap_sum, self.feedforward_sum)]
+
     def reset(self, env_ids) -> None:
         env_ids = row_index(env_ids)
-        fill_rows(self.step_cost, env_ids, 0.0)
-        for value in (self.cost_s, self.raw_cost_s, self.outside_cost_s, self.time_s, self.fight_steps,
-                      self.beyond_effort_steps, self.outside_steps, self.overlap_sum, self.feedforward_sum):
-            fill_rows(value, env_ids, 0.0)
+        for buffer, value in self.reset_rows():
+            fill_rows(buffer, env_ids, value)
 
 
-def hand_feedforward_fight_metrics(meter: HandFeedforwardFightMeter, ids, num_joints: int) -> dict[str, torch.Tensor]:
+def hand_feedforward_fight_metrics(meter: HandFeedforwardFightMeter, ids,
+                                   num_joints: int) -> dict[str, torch.Tensor | EpisodePair]:
     """Episode metrics of the finishing episodes ``ids``, per phase: the means of the cost integral J (unweighted,
     x seconds), of its unprojected version and of the sampled seconds; and, pooled over these episodes (exposure
-    weighted, omitted when the phase was never sampled, so no false zero), the cost rate J per second and per joint-step
-    the shares with w > 1, |tau_ff| > E and q outside the command range and the mean unprojected overlap and
-    |tau_ff| in cost units."""
+    weighted), the cost rate J per second and per joint-step the shares with w > 1, |tau_ff| > E and q outside the
+    command range and the mean unprojected overlap and |tau_ff| in cost units - as EpisodePairs with count 0 when the
+    phase was never sampled in these episodes, so they add no false zero (the logged mean is over the batches that
+    sampled it; until 12-18 the keys were left out after a host read of the sampled time)."""
     metrics = {}
     for index, phase in enumerate(FIGHT_PHASES):
         tag = f"Metrics/feedforward_fight/{phase}"
@@ -135,18 +142,22 @@ def hand_feedforward_fight_metrics(meter: HandFeedforwardFightMeter, ids, num_jo
             metrics[f"{tag}/J_outside"] = meter.outside_cost_s[ids, index].mean()
         metrics[f"{tag}/seconds"] = seconds.mean()
         total = seconds.sum()
-        if not bool(total > 0.0):
-            continue
+        sampled = total > 0.0
+        count = sampled.to(total.dtype)
         joint_steps = total / meter.control_dt * num_joints
-        metrics[f"{tag}/rate"] = meter.cost_s[ids, index].sum() / total
-        metrics[f"{tag}/rate_raw"] = meter.raw_cost_s[ids, index].sum() / total
+
+        def pooled(value, sampled=sampled, count=count):
+            return EpisodePair(torch.where(sampled, value, 0.0), count)
+
+        metrics[f"{tag}/rate"] = pooled(meter.cost_s[ids, index].sum() / total)
+        metrics[f"{tag}/rate_raw"] = pooled(meter.raw_cost_s[ids, index].sum() / total)
         if meter.outside:
-            metrics[f"{tag}/rate_outside"] = meter.outside_cost_s[ids, index].sum() / total
-        metrics[f"{tag}/fight_share"] = meter.fight_steps[ids, index].sum() / joint_steps
-        metrics[f"{tag}/beyond_effort_share"] = meter.beyond_effort_steps[ids, index].sum() / joint_steps
-        metrics[f"{tag}/outside_share"] = meter.outside_steps[ids, index].sum() / joint_steps
-        metrics[f"{tag}/overlap_mean"] = meter.overlap_sum[ids, index].sum() / joint_steps
-        metrics[f"{tag}/feedforward_mean"] = meter.feedforward_sum[ids, index].sum() / joint_steps
+            metrics[f"{tag}/rate_outside"] = pooled(meter.outside_cost_s[ids, index].sum() / total)
+        metrics[f"{tag}/fight_share"] = pooled(meter.fight_steps[ids, index].sum() / joint_steps)
+        metrics[f"{tag}/beyond_effort_share"] = pooled(meter.beyond_effort_steps[ids, index].sum() / joint_steps)
+        metrics[f"{tag}/outside_share"] = pooled(meter.outside_steps[ids, index].sum() / joint_steps)
+        metrics[f"{tag}/overlap_mean"] = pooled(meter.overlap_sum[ids, index].sum() / joint_steps)
+        metrics[f"{tag}/feedforward_mean"] = pooled(meter.feedforward_sum[ids, index].sum() / joint_steps)
     return metrics
 
 

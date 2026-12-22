@@ -11,13 +11,12 @@ metric palm_points; no curriculum term."""
 
 from __future__ import annotations
 from typing import ClassVar
-from ...core.targets.defaults import ADJUSTONTABLE_TARGET_SET
+from ...core.targets.defaults import ADJUSTONTABLE_ARTIFACTS, ADJUSTONTABLE_TARGET_SET
 from isaaclab.utils.configclass import configclass
 from isaaclab.envs import ViewerCfg
 from manipulation.tasks.functional_grasping.core.env_cfg import (
     TabletopHandEnvCfg,
     arm_tabletop_scene,
-    configure_targets,
 )
 from manipulation.tasks.functional_grasping.core.control.arm_actions import ArmActionsCfg
 from manipulation.tasks.functional_grasping.core.scene.scene_cfg import ArmTabletopSceneCfg
@@ -80,22 +79,13 @@ class AdjustOnTableEnvCfg(TabletopHandEnvCfg):
     episode_length_s: float = 15.0
     target_set: str = ADJUSTONTABLE_TARGET_SET
     requires_dataset_objects: bool = True
-    target_artifacts: dict[str, str] = {
-        "settled_pose_bank_path": "derived_input/settled_pose_bank",
-        # The FR3 arm's starts (core/mdp/arm_starts.py, v6): composite near cells and hover cells per row; no wrap table.
-        "arm_start_table_path": "derived_input/arm_start_table",
-        # The grasp heights of the lift command (core/mdp/arm_grasp_heights.py): link8 above the base per target and
-        # resting orientation at the reference grasp.
-        "arm_grasp_height_table_path": "derived_input/arm_grasp_height_table",
-    }
+    target_artifacts: dict[str, str] = ADJUSTONTABLE_ARTIFACTS.copy()
 
     def __post_init__(self) -> None:
-        configure_targets(self)
+        # FunctionalGraspingEnv calls ensure_configured_targets after Hydra applies the user's selection.
+        # An explicit replay must not need the default set's arm tables during config construction.
         # The real loop's sensing (core/sensing/sensor_model.py; on in every run, user 11-19).
         configure_training_sensors(self)
         # No tracking loss (the user 11-30, "把中断给我拿掉吧"): the 30 Hz frames, their 2.5 % dropout and the episode's
         # bias stay.
         disable_object_outages(self)
-        # Room for the contact patches of 8192 environments per GPU (the main recipe, group HR).
-        self.sim.physics.gpu_max_rigid_patch_count = 524288
-        self.scene.palm_object_contact.max_contact_data_count_per_prim = 64

@@ -2,7 +2,6 @@
 (core/mdp/reset.LadderTargetSampling), each episode's ladder start (task_state.start_ladder) and the continuation pool's
 reset plan."""
 from __future__ import annotations
-from ...core.targets.defaults import ADJUSTONTABLE_TARGET_SET
 from typing import TYPE_CHECKING
 import torch
 from isaaclab.managers import EventTermCfg
@@ -12,10 +11,12 @@ from manipulation.tasks.functional_grasping.core.scene.object_density import obj
 from ...core.mdp.arm_reset import ARM_TABLE_HEIGHT_DR_M, ArmMountedResetMixin
 from ...core.mdp.settled_wrap import SettledWrapReset
 from ...core.scene.arm_friction import arm_friction_event
+from ...core.scene.pad_stiffness import pad_stiffness_event
 from ...core.scene.pd_gains import pd_gain_event
+from ...core.newton.solver_health import SolverHealthEvent, faulted
+from ...core.sensing.contact_sensing import request_contact_forces
 from ...core.mdp.reset import OBJECT_YAW_RANGE_RAD, LadderTargetSampling
 from ...core.task_state.tracker import get_task_state
-from ...core.targets.target_set import load as load_target_set
 from .ladder import START_SOURCE_NATIVE_HOVER, START_SOURCE_NATIVE_NEAR, START_SOURCE_POOL
 
 if TYPE_CHECKING:
@@ -38,6 +39,11 @@ class AdjustOnTableReset(LadderTargetSampling, ArmMountedResetMixin, SettledWrap
         super()._init_stage(cfg, env, targets, dtype)
         self.continuation_pool = None
 
+    def _near_capable_slots(self) -> torch.Tensor:
+        """The unified start pool's near items: the slots with a pair usable in some physics bin (the arm start table's
+        near weights)."""
+        return (self._arm_starts.near_weight > 0).any(0)
+
     def _ladder_row_labels(self, env) -> tuple[str, ...]:
         """The task state's ladder layout's row labels (its configuration's ``ladder_layout``; the term is built before
         the task state): the ladder target sampler's K rows. The runner checks them against the live task state's."""
@@ -50,8 +56,9 @@ class AdjustOnTableReset(LadderTargetSampling, ArmMountedResetMixin, SettledWrap
     def _monitor_counts(self, env_ids: torch.Tensor) -> torch.Tensor:
         """The SAPG per-block and start-kind monitors count native episodes only (plan B A15 (2)): a continuation-pool
         restore's episode (the ended snapshot's start source) is neither a near nor a hover start of its block's noise
-        from a fresh start."""
-        return get_task_state(self._env).ladder.ended_source[env_ids] != START_SOURCE_POOL
+        from a fresh start. An episode the solver fault ended has no outcome (core/newton/solver_health.py)."""
+        native = get_task_state(self._env).ladder.ended_source[env_ids] != START_SOURCE_POOL
+        return native & ~faulted(self._env, env_ids)
 
 
     def _after_write(
@@ -72,8 +79,8 @@ class AdjustOnTableReset(LadderTargetSampling, ArmMountedResetMixin, SettledWrap
 class AdjustOnTableEventsCfg:
     reset_scene = EventTermCfg(func=AdjustOnTableReset, mode="reset", params={
         "object_yaw_range_rad": OBJECT_YAW_RANGE_RAD,
-        "target_set_path": str(load_target_set(ADJUSTONTABLE_TARGET_SET).path),
-        "selected_target_ids": load_target_set(ADJUSTONTABLE_TARGET_SET).target_ids,
+        # Bound together with the scene and the arm tables by ensure_configured_targets.
+        "target_set_path": None, "selected_target_ids": (),
         "update_statistics": True, "failure_weighted_target_sampling": False,
         # The arm's home start (core/mdp/arm_reset.py) replaces the floating hand's palm-pose hover rule: no hand xy
         # offset or tilt (the joint noise moves the palm); the clearance stays the settled-pose reset's parameter. The
@@ -84,6 +91,9 @@ class AdjustOnTableEventsCfg:
         "dataset_rest_pose_share": 0.0, "hand_object_clearance_m": .06,
         "settled_pose_bank_path": None, "arm_start_table_path": None,
         "arm_grasp_height_table_path": None,
+        # The near start rows per (target, level) of the top-row cap (core/mdp/arm_starts.py read_near_start_rows;
+        # user 12-21); required, the launch passes it.
+        "near_start_row_table_path": None,
         # The table top's height relative to the FR3 base, +- this per episode (user 11-20; playback: 0).
         "table_height_dr_m": ARM_TABLE_HEIGHT_DR_M,
     })
@@ -98,3 +108,12 @@ class AdjustOnTableEventsCfg:
     # (user 11-20) the FR3's residual joint friction per environment and arm joint, Coulomb, J1-J4 U(0, 1.2) N m and
     # J5-J7 U(0, 0.8) N m, fixed for the run (core/scene/arm_friction.py).
     arm_friction = arm_friction_event()
+    # (user 12-18) the fingertip pads' contact stiffness per environment, one factor for the five pads, log-uniform in
+    # [0.5, 2] around the nominal 5800 N/m, damping fixed (core/scene/pad_stiffness.py).
+    pad_stiffness = pad_stiffness_event()
+    # MJWarp's per-row contact forces for the task's contact sensing (core/sensing/contact_sensing.py), requested before the
+    # first simulation reset.
+    contact_forces = EventTermCfg(func=request_contact_forces, mode="prestartup")
+    # The physics step's health counters (overflow bits, solver iterations, capacity peaks; core/newton/solver_health.py),
+    # sampled inside the captured step and read once per update.
+    solver_health = EventTermCfg(func=SolverHealthEvent, mode="startup")

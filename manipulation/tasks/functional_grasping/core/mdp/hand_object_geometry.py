@@ -141,8 +141,10 @@ class HandObjectGeometryObservation(ManagerTermBase):
                                        device=str(self._device))
         self._keypoint_offset = wp.array(np.asarray(offsets, dtype=np.float32), dtype=wp.vec3, device=str(self._device))
         self.tokens = hand_object_token_table(env)
-        # The token table's row of each environment's object: its configured slot.
-        self._registration = catalog.global_env_object_index.to(device=self._device, dtype=torch.int32).contiguous()
+        # The token table's row of each environment's object: its configured slot (the catalog's live int32 mirror).
+        self._registration = catalog.global_env_object_index_int32
+        if self._registration.device != self._device:
+            raise ValueError("The hand-object tokens and the object catalog must be on one device.")
         self._out = torch.zeros(env.num_envs, SNAPSHOT_WIDTH, device=self._device)
         print(f"[HAND-OBJECT TOKENS] {len(self.tokens.names)} catalog objects' point-token rows, {len(names)} "
               f"keypoints, snapshot {SNAPSHOT_WIDTH} columns.")

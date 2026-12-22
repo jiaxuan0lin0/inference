@@ -12,13 +12,19 @@ from pathlib import Path
 
 import numpy as np
 
-from ..artifacts import ArtifactHeader, content_digest, read_sidecar, require_kind, write_sidecar
-from .target_set import TargetSet, _digest_text, _keys, npz_bytes
+from ..artifacts import ArtifactHeader, content_digest, read_bound_sidecar, read_sidecar, require_kind, write_sidecar
+from .target_set import TargetSet, _digest_text, _keys, npz_bytes, sha256_file
 
+# The array files a training start maps in place (stored_arrays.py; uncompressed .npz): the arm start table's and the
+# grasp-height table's per-target contiguous columns, the hand-patch arrays and the two way tables. Their header digest
+# is the sha256 of the file's bytes (streamed by the offline check; the others' content_digest of the bytes holds them
+# in memory as text). "derived_input/arm_start_table" stays the arm start generator's per-target cache kind.
+FILE_DIGEST_KINDS = ("derived_input/arm_start_columns", "derived_input/arm_grasp_height_columns",
+                     "derived_input/reference_contact_patch_arrays", "derived_input/hand_node_way_table",
+                     "derived_input/hand_tip_way_table")
 KINDS = ("derived_input/geometry", "derived_input/settled_pose_bank", "derived_input/wrap_start_table",
          "derived_input/search_start_table", "derived_input/table_feasibility",
-         "derived_input/reference_contact_table", "derived_input/reference_contact_patches",
-         "derived_input/arm_start_table", "derived_input/arm_grasp_height_table")
+         "derived_input/reference_contact_table", "derived_input/arm_start_table", *FILE_DIGEST_KINDS)
 
 
 def _json_bytes(value):
@@ -318,9 +324,41 @@ def assemble(bundle, target_set: TargetSet, *, cache: DerivedCache, output, sett
 
 
 def read_assembled(path, kind, *, target_set):
+    """The offline check of an artifact read whole (producers, tools): the header's binding and its digest of the bytes
+    (an array file of FILE_DIGEST_KINDS: verify_assembled)."""
+    if kind in FILE_DIGEST_KINDS:
+        raise ValueError(f"A {kind} file is checked in place (verify_assembled), not read whole")
     data = Path(path).read_bytes()
     header = read_sidecar(path,kind,{"data":data},target_set=target_set)
     return header,data
+
+
+def assembled_digest(path, kind) -> str:
+    """The header digest of an assembled artifact's bytes: the file's sha256 for FILE_DIGEST_KINDS, else their
+    content_digest."""
+    if kind in FILE_DIGEST_KINDS:
+        return sha256_file(path)
+    return content_digest({"data": Path(path).read_bytes()})
+
+
+def verify_assembled(path, kind, *, target_set) -> ArtifactHeader:
+    """The offline check (check_target_set, publish): the header's kind and TargetSet binding and its digest of the
+    file's bytes."""
+    header = read_bound(path, kind, target_set=target_set)
+    if header.digest != assembled_digest(path, kind):
+        raise ValueError(f"Artifact digest differs from the payload: {path}")
+    return header
+
+
+def read_bound(path, kind, *, target_set) -> ArtifactHeader:
+    """A training start's check of an assembled artifact: its header's kind and TargetSet binding (a file of another kind
+    or set still fails), not the digest of its bytes - that stays with the offline check (verify_assembled)."""
+    if kind not in KINDS:
+        raise ValueError("Unsupported derived kind")
+    _digest_text(target_set, "TargetSet digest")
+    if not Path(path).is_file():
+        raise FileNotFoundError(path)
+    return read_bound_sidecar(path, kind, target_set=target_set)
 
 
 def write_assembled_header(path, kind, *, target_set, provenance=()):
@@ -328,7 +366,6 @@ def write_assembled_header(path, kind, *, target_set, provenance=()):
     if kind not in KINDS:
         raise ValueError("Unsupported derived kind")
     _digest_text(target_set, "TargetSet digest")
-    header = ArtifactHeader(kind, content_digest({"data": Path(path).read_bytes()}), target_set,
-                            tuple(copy.deepcopy(provenance)))
+    header = ArtifactHeader(kind, assembled_digest(path, kind), target_set, tuple(copy.deepcopy(provenance)))
     write_sidecar(path, header)
     return header

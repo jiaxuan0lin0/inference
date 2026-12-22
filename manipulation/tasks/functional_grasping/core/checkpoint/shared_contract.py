@@ -36,7 +36,7 @@ HAND_OVER_LIMIT_COST_KIND = "hand_command_beyond_range_and_effort_limit_unit_pse
 
 
 def hand_over_limit_cost_contract(rewards) -> dict | None:
-    from ..sensing.hand_command_over_limit import HAND_STATE_COST_UNIT_S, RANGE_SCALE
+    from ..sensing.hand_command_over_limit import HAND_STATE_COST_UNIT_RAD, RANGE_SCALE
 
     term = rewards.hand_command_over_limit_cost if rewards is not None else None
     weight = 0.0 if term is None else term.weight
@@ -59,7 +59,7 @@ def hand_over_limit_cost_contract(rewards) -> dict | None:
                             "unknown data (unstepped sensor, full buffer, bad slice, non-finite load, first step after a "
                             "reset)",
             "increment": "s = configured full position increment (joint velocity limit x control dt)",
-            "state_cost_unit": "s0 = joint velocity limit x state_cost_unit_s", "state_cost_unit_s": HAND_STATE_COST_UNIT_S,
+            "state_cost_unit": "s0 = state_cost_unit_rad, fixed", "state_cost_unit_rad": HAND_STATE_COST_UNIT_RAD,
             "kernel": "unit_pseudo_huber_per_joint_unbounded",
             "aggregation": "sum_joints mean_ticks H(u) + range_scale sum_fingers mean_ticks sum_joints H(b)",
             "metered_not_charged": ["range_part", "feedforward_range_part"], "integration": "control_dt",
@@ -70,7 +70,7 @@ HAND_FEEDFORWARD_FIGHT_KIND = "projected_position_feedforward_opposition"
 
 
 def hand_feedforward_fight_contract(state) -> dict | None:
-    from ..sensing.hand_command_over_limit import HAND_STATE_COST_UNIT_S
+    from ..sensing.hand_command_over_limit import HAND_STATE_COST_UNIT_RAD
 
     cost = state.feedforward_fight_cost_rate
     if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0.0:
@@ -80,7 +80,7 @@ def hand_feedforward_fight_contract(state) -> dict | None:
     return {"kind": HAND_FEEDFORWARD_FIGHT_KIND, "term": "feedforward_fight_cost", "per_second": float(cost),
             "position_term": "stiffness_x_held_target_minus_nearest_command_range_position", "damping": "excluded",
             "feedforward_term": "held_feedforward_torque", "overlap": "min_magnitude_where_signs_oppose",
-            "unit": "stiffness_x_joint_velocity_limit_x_state_cost_unit_s", "state_cost_unit_s": HAND_STATE_COST_UNIT_S,
+            "unit": "stiffness_x_state_cost_unit_rad", "state_cost_unit_rad": HAND_STATE_COST_UNIT_RAD,
             "kernel": "pseudo_huber_sqrt_1_plus_w2_minus_1", "aggregation": "sum_joints",
             "sample": "end_of_every_executed_control_step", "coverage": "all_steps_of_the_stage"}
 
@@ -126,7 +126,8 @@ def hand_feedforward_contract(state) -> dict | None:
             "increment": "explicit_actuator_stiffness_x_joint_target_increment",
             "accumulator": "previous_held_command_plus_increment_clipped_to_explicit_actuator_effort_limit",
             "discard": "metered_as_hand_command_over_limit_feedforward_range_part_priced_by_the_ppo_bounds_loss_state_term",
-            "reset": "zero_or_preload_within_effort_limit",
+            "reset": "zero_or_preload_within_effort_limit_or_held_up_near_start_scale_x_reference_squeeze_torque_clamped_"
+                     "per_joint_to_effort_limit_constant_from_the_first_tick",
             "continuation_snapshots": "held_feedforward_kept_within_effort_limit", "observation": FEEDFORWARD_COMMAND_KEY,
             "observation_scale": "explicit_actuator_effort_limit"}
 
@@ -188,9 +189,14 @@ def arm_actuation_contract(env_cfg) -> dict:
     from manipulation.robots.sharpa_floating_cfg import SHARPA_HAND_CONTACT
     from ..mdp import arm_reset
     from ..mdp.arm_reset import ARM_HOME_NOISE_RAD, ARM_START_KIND
-    from ..mdp.arm_starts import generation_parameters
+    from ..mdp.arm_grasp_heights import ARM_GRASP_HEIGHT_KIND
+    from ..mdp.arm_starts import ARM_START_COLUMNS_KIND, generation_parameters
     from ..scene.scene_cfg import ARM_TABLE_THICKNESS_M, ARM_TABLE_X_BOUNDS_M, ARM_TABLE_Y_BOUNDS_M
+    from ..targets.derived_inputs import read_bound
+    from ..targets.target_set import load as load_target_set
 
+    params = env_cfg.events.reset_scene.params
+    target_set = load_target_set(params["target_set_path"]).digest
     arm = env_cfg.actions.arm
     actuator = env_cfg.scene.robot.actuators["fr3_arm"]
     rotation, translation = geometry.mount_transform()
@@ -213,15 +219,17 @@ def arm_actuation_contract(env_cfg) -> dict:
                   "joint_parent_position_m": [list(p) for p in geometry.FR3_JOINT_PARENT_POSITION_M],
                   "joint_parent_rot_wxyz": [list(q) for q in geometry.FR3_JOINT_PARENT_ROT_WXYZ],
                   "base_position_m": list(FR3_BASE_POSITION_M), "mount": mount},
-        "drive": {"mode": "physx_implicit_joint_pd",
+        "drive": {"mode": "newton_mjwarp_implicit_joint_pd",
                   "stiffness_nm_rad": per_joint(actuator.stiffness), "damping_nm_s_rad": per_joint(actuator.damping),
-                  "effort_limit_nm": per_joint(actuator.effort_limit_sim),
+                  "effort_limit_nm": per_joint(actuator.joint_effort_limit),
                   "targets": "position_the_controllers_ramp_velocity_its_rate_zero_after_the_ramp",
-                  "joint_effort": "physx_gravity_compensation_of_the_arm_joints",
-                  "torque": "physx_drive_K_x_position_error_plus_D_x_velocity_error_within_the_effort_limit_plus_"
-                            "the_joint_effort_no_budget_no_rate_limit",
+                  "joint_effort": "gravity_compensation_of_the_arm_joints_as_joint_force_outside_the_effort_limit",
+                  "torque": "K_x_position_error_plus_D_x_velocity_error_within_the_effort_limit_plus_the_joint_effort_"
+                            "no_budget_no_rate_limit",
                   "armature_kg_m2": per_joint(actuator.armature), "friction_nm": per_joint(actuator.friction),
-                  "velocity_limit_rad_s": per_joint(actuator.velocity_limit_sim),
+                  # MuJoCo Warp does not enforce joint velocity limits (measured: a 44 rad/s DIP stays above its
+                  # 14.7 rad/s limit); the command ramp bounds the arm's speed.
+                  "configured_velocity_limit_rad_s_not_enforced": per_joint(actuator.joint_velocity_limit),
                   # The plant's K / D and joint friction: the startup draws of the pd_gains and arm_friction entries;
                   # the controller side stays nominal.
                   "randomization": {"gains": "pd_gains", "joint_friction": "arm_friction"}},
@@ -252,11 +260,13 @@ def arm_actuation_contract(env_cfg) -> dict:
                              "candidates": arm_reset.ARM_HOVER_CANDIDATES,
                              "rule": "palm_pose_above_the_table_open_hand_clears_table_and_object_top_reset_ik_nearest_"
                                      "the_ready_pose_else_the_home_start"},
-                   "arm_start_table_sha256": checkpoint_sha256(env_cfg.events.reset_scene.params["arm_start_table_path"]),
-                   # The lift goal's grasp heights (core/mdp/arm_grasp_heights.py; bound to this arm start table and the
-                   # settled-pose bank at load, Codex r11).
-                   "arm_grasp_height_table_sha256": checkpoint_sha256(
-                       env_cfg.events.reset_scene.params["arm_grasp_height_table_path"])},
+                   # The tables' file sha256s, from their headers (bound to the run's target set; the digest checked
+                   # offline): the arm start table and the lift goal's grasp heights (core/mdp/arm_grasp_heights.py;
+                   # bound to this arm start table and the settled-pose bank at load, Codex r11).
+                   "arm_start_table_sha256": read_bound(params["arm_start_table_path"], ARM_START_COLUMNS_KIND,
+                                                        target_set=target_set).digest,
+                   "arm_grasp_height_table_sha256": read_bound(params["arm_grasp_height_table_path"],
+                                                               ARM_GRASP_HEIGHT_KIND, target_set=target_set).digest},
         "cell": {"table_box_x_m": list(ARM_TABLE_X_BOUNDS_M), "table_box_y_m": list(ARM_TABLE_Y_BOUNDS_M),
                  "table_height_shift_m": {"uniform_half_range": float(
                                               env_cfg.events.reset_scene.params["table_height_dr_m"]), "per": "episode",
@@ -278,7 +288,7 @@ def base_actuation_contract(env_cfg) -> dict:
     def drive(name: str) -> dict:
         actuator = env_cfg.scene.robot.actuators[name]
         return {"stiffness": float(actuator.stiffness), "damping": float(actuator.damping),
-                "velocity_limit": float(actuator.velocity_limit_sim), "effort_limit": float(actuator.effort_limit_sim),
+                "velocity_limit": float(actuator.joint_velocity_limit), "effort_limit": float(actuator.joint_effort_limit),
                 "armature": float(actuator.armature)}
 
     # The speed limits; the per-step limits are the speeds times the configured control step, which the base action
@@ -318,7 +328,9 @@ def hand_feedforward_scales_contract(task_env) -> dict:
     effort = hand._fixed_feedforward_scale
     if not bool((increment == increment[:1]).all()) or not bool((effort == effort[:1]).all()):
         raise ValueError("The incremental feed-forward scales must be the same in every environment")
-    return {"joints": list(hand._joint_names), "increment_nm": [float(value) for value in increment[0].tolist()],
+    return {"joints": list(hand._joint_names),
+            "position_increment_rad": [float(value) for value in hand.controller.action_scale_rad.tolist()],
+            "increment_nm": [float(value) for value in increment[0].tolist()],
             "effort_nm": [float(value) for value in effort[0].tolist()], "control_dt_s": float(task_env.step_dt)}
 
 
@@ -548,7 +560,6 @@ def _observation_normalizations(task_env, groups) -> dict:
 
 
 def shared_contract(runner) -> Built:
-    from ..control.command_filter import command_filter_contract
     from ..scene.friction import friction_contract
     from ..scene.object_density import object_density_contract
     from ..sensing.sensor_model import sensor_model_contract
@@ -560,6 +571,7 @@ def shared_contract(runner) -> Built:
     from ..rl.model.model import STD_CONTRACT
     from ..scene.pd_gains import pd_gain_contract
     from ..scene.arm_friction import arm_friction_contract
+    from ..scene.pad_stiffness import pad_stiffness_contract
     from ..sensing.palmar_contract import PALMAR_SURFACE_CONTRACT
     from ..sensing.possession import POSSESSION_RULE
 
@@ -633,14 +645,12 @@ def shared_contract(runner) -> Built:
                                 "feedforward": hand_feedforward_contract(state),
                                 "feedforward_scales": hand_feedforward_scales_contract(env)},
              "base_actuation": base_actuation_contract(env.cfg),
-             # The command filter on the per-step bounded requests (core/control/command_filter.py).
-             "command_filter": command_filter_contract(env.cfg.command_ema_weight,
-                                                       arm=hasattr(env.cfg.actions, "arm")),
              "sensor_model": sensor_model_contract(env.cfg.actions.sensors, env.physics_dt),
              "object_mass": object_density_contract(env.cfg),
              "friction": friction_contract(env.cfg),
              "pd_gains": pd_gain_contract(env.cfg),
              "arm_friction": arm_friction_contract(env.cfg),
+             "pad_stiffness": pad_stiffness_contract(env.cfg),
              "hand_control_costs": costs,
              "contact_surfaces": {**copy.deepcopy(PALMAR_SURFACE_CONTRACT), "possession_rule": POSSESSION_RULE},
              "table_rules": table, "objects": dataset_objects_contract(state),
@@ -662,12 +672,12 @@ def shared_contract(runner) -> Built:
                     "hand_actuation.feedforward_scales": "env.actions.hand.controller; env.scene.robot.actuators",
                     "base_actuation": "env.actions.base / env.actions.arm; env.scene.robot; "
                                       "env.terminations.object_out_of_bounds",
-                    "command_filter": "env.command_ema_weight; env.actions.hand; env.actions.arm",
                     "sensor_model": "env.actions.sensors",
                     "object_mass": "env.events.object_density; TargetSet volume_m3 and authored mass properties",
                     "friction": "env.events.friction",
                     "pd_gains": "env.events.pd_gains",
                     "arm_friction": "env.events.arm_friction",
+                    "pad_stiffness": "env.events.pad_stiffness",
                     "hand_control_costs.over_limit": "env.rewards.hand_command_over_limit_cost.weight",
                     "hand_control_costs.feedforward_fight": "env.actions.task_state.feedforward_fight_cost_rate",
                     "objects": "env.actions.task_state.object_catalog; env.actions.task_state.target_position_input_scale_m",
@@ -684,6 +694,70 @@ def shared_contract(runner) -> Built:
     if not json_compatible(value):
         raise IncompatibleCheckpoint("Shared contract contains a non-JSON value")
     return Built(value, sources)
+
+
+# The shared contract's entries that list the configured object catalog in its order: "objects" one identity entry per
+# object (object_catalog_contract), "object_shape" and "hand_object_geometry" the object's row name in their tables, at
+# the same position; the rest of each entry is global. A playback compares them per object key (playback_catalog_diff).
+CATALOG_ENTRIES = ("objects", "object_shape", "hand_object_geometry")
+# A catalog entry's digests over its table's rows of the selected objects in their order (PointTokenTable.points_sha256
+# / normals_sha256): a resume compares them with the whole contract; a playback, which may play any subset in any order,
+# binds the same rows by the table file's digest (table_sha256, global) and each played object's row name (P3 12-20: a
+# subset or a reorder was refused on these).
+SELECTION_DIGESTS = {"hand_object_geometry": ("points_sha256", "normals_sha256")}
+
+
+def catalog_by_object(shared: Mapping) -> tuple[dict, dict]:
+    """A shared contract's catalog entries as (their global parts, object_key -> {entry: the object's part}): the
+    "objects" identity entry and the two tables' row names of each object; the selection digests (SELECTION_DIGESTS)
+    belong to neither. Refuses a catalog that repeats an object key or a table whose list is not the catalog's
+    length."""
+    objects = shared["objects"]
+    entries = [] if objects is None else list(objects["objects"])
+    keys = [entry["object_key"] for entry in entries]
+    if len(set(keys)) != len(keys):
+        raise IncompatibleCheckpoint(f"The contract's object catalog repeats object keys: {sorted(keys)}")
+    per_object = {key: {"objects": entry} for key, entry in zip(keys, entries)}
+    global_parts = {}
+    for name in CATALOG_ENTRIES:
+        value = shared[name]
+        global_parts[name] = None if value is None else {
+            key: item for key, item in value.items() if key != "objects" and key not in SELECTION_DIGESTS.get(name, ())}
+        if value is None or name == "objects":
+            continue
+        rows = list(value["objects"])
+        if len(rows) != len(keys):
+            raise IncompatibleCheckpoint(f"The contract's {name} lists {len(rows)} objects, its catalog {len(keys)}")
+        for key, row in zip(keys, rows):
+            per_object[key][name] = row
+    return global_parts, per_object
+
+
+def playback_catalog_diff(saved: Mapping, live: Mapping) -> tuple[list[str], list[str]]:
+    """A playback's object catalog against its checkpoint's (shared contracts): (the table differences, the "objects"
+    entry's differences). Each catalog entry's global part must be equal (the shape and token tables' file digests, the
+    input layouts, the position input scale), and every played object must be in the training catalog with the same
+    identity entry (asset, geometry and mass digests and values) and the same table rows - looked up by object key, so a
+    playback may play any subset of the training objects in any order. Nothing the policy reads depends on an object's
+    catalog position: the model drops the policy group's object index column (model._compact_observations), and the
+    shape rows and point / normal token tables are the live environment's, built by object name and scale from the
+    digest-bound files (the hand-object snapshot's slot indexes that live token table)."""
+    saved_global, saved_objects = catalog_by_object(saved)
+    live_global, live_objects = catalog_by_object(live)
+    tables, objects = [], []
+    for name in CATALOG_ENTRIES:
+        (objects if name == "objects" else tables).extend(
+            contract_diff({name: saved_global[name]}, {name: live_global[name]}, {}))
+    absent = sorted(set(live_objects) - set(saved_objects))
+    if absent:
+        tables.append(f"contract.objects: played objects absent from the training catalog: {absent}")
+    for key in sorted(set(live_objects) & set(saved_objects)):
+        trained, played = saved_objects[key], live_objects[key]
+        for name in CATALOG_ENTRIES:
+            if trained.get(name) != played.get(name):
+                (objects if name == "objects" else tables).append(
+                    f"contract.{name}[{key}]: saved {trained.get(name)!r}, live {played.get(name)!r}")
+    return tables, objects
 
 
 def contract_diff(saved: dict, live: dict, sources: Mapping[str, str], *, skip: Iterable[str] = ()) -> list[str]:
@@ -710,4 +784,5 @@ def contract_diff(saved: dict, live: dict, sources: Mapping[str, str], *, skip: 
     return result
 
 
-__all__ = ['ARM_ACTUATION_KIND', 'arm_actuation_contract', 'ACTION_DISTRIBUTION_CLASS', 'Built', 'CONTROL_RATE_KIND', 'apply_hand_feedforward_observation_groups', 'base_actuation_contract', 'checkpoint_sha256', 'contract_diff', 'control_rate_contract', 'dataset_objects_contract', 'final_band_model_input_encodings', 'hand_control_cost_entries', 'hand_feedforward_contract', 'hand_feedforward_scales_contract', 'hand_object_ending_contract', 'hand_stops_contract', 'head_layout', 'latent_layout', 'random_open_hand_start', 'shared_contract', 'shared_goal_input_encodings', 'validate_action_configuration', 'validate_actor_distribution', 'validate_hand_feedforward_discard_term', 'validate_hand_feedforward_fight_term']
+__all__ = ['ARM_ACTUATION_KIND', 'arm_actuation_contract', 'ACTION_DISTRIBUTION_CLASS', 'Built', 'CATALOG_ENTRIES',
+           'catalog_by_object', 'playback_catalog_diff', 'SELECTION_DIGESTS', 'CONTROL_RATE_KIND','apply_hand_feedforward_observation_groups', 'base_actuation_contract', 'checkpoint_sha256', 'contract_diff', 'control_rate_contract', 'dataset_objects_contract', 'final_band_model_input_encodings', 'hand_control_cost_entries', 'hand_feedforward_contract', 'hand_feedforward_scales_contract', 'hand_object_ending_contract', 'hand_stops_contract', 'head_layout', 'latent_layout', 'random_open_hand_start', 'shared_contract', 'shared_goal_input_encodings', 'validate_action_configuration', 'validate_actor_distribution', 'validate_hand_feedforward_discard_term', 'validate_hand_feedforward_fight_term']

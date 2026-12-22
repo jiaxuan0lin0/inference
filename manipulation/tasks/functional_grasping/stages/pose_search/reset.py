@@ -26,8 +26,8 @@ def load_start_table(path: str | Path, targets, *, target_set: str, device, dtyp
     from manipulation.robots import SHARPA_JOINT_NAMES
 
     path = Path(path).expanduser().resolve()
-    from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_assembled
-    read_assembled(path, "derived_input/search_start_table", target_set=target_set)
+    from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_bound
+    read_bound(path, "derived_input/search_start_table", target_set=target_set)
     raw = path.read_bytes()
     table = json.loads(raw)
     if (not isinstance(table, dict) or table.get("schema") != START_TABLE_SCHEMA

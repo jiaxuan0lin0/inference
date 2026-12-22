@@ -3,33 +3,59 @@ from manipulation.tasks.functional_grasping.core.rl.episode_metrics import Metri
 from manipulation.tasks.functional_grasping.core.targets.index import TargetIndex
 import numpy as np
 import torch
+import warp as wp
+from manipulation.tasks.functional_grasping.core.kernels.launch import KernelLaunch
 from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.core import cpu_tree, lexsort, segment_positions, uniform_keys
 from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.state_codec import ERROR_COLUMNS
 
+wp.set_module_options({"fuse_fp": False, "enable_backward": False})
+
+
+@wp.kernel
+def _live_nonfinite(states: wp.array2d(dtype=wp.float32), slot: wp.array(dtype=wp.int64), bad: wp.array(dtype=wp.int32)):
+    """bad[row] = 1 if any element of the live row's state (its arena slot) is not finite (every writer writes 1)."""
+    row, column = wp.tid()
+    if not wp.isfinite(states[int(slot[row]), column]):
+        bad[row] = 1
+
+
 class ContinuationStates:
+    """The pool's rows. A row's position (``rows``: sample, the restores' indices) is its place in the pool's order -
+    grouped by target in the index's slot order, newest first within a target - and the small fields are tensors in that
+    order. The large fields (the states and the burn-in windows, ~97 KB a row) live in an arena allocated at
+    construction (``arena_rows`` slots, the pool's capacity; slot[row] a row's slot): a merge leaves a surviving row in
+    its slot, writes an admitted row into a free slot and frees the dropped rows' slots - no copy of the stored rows,
+    the pool's memory known from the start."""
     # donor_h: the donor's confirmed rows after the frame's event (a fallback frame: at its capture) - a restore's h0
     # (plan C 3.3), the row it climbs donor_h + 1; milestone: the frame is a policy-paid milestone frame, not a best
     # supported fallback (the candidate type, plan B v2 B8 (2)).
     BASE_FIELDS = ('states', 'errors', 'target', 'uid', 'fingerprint', 'recorded', 'score', 'donor_h', 'milestone')
     # The fields of a pool without windows; a pool with them adds 'window' (its own FIELDS).
     FIELDS = BASE_FIELDS
-    # The per-row fields the merge gathers once (a few to ~50 KB per row); the others are a few tens of bytes.
+    # The per-row fields in the arena (a few to ~70 KB per row); the others are a few tens of bytes.
     LARGE_FIELDS = ('states', 'window')
+    # Rows per block of a large field's host transfer (the rows file): the device transient one block.
+    BLOCK_ROWS = 2048
 
-    def __init__(self, capacity, target_ids, *, state_width, window_shape=None, device='cpu'):
-        """``window_shape``: (steps, width) of each row's burn-in window inputs (burn_in.py; a recurrent policy's pool),
-        None without."""
+    def __init__(self, capacity, target_ids, *, state_width, arena_rows, window_shape=None, device='cpu'):
+        """``capacity``: the rows per target at most; ``arena_rows``: the rows of the pool at most (the large fields'
+        slots; ContinuationPool: the targets' floors and the young-row reserve); ``window_shape``: (steps, width) of each
+        row's burn-in window inputs (burn_in.py; a recurrent policy's pool), None without."""
         self.capacity, self.target_ids = (int(capacity), tuple((int(t) for t in target_ids)))
         self.state_width = int(state_width)
         self.window_shape = None if window_shape is None else tuple(int(v) for v in window_shape)
         self.FIELDS = self.BASE_FIELDS + (() if self.window_shape is None else ('window',))
+        self.large = tuple(name for name in self.FIELDS if name in self.LARGE_FIELDS)
+        self.small = tuple(name for name in self.FIELDS if name not in self.LARGE_FIELDS)
         self.device = torch.device(device)
         self.index = TargetIndex(sorted(self.target_ids), device=self.device)
         self.size = len(self.index)
         d = self.device
-        self.states = torch.zeros(0, self.state_width, device=d)
+        self.arena = {'states': torch.zeros(int(arena_rows), self.state_width, device=d)}
         if self.window_shape is not None:
-            self.window = torch.zeros(0, *self.window_shape, device=d)
+            self.arena['window'] = torch.zeros(int(arena_rows), *self.window_shape, device=d)
+        self.slot = torch.zeros(0, dtype=torch.int64, device=d)
+        self._nonfinite = KernelLaunch(_live_nonfinite, self.device)
         self.errors = torch.zeros(0, len(ERROR_COLUMNS), device=d)
         self.target = torch.zeros(0, dtype=torch.int64, device=d)
         self.uid = torch.zeros(0, dtype=torch.int64, device=d)
@@ -40,39 +66,62 @@ class ContinuationStates:
         self.milestone = torch.zeros(0, dtype=torch.bool, device=d)
         self.start = torch.zeros(self.size, dtype=torch.int64, device=d)
         self.count = torch.zeros(self.size, dtype=torch.int64, device=d)
+        # The rows the latest merge's capacity rule dropped (a host count: the merge reads its row counts).
+        self.evicted = 0
 
     def __len__(self):
         return len(self.uid)
 
-    # Rows per block of the merge's row-wise finite test over the stored states: each row's result is its own, so the
-    # blocks give the same values with a transient of one block instead of one of the whole pool.
-    MERGE_BLOCK_ROWS = 32768
+    @property
+    def arena_rows(self):
+        return len(self.arena['states'])
+
+    def gather(self, name, rows, column=None):
+        """Field ``name`` of the pool rows ``rows`` (a large field through the rows' slots), only its ``column`` if
+        given."""
+        value, index = ((self.arena[name], self.slot[rows]) if name in self.LARGE_FIELDS else (getattr(self, name), rows))
+        return value[index] if column is None else value[index, column]
+
+    def rows_of(self, name):
+        """Field ``name`` of every row in the pool's order (a large field: a copy of the pool's rows)."""
+        return self.gather(name, slice(None)) if name in self.LARGE_FIELDS else getattr(self, name)
+
+    def _finite_rows(self):
+        """(rows,) whether each live row's state is finite: one launch over the live rows through their slots (no
+        gather of the states, nothing read beyond the live rows)."""
+        bad = torch.zeros(len(self), dtype=torch.int32, device=self.device)
+        self._nonfinite((len(self), self.state_width), (self.arena['states'], self.slot, bad))
+        return bad == 0
 
     def merge(self, candidates, *, update, max_age, min_rows):
-        """Admit one update's ``candidates`` (every rank's frames) to the stored rows: drop the non-finite and
-        unknown-target rows, order by (target, newest first, uid key), keep
-        each (target, fingerprint)'s first row and at most ``capacity`` rows per target, and drop a row older than
-        ``max_age`` updates unless it is among its target's ``min_rows`` newest (user 11-20: the floor of a slowly
-        admitting target). The rows are addressed as one
-        index into [stored | incoming] and every field is gathered once at the end (11-18: the concatenated copy and
-        the three filtered copies of the whole pool reached 3x its 18 KB-per-row states and ran a rank out of memory);
-        the result - rows, order and the admitted mask - is the concatenate-and-filter merge's bit for bit."""
+        """Admit one update's ``candidates`` (this rank's frames, of its own targets) to the stored rows: drop the
+        non-finite and unknown-target rows, order by (target, newest first, uid key), keep each (target, fingerprint)'s
+        first row and at most ``capacity`` rows per target, and drop a row older than ``max_age`` updates unless it is
+        among its target's ``min_rows`` newest (user 11-20: the floor of a slowly admitting target). Beyond the pool's
+        capacity (``arena_rows``; user 12-19) the oldest rows beyond their targets' floors go first: the earliest
+        recorded update, then the larger uid key - the reverse of the newest-first order; never a floor row (the
+        capacity holds every target's floor). The rows are addressed as one index into [stored | incoming]
+        (the small fields gathered once); the surviving stored rows keep their slots, the admitted incoming rows are
+        written into the free slots (the lowest first). Within the capacity the result - rows, order and the admitted
+        mask - is the concatenate-and-filter merge's bit for bit (11-18: its concatenated copy and three filtered copies
+        of the whole pool ran a rank out of memory; 12-19: the one-gather merge's new copy of each large field, ~3 GB,
+        too). ``evicted``: the rows the capacity dropped."""
         n_old, n_new = (len(self), len(candidates['uid']))
+        self.evicted = 0
         admitted = torch.zeros(n_new, dtype=torch.bool, device=self.device)
-        block = self.MERGE_BLOCK_ROWS
-        stored = {name: getattr(self, name) for name in self.FIELDS}
-        incoming = {name: candidates[name].to(device=self.device, dtype=stored[name].dtype) for name in self.FIELDS}
+        stored = {name: getattr(self, name) for name in self.small}
+        incoming = {name: candidates[name].to(device=self.device, dtype=self.arena[name].dtype if name in self.large
+                                              else stored[name].dtype) for name in self.FIELDS}
+        finite_old = self._finite_rows()
+        finite_new = torch.isfinite(incoming['states']).all(-1)
 
-        def kept(part):
-            finite = [torch.isfinite(rows).all(-1) for rows in part['states'].split(block)]
-            finite = torch.cat(finite) if finite else torch.zeros(0, dtype=torch.bool, device=self.device)
+        def kept(part, finite):
             return (self.index.slots(part['target']) >= 0) & finite & torch.isfinite(part['errors']).all(-1)
 
-        kept_old, kept_new = (kept(stored).nonzero().flatten(), kept(incoming).nonzero().flatten())
+        kept_old, kept_new = (kept(stored, finite_old).nonzero().flatten(), kept(incoming, finite_new).nonzero().flatten())
         source = torch.cat((kept_old, kept_new + n_old))
         # The small fields of the open rows ([stored | incoming] concatenated: a few tens of bytes per row).
-        small = {name: torch.cat((stored[name], incoming[name]))[source] for name in self.FIELDS
-                 if name not in self.LARGE_FIELDS}
+        small = {name: torch.cat((stored[name], incoming[name]))[source] for name in self.small}
         if len(source):
             order = lexsort(small['target'], -small['recorded'], uniform_keys(small['uid']))
             keys = torch.cat((small['target'][order, None], small['fingerprint'][order]), 1)
@@ -85,27 +134,40 @@ class ContinuationStates:
             # The rank of each row within its target, newest first: the capacity, and the age limit beyond the floor.
             rank = segment_positions(counts, len(order))
             young = small['recorded'][order] > update - max_age
-            order = order[(rank < self.capacity) & (young | (rank < min_rows))]
+            kept = ((rank < self.capacity) & (young | (rank < min_rows))).nonzero().flatten()
+            order = order[kept]
+            excess = len(order) - self.arena_rows
+            if excess > 0:
+                # The capacity: the oldest rows beyond the floors first (stable sorts: the uid key descending, the
+                # recorded update ascending, the floor rows last); the survivors' count is the capacity.
+                rank = rank[kept]
+                victims = torch.argsort(uniform_keys(small['uid'][order]), descending=True, stable=True)
+                victims = victims[torch.argsort(small['recorded'][order[victims]], stable=True)]
+                victims = victims[torch.argsort((rank[victims] < min_rows).to(torch.int8), stable=True)]
+                survive = torch.ones(len(order), dtype=torch.bool, device=self.device)
+                survive.index_fill_(0, victims[:excess], False)
+                order = order[torch.nonzero_static(survive, size=self.arena_rows).flatten()]
+                self.evicted = excess
             source = source[order]
             small = {name: value[order] for name, value in small.items()}
-        # The large fields: the surviving stored rows gathered once, the surviving incoming rows written over their
-        # places (one field at a time: the transient is one field's new copy).
+        # The slots: a surviving stored row keeps its own, an admitted row takes a free one.
         from_incoming = (source >= n_old).nonzero().flatten()
-        for name in self.FIELDS:
-            if name not in self.LARGE_FIELDS:
-                continue
-            if n_old:
-                value = stored[name].index_select(0, source.clamp_max(n_old - 1))
-                value.index_copy_(0, from_incoming, incoming[name].index_select(0, source[from_incoming] - n_old))
-            else:
-                value = incoming[name].index_select(0, source)
-            stored[name] = None
-            setattr(self, name, value)
-        del stored
+        slot = (self.slot[source.clamp_max(n_old - 1)] if n_old
+                else torch.zeros(len(source), dtype=torch.int64, device=self.device))
+        # The free slots, the lowest first (a fixed-size selection: no host read).
+        size = self.arena_rows
+        used = torch.zeros(size + 1, dtype=torch.bool, device=self.device)
+        used.index_fill_(0, torch.where(source < n_old, slot, size), True)
+        free = torch.nonzero_static(~used[:size], size=len(from_incoming)).flatten()
+        slot[from_incoming] = free
+        rows = source[from_incoming] - n_old
+        for name in self.large:
+            self.arena[name].index_copy_(0, free, incoming[name].index_select(0, rows))
+        self.slot = slot
         for name, value in small.items():
             setattr(self, name, value.contiguous())
         self._index()
-        admitted[source[from_incoming] - n_old] = True
+        admitted.index_fill_(0, rows, True)
         return admitted
 
     def _index(self):
@@ -127,26 +189,40 @@ class ContinuationStates:
             header['window_shape'] = list(self.window_shape)
         return header
 
+    def _host_rows(self, name):
+        """A large field's rows in the pool's order on the host, block by block (no device copy of the pool)."""
+        field = self.arena[name]
+        host = torch.empty((len(self), *field.shape[1:]), dtype=field.dtype)
+        for start in range(0, len(self), self.BLOCK_ROWS):
+            host[start:start + self.BLOCK_ROWS].copy_(field[self.slot[start:start + self.BLOCK_ROWS]])
+        return host
+
     def state_dict(self):
         payload = self._header()
-        payload.update({name: getattr(self, name) for name in self.FIELDS})
-        return cpu_tree(payload)
+        payload.update({name: getattr(self, name) for name in self.small})
+        payload = cpu_tree(payload)
+        payload.update({name: self._host_rows(name) for name in self.large})
+        return payload
 
     def empty_state_dict(self):
         """``state_dict`` of a pool of this layout without rows."""
         payload = self._header()
-        payload.update({name: getattr(self, name)[:0] for name in self.FIELDS})
+        payload.update({name: getattr(self, name)[:0] for name in self.small})
+        payload.update({name: self.arena[name][:0] for name in self.large})
         return cpu_tree(payload)
 
     def validate_state_dict(self, state):
         if {key: state.get(key) for key in self._header()} != self._header() or set(self.FIELDS) - set(state):
             raise ValueError('Continuation pool configuration changed')
+        if len(state['uid']) > self.arena_rows:
+            raise ValueError(f'Continuation pool rows exceed the capacity of {self.arena_rows}')
 
     def validate_rows(self, state, rank):
         """Raise unless ``state``'s rows (a state_dict's) are rows this pool can index exactly as saved: every field
         one row per uid, the targets and uids int64, every row's target one of the pool's, the rows grouped by target in
         the index's slot order (_index's segments: start = cumsum(count) - count), at most ``capacity`` rows per target,
-        and every uid unique and of this ``rank`` (make_uid). Reads the two id columns only (on the CPU)."""
+        at most ``arena_rows`` rows, and every uid unique and of this ``rank`` (make_uid). Reads the two id columns only
+        (on the CPU)."""
         from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.core import UID_RANK_MODULUS
 
         self.validate_state_dict(state)
@@ -172,11 +248,19 @@ class ContinuationStates:
             raise ValueError(f'Continuation pool rows have uids that are not unique or not of rank {rank}')
 
     def load_state_dict(self, state):
-        """The rows of ``state`` (a state_dict) as saved: members and order (validate_rows checked them)."""
+        """The rows of ``state`` (a state_dict) as saved: members and order (validate_rows checked them), in slots
+        0 .. rows - 1 (a large field block by block)."""
         self.validate_state_dict(state)
-        for name in self.FIELDS:
+        count = len(state['uid'])
+        for name in self.small:
             setattr(self, name, state[name].to(device=self.device, dtype=getattr(self, name).dtype).contiguous())
+        for name in self.large:
+            for start in range(0, count, self.BLOCK_ROWS):
+                end = min(start + self.BLOCK_ROWS, count)
+                self.arena[name][start:end].copy_(state[name][start:end])
+        self.slot = torch.arange(count, dtype=torch.int64, device=self.device)
         self._index()
+        self.evicted = 0
 
 class EpisodeGroups:
     """Sums of the finished episodes per (target, start rows h0, source) for the replay tables (h0: the confirmed rows

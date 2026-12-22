@@ -10,7 +10,6 @@ from isaaclab_rl.rsl_rl import (
 )
 
 from ..constants import DISCOUNT
-from .hand_command_smoothness import default_command_smoothness_config
 
 
 @configclass
@@ -105,6 +104,32 @@ class RunnerCfg(RslRlOnPolicyRunnerCfg):
     # initialization - the size at which that balances Adam's growth does not move with the rate
     # (FunctionalGraspingPPO.configure_lstm_square_decay; 0.114: about twice the initialization); 0: none.
     actor_lstm_square_decay: float = 0.0
+    # 12-20 (user): the critic's LSTM matrices under the same square decay, kappa * (rate / r0)^2 per optimizer step at
+    # the critic's fixed rate and r0 of the critic's LSTM (FunctionalGraspingPPO.configure_lstm_square_decay); not with
+    # critic_lstm_weight_decay; 0: none.
+    critic_lstm_square_decay: float = 0.0
+    # 12-20 (user, step 6): each hidden Linear weight of the actor's / the critic's MLP head (the resnet head's branch
+    # Linears and its projection; not the output Linear, biases, LayerNorms, embedding, attention or std) shrinks by
+    # kappa * (rate / r0)^2 per optimizer step, r0 that tensor's initialization rms, at the actor's adaptive / the
+    # critic's fixed rate (FunctionalGraspingPPO.configure_head_square_decay; 0.5: about the initialization); 0: none.
+    actor_head_square_decay: float = 0.0
+    critic_head_square_decay: float = 0.0
+    # 12-20 (user): each role's MLP head structure (core/rl/model/heads.py, written into that role's model arguments by
+    # heads.apply_mlp_heads; until the 12-20 head diagnosis one agent.mlp_head for both roles): "plain" (rsl_rl's MLP
+    # over the role's hidden_dims), "layernorm" (Linear -> LayerNorm -> ELU per hidden layer), "residual"
+    # (heads.RESIDUAL_LAYOUT: a 512-wide pre-LN residual stream, 2 blocks of inner width 1152, the big plain head's
+    # parameter count; hidden_dims do not apply), "resnet" (a staged pre-LN residual stream from LayerNorm(h_t) over
+    # hidden_dims without an input Linear: identity skips within a run of equal widths, a bias-free projection at a width
+    # change, the block embedding into layer 1's branch, a final LayerNorm before the output Linear) or "postln" (the
+    # resnet head's stages and shortcuts with an affine LayerNorm after every addition, no extra final LayerNorm).
+    actor_mlp_head: str = "plain"
+    critic_mlp_head: str = "plain"
+    # 12-20 (user): each role's readout gain - the output Linear's initial weight (not its bias) times this value
+    # (heads.apply_mlp_heads writes it into the role's model arguments; the role's head contract records it). The gains
+    # at which a head starts at the plain head's initial output scale (heads.py): plain 1.0, layernorm 0.10, residual /
+    # resnet / postln 0.08; the defaults are the plain heads' 1.0 - a run that sets a normalized head sets its gain.
+    actor_readout_gain: float = 1.0
+    critic_readout_gain: float = 1.0
     # 12-14 (experiment): the exploration std parameters step at the actor's KL-adaptive rate (rl_games, rsl_rl: one
     # rate for the policy and its sigma) in place of the fixed algorithm.std_learning_rate
     # (FunctionalGraspingPPO.configure_std_rate_follows_actor).
@@ -122,8 +147,6 @@ class RunnerCfg(RslRlOnPolicyRunnerCfg):
         num_mini_batches=4, learning_rate=3e-4, schedule="adaptive", gamma=DISCOUNT, lam=0.95, desired_kl=0.02,
         max_grad_norm=1.0,
     )
-    # Every stage: the hand command smoothness loss.
-    hand_command_smoothness: dict = default_command_smoothness_config()
     # SAPG leader-follower blocks (core/rl/sapg.py SapgConfig fields); None trains one policy.
     sapg: dict | None = None
 

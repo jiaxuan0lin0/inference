@@ -8,7 +8,11 @@ UID_RANK_MODULUS = 1 << UID_RANK_BITS
 
 @dataclass
 class ContinuationPoolConfig:
-    recording_envs: int = 2048
+    # Every always-original training lane records candidates (user 12-18: in place of a random 2048-lane subset, the
+    # recording_envs knob; with 2048 lanes per rank a run staged ~32 candidates per rank and update, never
+    # near the 4096 staging cap, now gone: the staging holds one candidate per recording lane, ContinuationPool).
+    # 12-21 (user): 0.7 - 30 % continuation lanes (0.8 with the unified start pool from its first launch until the
+    # B9-cap run, 0.7 before).
     original_reset_share: float = 0.7
     # User 11-21: 256 (until then 1024) - with the 50-update age rule the busiest target held ~170 rows; the cap bounds
     # the worst case of the burn-in windows' memory.
@@ -19,7 +23,15 @@ class ContinuationPoolConfig:
     # below 16 rows and the mean row age is ~28 updates). The restored rows keep their paired LSTM memory.
     max_state_age_updates: int = 50
     min_states_per_target: int = 16
-    candidates_per_update: int = 4096
+    # The pool's capacity (user 2026-12-19, a global cap added to the rules above): min_states_per_target rows per
+    # target of the rank plus young_row_reserve rows, preallocated for the large fields at construction
+    # (sampling.ContinuationStates). Within the rules a target holds at most max(its floor, its rows admitted in the
+    # last max_state_age_updates updates), so the pool holds at most the floors plus the young rows beyond them; the
+    # rules alone bound the young rows only by the age limit times the staged candidates per update (one per recording
+    # lane: ~287k rows, ~28 GB at 8192 environments per rank) and by states_per_target per target. The PhysX
+    # line held ~4-4.5k young rows per rank (8192 environments). A merge beyond the capacity drops the oldest rows
+    # beyond their targets' floors first (never a floor row), counted per update (continuation_pool_capacity_evicted).
+    young_row_reserve: int = 10000
     # How long a recorded frame's support must last after it to become a candidate [s] (endpoint_hold_steps(): a whole
     # number of control steps). 5 control steps at 20 Hz until the 60 Hz line (2026-11-15), 15 at 60 Hz.
     endpoint_hold_s: float = 0.25
@@ -29,10 +41,12 @@ class ContinuationPoolConfig:
     burn_in_steps: int = 16
 
     def __post_init__(self):
-        for name in ('recording_envs', 'states_per_target', 'max_state_age_updates', 'min_states_per_target',
-                     'candidates_per_update', 'burn_in_steps'):
+        for name in ('states_per_target', 'max_state_age_updates', 'min_states_per_target', 'burn_in_steps'):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f'{name} must be a positive integer')
+        # No reserve still holds every floor (the capacity is the floors).
+        if type(self.young_row_reserve) is not int or self.young_row_reserve < 0:
+            raise ValueError('young_row_reserve must be a non-negative integer')
         if self.min_states_per_target > self.states_per_target:
             raise ValueError('min_states_per_target must not exceed states_per_target')
         hold = self.endpoint_hold_s

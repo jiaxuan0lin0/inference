@@ -42,7 +42,7 @@ class PoseSearchRunner(StageRunner):
         self.logger.place_tick_s = float(self._task_env.physics_dt)
         self.logger.place_step_s = float(self._task_env.step_dt)
 
-    def after_smoothness(self, train_cfg: dict) -> None:
+    def build_stage_runtime(self, train_cfg: dict) -> None:
         verifying = self._task_env.cfg.actions.task_state.verification_hold_s > 0.0
         self.alg.actor_loss_mask = ("search_context",SEARCH_CONTEXT_DIM) if verifying else None
         scale_config = conditional_advantage_scale_config(train_cfg)
@@ -99,5 +99,4 @@ class PoseSearchRunner(StageRunner):
         super().load_state(state, amendments)
 
     def print_lanes(self) -> None:
-        print(f"[POSE SEARCH LANES] {self.alg.storage.num_envs} PPO training lanes per GPU; the hand command "
-              f"smoothness replays the {len(self.alg.hand_command_smoothness.lane_ids)} smoothness lanes only.")
+        print(f"[POSE SEARCH LANES] {self.alg.storage.num_envs} PPO training lanes per GPU.")

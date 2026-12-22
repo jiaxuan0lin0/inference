@@ -17,7 +17,6 @@ from isaaclab.utils.math import compute_pose_error
 from isaaclab.utils.math import matrix_from_quat
 from isaaclab.utils.math import quat_apply_inverse
 from isaaclab.utils.math import subtract_frame_transforms
-from manipulation.controllers.static_com import mark_static_com_fresh
 from manipulation.robots import FLOATING_BASE_JOINT_NAMES
 from manipulation.robots import SHARPA_JOINT_NAMES
 from manipulation.robots import SHARPA_PALM_BODY_NAME
@@ -239,7 +238,6 @@ class ProprioceptionObservation(ManagerTermBase):
         pose and velocity are constants."""
         del env
         robot = self._robot
-        mark_static_com_fresh(robot.data)
         state = self._sensors.robot_state(measured)
         root_pose_w = robot.data.root_link_pose_w.torch
         root_vel_w = robot.data.root_link_vel_w.torch
@@ -372,7 +370,6 @@ class ArmProprioceptionObservation(ManagerTermBase):
     def __call__(self, env: ManagerBasedEnv, measured: bool = True) -> torch.Tensor:
         del env
         robot = self._robot
-        mark_static_com_fresh(robot.data)
         state = self._sensors.robot_state(measured)
         root_pose_w = robot.data.root_link_pose_w.torch
         root_vel_w = robot.data.root_link_vel_w.torch

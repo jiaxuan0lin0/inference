@@ -9,7 +9,7 @@ import torch
 from manipulation.tasks.functional_grasping.core.rl.episode_metrics import MetricTable
 from manipulation.tensor_checks import require
 
-from .target_sampling_kernel import ObjectSegmentSums, OrderedRowReach
+from .target_sampling_kernel import OrderedRowReach
 
 """Progress-prioritized target sampling with a legacy recent-success fallback, and the in-episode ladder's sampler
 (LadderTargetSampler, AdjustOnTable's plan B)."""
@@ -278,6 +278,9 @@ LADDER_START_SOURCE_NATIVE_HOVER = 0
 """``tracker.ladder.start_source`` / ``ended_source`` of a native hover start (``ladder.py``
 START_SOURCE_NATIVE_HOVER; near starts are 1, continuation-pool restores 2)."""
 
+LADDER_START_SOURCE_NATIVE_NEAR = 1
+"""``tracker.ladder.start_source`` / ``ended_source`` of a native near start (``ladder.py`` START_SOURCE_NATIVE_NEAR)."""
+
 LADDER_REACH_EPISODES = 16
 """The row-reach EMA's weight is ``max(1 / LADDER_REACH_EPISODES, 1 / n)`` at a target's n-th sample: the running
 mean of its first 16 samples, then an EMA of weight 1/16 (half-life 10.7 samples)."""
@@ -287,22 +290,51 @@ LADDER_MASTERED_FINAL_REACH = 0.9
 
 LADDER_MASTERED_SAMPLES = LADDER_REACH_EPISODES
 """The counted episodes a target needs before it can be mastered: the EMA's 16-sample warm-up (and rule C's old
-16-episode window), so one lucky first episode (s = 1 at n = 1) does not move it into the mastered share."""
+16-episode window), so one lucky first episode (s = 1 at n = 1) does not count as mastered (the metrics and the easy
+cohort; the probabilities have no mastered share)."""
 
-LADDER_MASTERED_MASS = 0.20
-"""An object's mastered targets share this reset probability when it also has unfinished ones (all of it when it has
-no unfinished target, none without a mastered one)."""
+LADDER_PRIORITY_EXPONENT = 2
+"""Rule Q (user 12-18, logs/analysis/hotswap_sampler_20261218/DESIGN.md 3.2): a grasp's failure priority is
+``x_g = (1 - s_g) ** LADDER_PRIORITY_EXPONENT``."""
 
-LADDER_OUTCOME_COLUMNS = ("step", "rank", "env", "slot", "h")
+LADDER_PRIORITY_FLOOR = 0.55
+"""Rule Q: no grasp of a rank below this times the rank's uniform share (the review of solved grasps)."""
+
+LADDER_NEAR_PRIORITY_FLOOR = 0.2
+"""The unified start pool (user 12-21): a near item's weight at x = 0 (a solved near start), its x = 1 weight the shared
+map's - so every item unsolved still draws near and hover alike - in place of rule Q's floor (hover items keep
+LADDER_PRIORITY_FLOOR)."""
+
+LADDER_NEAR_WARMUP_SAMPLES = 16
+"""The unified start pool: a near item takes its own final reach once its grasp has this many counted near endings (the
+row-reach EMA's 16-sample warm-up, LADDER_REACH_EPISODES); before, it has its grasp's hover item's weight."""
+
+LADDER_PRIORITY_CAP = 5.0
+"""Rule Q: no grasp of a rank above this times the rank's uniform share."""
+
+LADDER_EASY_COHORT_GRASPS = 32
+"""The easy cohort's size per sampler (a rank's): the first grasps to be mastered join it and stay for good - the
+forgetting watch (user 12-18), a fixed set once full."""
+
+LADDER_EASY_COHORT_SEED = 20261218
+"""The seed of the easy cohort's order among grasps mastered at the same update (a hash of the seed and the global
+grasp id: the same key on whichever rank holds the grasp)."""
+
+LADDER_OUTCOME_COLUMNS = ("step", "rank", "env", "slot", "h", "near")
 """The columns of the ladder sampler's outcome events (int64, one row per counted ended episode): the control step it
 ended at (``common_step_counter``), the rank and environment it ran in, its target slot in this rank's sampler (-1: an
-uncounted ending) and its confirmed rows ``h`` (0 .. K, the ladder snapshot's ``ended_h``). The canonical order of the
-events is (step, rank, env)."""
+uncounted ending), its confirmed rows ``h`` (0 .. K, the ladder snapshot's ``ended_h``) and its start type (0 a native
+hover start, 1 a native near start). The canonical order of the events is (step, rank, env)."""
 
 LADDER_SAMPLER_KIND = "ladder_row_reach"
 # 2 (11-26): the state keyed by the parent grasp (its target rows pooled), the slots' grasps recorded; version 1 (per
 # target row) is refused.
-LADDER_SAMPLER_VERSION = 2
+# 3 (Newton port, user 12-18): rule Q over the sampler's grasps (no progress term, no mastered share, normalized over
+# the rank, not per object) and the easy cohort in the state; version 2 is refused.
+# 4 (user 12-21): the unified start pool - rule Q over (grasp, start type) items, the near items' final-reach EMA in the
+# state; a version 3 state loads only through the start_pool resume amendment (load_state_dict(from_version_3=True):
+# the near EMAs start empty).
+LADDER_SAMPLER_VERSION = 4
 # LadderTargetSampler.merge_metric_parts' per-target and per-grasp tables (their keys in the metrics).
 LADDER_TARGET_TABLE = "Curriculum/target_sampling/ladder_sampler"
 LADDER_GRASP_TABLE = "Curriculum/grasp_sampling/ladder_sampler"
@@ -332,26 +364,49 @@ class LadderTargetSampler:
     (target_sampling_kernel.py, no atomics) - and publishes the new reset probabilities. A sampler over a subset of the
     objects (a rank's) applied the events of its grasps gets those grasps' state bit for bit.
 
-    Probabilities: ``grasp_probability`` (G,) float64 is normalized within each object over its grasps: mastered =
-    ``s_g >= 0.9 and n_g >= 16``; an object's mastered grasps share 0 / 1 / 0.2 (no mastered / no unfinished / both
-    kinds); each unfinished grasp gets ``(1 - mass) (0.2 / n_u + 0.8 w_g / sum_u w)`` with ``w = (1 + 2 (1 - p))
-    (1 + 0.25 (1 - s))`` - per object one Warp thread over its grasps in ascending grasp id (ObjectSegmentSums), so an
-    object's sums are the same whichever other grasps a sampler holds. ``probability`` (T,) is a row's share, its
-    grasp's probability over the grasp's rows (the hover draw: the grasp by its probability, then one of its rows
-    uniformly; core/mdp/reset.py builds the near draw from it). They change only in ``apply`` and ``load_state_dict``:
-    a reset reads them without a host synchronization.
+    Probabilities, rule Q (user 12-18: more practice for the grasps that fail, a floor so solved ones keep being
+    reviewed; logs/analysis/hotswap_sampler_20261218/DESIGN.md 3.2): over the sampler's G grasps (a rank's, not per
+    object) ``x_g = (1 - s_g)^2``, ``mu = mean_g x_g`` and ``G P_g = 1 + (x_g - mu) / max(mu / (1 - 0.55),
+    (1 - mu) / (5 - 1))`` - a centred linear map of the squared failure, so every grasp gets at least 0.55 and at most 5
+    times the uniform share 1 / G, and equal final reaches (all solved, all unseen) give the uniform draw. No progress
+    term and no mastered share: a grasp's priority falls only as its own final reach rises. ``grasp_probability`` (G,)
+    float64 is P (it sums to 1 over the rank); an object's share is the sum of its grasps'. ``probability`` (T,) is a
+    row's share, its grasp's probability over the grasp's rows (the hover draw over the rank's table: the grasp by its
+    probability, then one of its rows uniformly; core/mdp/reset.py builds the near draw from it). They change only in
+    ``apply`` and ``load_state_dict`` (one batched pass, _publish): a reset reads them without a host synchronization.
+
+    The easy cohort (the forgetting watch, user 12-18): ``easy_cohort`` (G,) bool, the first LADDER_EASY_COHORT_GRASPS
+    grasps of the sampler to be mastered (``s_g >= 0.9 and n_g >= 16``; grasps mastered at the same publication in the
+    order of a seeded hash of their global id), kept for good - a fixed set once full, so a member that regresses stays
+    in it (a moving mastered band would drop it). The metrics report its members' final reach and the success of its
+    counted episodes per update (``easy_cohort_events``, ``easy_cohort_successes``: the cohort before that update's
+    joins).
+
+    The unified start pool (version 4, user 12-21): rule Q over (grasp, start type) ITEMS. Every grasp has a hover
+    item; a grasp with a near-capable row in some physics bin (``set_near_items``, the reset's arm start table) also has
+    a near item. A hover item's final reach is ``s_g`` above (native hover endings); a near item's is ``near_reach[g]``,
+    the same EMA of the final row's confirmation over its grasp's native NEAR endings (the events' ``near`` column, the
+    same ordered recursion), with ``near_outcomes[g]`` counted endings. Before LADDER_NEAR_WARMUP_SAMPLES of them a near
+    item takes its grasp's hover item's weight (rule 甲's 50/50). The centred map above runs over the rank's items
+    (``x = (1 - s)^2`` each, their mean, floor 0.55 and cap 5): ``w(x)``; a warm near item's weight is remapped to its own
+    floor, ``f + (w - w(0)) (w(1) - f) / (w(1) - w(0))`` (f = LADDER_NEAR_PRIORITY_FLOOR: x = 0 -> f, x = 1 keeps w(1));
+    the weights are then renormalized over the rank's items. The draw is the item draw in two steps: the grasp by its
+    items' share ``grasp_probability`` (one of its rows uniformly, as before), then the near coin ``near_coin`` = its
+    near item's share of the grasp's (core/mdp/reset.py, after the hover row; a near coin without a near-capable row in
+    the environment's bin starts hover there).
 
     The full-table checkpoint and metrics suit the 1000-grasp runs, not 30M targets.
     """
 
     def __init__(self, target_ids: tuple[int, ...], target_object: torch.Tensor, object_count: int,
                  device: str | torch.device, *, row_labels: tuple[str, ...], grasp_of_target: tuple[int, ...],
-                 reports: bool = True) -> None:
+                 near_share: float, reports: bool = True) -> None:
         """``target_object``: (T,) int64, each slot's object index in [0, object_count); ``row_labels``: the ladder
         layout's row labels in row order (K = their count, the checkpoint's and the metrics' rows);
-        ``grasp_of_target``: (T,) each slot's parent grasp id (a grasp's slots on one object); ``reports``: whether
-        ``metrics`` returns the table through the reset's extras - one process; a rank-local run's ranks send their
-        parts (metric_part) to rank 0 instead (stages/adjustontable/rank_local.py)."""
+        ``grasp_of_target``: (T,) each slot's parent grasp id (a grasp's slots on one object); ``near_share``: rule 甲's
+        near share (core/mdp/settled_wrap.WRAP_START_SHARE), the coin without statistics (playback); ``reports``:
+        whether ``metrics`` returns the table through the reset's extras - one process; a rank-local run's ranks send
+        their parts (metric_part) to rank 0 instead (stages/adjustontable/rank_local.py)."""
         if not target_ids or len(set(target_ids)) != len(target_ids):
             raise ValueError("Target IDs must be non-empty and unique.")
         row_labels = tuple(row_labels)
@@ -396,20 +451,58 @@ class LadderTargetSampler:
         """Bumped at every publication of ``probability`` (_publish): a reset's cumulative tables follow it."""
         self.applied_events = torch.zeros((), dtype=torch.long, device=device)
         """The number of counted events the last ``apply`` took (a device count, read with the log's transfer)."""
-        # Per object its grasps in ascending grasp id (one Warp thread per object sums them in that order, _publish).
-        self._object_sums = ObjectSegmentSums(self.grasp_object, self.grasp_ids, object_count)
-        require(self._object_sums.object_slot_count > 0, ValueError,
+        require(torch.zeros(object_count, dtype=torch.long, device=device).index_add_(
+            0, self.grasp_object, torch.ones_like(self.grasp_object)) > 0, ValueError,
                 "Every object needs at least one selected grasp.")
-        self._unfinished_weight = torch.zeros(object_count, dtype=torch.float64, device=device)
-        self._mastered_count = torch.zeros(object_count, dtype=torch.long, device=device)
         self._row_count = self.grasp_rows[self.target_grasp].to(torch.float64)
-        self.uniform_probability = 1.0 / (
-            self._object_sums.object_slot_count[self.grasp_object[self.target_grasp]].to(torch.float64)
-            * self._row_count)
-        """(T,) the probabilities without statistics (playback): within an object every grasp alike, then its rows
-        alike."""
+        self.uniform_probability = 1.0 / (grasps * self._row_count)
+        """(T,) the probabilities without statistics (playback): rule Q at equal final reaches - every grasp of the
+        sampler alike, then its rows alike."""
+        self.easy_cohort = torch.zeros(grasps, dtype=torch.bool, device=device)
+        """(G,) bool: the easy cohort's members (the first grasps to be mastered, kept for good; _publish)."""
+        self.easy_cohort_events = torch.zeros((), dtype=torch.long, device=device)
+        self.easy_cohort_successes = torch.zeros((), dtype=torch.long, device=device)
+        """The last ``apply``'s counted episodes of the easy cohort's grasps and those that confirmed the final row
+        (device counts, read with the log's transfer)."""
+        # The cohort's join order: a splitmix64 hash of the seed and each global grasp id (wrapping uint64 array
+        # arithmetic), ascending - the same key for a grasp on whichever rank holds it.
+        key = (np.asarray(self.grasp_ids, dtype=np.uint64)
+               + np.uint64(LADDER_EASY_COHORT_SEED * 0x9E3779B97F4A7C15 % 2 ** 64))
+        key = (key ^ (key >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+        key = (key ^ (key >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+        key = key ^ (key >> np.uint64(31))
+        self._cohort_order = torch.from_numpy(np.argsort(key, kind="stable").astype(np.int64)).to(device)
         self._update = OrderedRowReach(device, 1.0 / LADDER_REACH_EPISODES)
+        # The unified start pool: the near items (set_near_items; none until the reset names them), their final-reach
+        # EMA and counts, the published item weights' shares and the per-slot near coin.
+        self.near_share = float(near_share)
+        self.near_item = torch.zeros(grasps, dtype=torch.bool, device=device)
+        self.near_reach = torch.zeros(grasps, 1, dtype=torch.float64, device=device)
+        self.near_outcomes = torch.zeros(grasps, dtype=torch.long, device=device)
+        self.hover_probability = torch.empty(grasps, dtype=torch.float64, device=device)
+        self.near_probability = torch.empty(grasps, dtype=torch.float64, device=device)
+        self.near_coin = torch.empty(len(target_ids), dtype=torch.float64, device=device)
+        """(T,) each slot's near coin: its grasp's near item's share of the grasp's items (0 without a near item)."""
+        self.applied_near_events = torch.zeros((), dtype=torch.long, device=device)
+        # The start draws' (near coins, near starts) since the last apply, and the last update's (record_starts).
+        self.start_counts = torch.zeros(2, dtype=torch.long, device=device)
+        self.last_start_counts = torch.zeros(2, dtype=torch.long, device=device)
+        self._update_near = OrderedRowReach(device, 1.0 / LADDER_REACH_EPISODES)
         self._publish()
+
+    def set_near_items(self, slot_near_capable: torch.Tensor) -> None:
+        """The near items: the grasps with a near-capable slot (``slot_near_capable`` (T,) bool, a row near-capable in
+        some physics bin); publishes the probabilities."""
+        if slot_near_capable.shape != (len(self.target_ids),) or slot_near_capable.dtype != torch.bool:
+            raise ValueError("The near items need one bool per target slot.")
+        self.near_item.copy_(torch.zeros_like(self.outcomes).index_add_(
+            0, self.target_grasp, slot_near_capable.to(self.target_grasp.device).long()) > 0)
+        self._publish()
+
+    def record_starts(self, coin: torch.Tensor, near: torch.Tensor) -> None:
+        """A start draw's near coins and near starts (the reset's, (n,) bool each; a coin without a near-capable row
+        in the bin starts hover): counted until the next apply (the fallback rate). No host synchronization."""
+        self.start_counts.add_(torch.stack((coin.sum(), near.sum())))
 
     @property
     def progress(self) -> torch.Tensor:
@@ -428,7 +521,7 @@ class LadderTargetSampler:
         return (self.row_reach[:, -1] >= LADDER_MASTERED_FINAL_REACH) & (self.outcomes >= LADDER_MASTERED_SAMPLES)
 
     def apply(self, events: torch.Tensor) -> None:
-        """Apply ended episodes (``(M, 5)`` int64 rows of LADDER_OUTCOME_COLUMNS, any order, on the sampler's device) to
+        """Apply ended episodes (``(M, 6)`` int64 rows of LADDER_OUTCOME_COLUMNS, any order, on the sampler's device) to
         their slots' grasps in their canonical order and publish the new probabilities. A row with target slot -1 is
         an uncounted ending (the reset's packet keeps it instead of selecting the counted rows on the host) and changes
         nothing; so does an empty batch. No host synchronization."""
@@ -437,83 +530,146 @@ class LadderTargetSampler:
                 or events.dtype != torch.long or events.device != device):
             raise ValueError("Ladder outcome events must be on-device int64 rows of "
                              f"{LADDER_OUTCOME_COLUMNS}.")
+        # The start draws' counts since the last apply become the last update's.
+        self.last_start_counts.copy_(self.start_counts)
+        self.start_counts.zero_()
         if not events.shape[0]:
             self.applied_events = torch.zeros((), dtype=torch.long, device=device)
+            self.applied_near_events = torch.zeros((), dtype=torch.long, device=device)
+            self.easy_cohort_events = torch.zeros((), dtype=torch.long, device=device)
+            self.easy_cohort_successes = torch.zeros((), dtype=torch.long, device=device)
             return
-        slots, rows = events[:, 3], events[:, 4]
+        slots, rows, near = events[:, 3], events[:, 4], events[:, 5]
         counted = slots >= 0
         require((slots >= -1) & (slots < len(self.target_ids)), ValueError,
                 "Outcome target slot is outside the selected target set.")
-        require(~counted | (rows >= 0) & (rows <= self.rows), ValueError,
-                f"An episode's confirmed rows must lie in [0, {self.rows}].")
-        self.applied_events = counted.sum()
-        # Each counted slot's grasp (the (T,) lookup); an uncounted ending stays -1.
-        grasps = torch.where(counted, self.target_grasp.index_select(0, slots.clamp_min(0)), slots)
-        # Stable sorts, least significant key first: by grasp, and within a grasp in the canonical (step, rank, env)
-        # order - the order of the sequential recursion, whatever order the endings were queued in.
+        require(~counted | (rows >= 0) & (rows <= self.rows) & ((near == 0) | (near == 1)), ValueError,
+                f"An episode's confirmed rows must lie in [0, {self.rows}] and its start type be 0 or 1.")
+        hover, near = counted & (near == 0), counted & (near == 1)
+        self.applied_events, self.applied_near_events = hover.sum(), near.sum()
+        # Each counted slot's grasp (the (T,) lookup); an uncounted ending stays -1 - per start type.
+        grasp = self.target_grasp.index_select(0, slots.clamp_min(0))
+        hover_grasps = torch.where(hover, grasp, -1)
+        near_grasps = torch.where(near, grasp, -1)
+        # The easy cohort's counted (hover) episodes and those that confirmed the final row (its members before this
+        # update's joins).
+        member = hover & self.easy_cohort.index_select(0, grasp)
+        self.easy_cohort_events = member.sum()
+        self.easy_cohort_successes = (member & (rows >= self.rows)).sum()
+        # Stable sorts, least significant key first: the canonical (step, rank, env) order - the order of the sequential
+        # recursion, whatever order the endings were queued in -, then per start type by grasp.
         order = torch.argsort(events[:, 2], stable=True)
         for column in (1, 0):
             order = order.index_select(0, torch.argsort(events.index_select(0, order)[:, column], stable=True))
+        self._apply_runs(self._update, order, hover_grasps, rows, self.applied_events, self.row_reach, self.outcomes)
+        # A near item's reach: the final row's confirmation (h >= K as the one row of a K = 1 recursion).
+        self._apply_runs(self._update_near, order, near_grasps, (rows >= self.rows).long(), self.applied_near_events,
+                         self.near_reach, self.near_outcomes)
+        self._publish()
+
+    def _apply_runs(self, update, order, grasps, rows, counted, reach, outcomes) -> None:
+        """One ordered recursion over the events of ``grasps`` (-1: not this recursion's) in the canonical ``order``."""
         order = order.index_select(0, torch.argsort(grasps.index_select(0, order), stable=True))
         grasps, rows = grasps.index_select(0, order), rows.index_select(0, order)
         # Integer counts (exact in any order); bincount on CUDA would read the largest index on the host. The uncounted
         # rows (-1) sort first: every grasp's run starts after them.
-        counts = torch.zeros(len(self.grasp_ids), dtype=torch.long, device=device).index_add_(
+        counts = torch.zeros(len(self.grasp_ids), dtype=torch.long, device=grasps.device).index_add_(
             0, grasps.clamp_min(0), (grasps >= 0).long())
-        starts = torch.cumsum(counts, 0) - counts + (len(grasps) - self.applied_events)
-        self._update(starts, counts, rows.contiguous(), self.row_reach, self.outcomes)
-        self._publish()
+        starts = torch.cumsum(counts, 0) - counts + (len(grasps) - counted)
+        update(starts, counts, rows.contiguous(), reach, outcomes)
 
     def _publish(self) -> None:
+        """Rule Q's probabilities and the easy cohort's joins from the current state: one batched pass over the
+        sampler's grasps (float64; no host synchronization)."""
         self.revision += 1
-        reach = self.row_reach
-        progress, final = reach.mean(1), reach[:, -1]
-        mastered = self.mastered
-        weight = ((1.0 + TARGET_SAMPLING_PROGRESS_SCALE * (1.0 - progress))
-                  * (1.0 + TARGET_SAMPLING_CURRICULUM_FAILURE_SCALE * (1.0 - final)))
-        # Per object (ObjectSegmentSums: one Warp thread per object over its grasps in ascending grasp id - no dense
-        # mask, no atomics, the same sums for an object whichever other grasps the sampler holds): the mastered count,
-        # the unfinished count and the unfinished grasps' weight sum. Every operand float64 (a Python number with an
-        # integer tensor would compute in float32).
-        mastered_count, unfinished_weight = self._mastered_count, self._unfinished_weight
-        self._object_sums(weight, mastered, unfinished_weight, mastered_count)
-        unfinished_count = self._object_sums.object_slot_count - mastered_count
-        mass = torch.where(unfinished_count == 0, 1.0, torch.full_like(unfinished_weight, LADDER_MASTERED_MASS))
-        mass = torch.where(mastered_count == 0, 0.0, mass)
-        own = self.grasp_object
-        mass = mass[own]
-        # The clamps only touch the branch a grasp does not take (an unfinished grasp's object has n_u >= 1 and a
-        # weight sum >= 1, every w being >= 1).
-        self.grasp_probability.copy_(torch.where(
-            mastered,
-            mass / mastered_count[own].clamp_min(1).to(reach.dtype),
-            (1.0 - mass) * (TARGET_SAMPLING_UNIFORM_MIX / unfinished_count[own].clamp_min(1).to(reach.dtype)
-                            + (1.0 - TARGET_SAMPLING_UNIFORM_MIX) * weight / unfinished_weight[own].clamp_min(1.0)),
-        ))
+        grasps = len(self.grasp_ids)
+        # The items: every grasp's hover item, the near items of the grasps that have one. x = (1 - s)^2 per item (a near
+        # item before its warm-up: its grasp's hover x), their mean over the rank's items and the centred map's scale:
+        # the larger of the floor's (mu / (1 - floor): the weight of x = 0 is exactly the floor when it binds) and the
+        # cap's ((1 - mu) / (cap - 1): the weight of x = 1 is exactly the cap when it binds); the scale is at least
+        # 0.2247 (where the two meet), so no division by zero, and equal x give weight 1 everywhere.
+        failure = (1.0 - self.row_reach[:, -1]).pow(LADDER_PRIORITY_EXPONENT)
+        warm = self.near_item & (self.near_outcomes >= LADDER_NEAR_WARMUP_SAMPLES)
+        near_failure = torch.where(warm, (1.0 - self.near_reach[:, 0]).pow(LADDER_PRIORITY_EXPONENT), failure)
+        items = (grasps + self.near_item.sum()).to(torch.float64)
+        mean = (failure.sum() + torch.where(self.near_item, near_failure, 0.0).sum()) / items
+        scale = torch.maximum(mean / (1.0 - LADDER_PRIORITY_FLOOR), (1.0 - mean) / (LADDER_PRIORITY_CAP - 1.0))
+        hover = 1.0 + (failure - mean) / scale
+        shared = 1.0 + (near_failure - mean) / scale
+        # A warm near item's own floor: w(0) -> LADDER_NEAR_PRIORITY_FLOOR, w(1) kept, linear in between.
+        low, high = 1.0 - mean / scale, 1.0 + (1.0 - mean) / scale
+        remapped = (LADDER_NEAR_PRIORITY_FLOOR
+                    + (shared - low) * (high - LADDER_NEAR_PRIORITY_FLOOR) / (high - low))
+        near = torch.where(warm, remapped, torch.where(self.near_item, shared, 0.0))
+        # The shared map's weights sum to the item count (the deviations sum to 0); the remap moves the warm near items'
+        # by (remapped - shared): the renormalization's sum, exact without warm near items.
+        total = items + torch.where(warm, remapped - shared, 0.0).sum()
+        torch.div(hover, total, out=self.hover_probability)
+        torch.div(near, total, out=self.near_probability)
+        # A grasp's share: its items' (it sums to 1 over the rank up to rounding); its near coin: the near item's part.
+        torch.div(hover + near, total, out=self.grasp_probability)
+        self.near_coin.copy_((near / (hover + near)).index_select(0, self.target_grasp))
         # A row's share: its grasp's probability over the grasp's rows (the rest modes alike).
         self.probability.copy_(self.grasp_probability.index_select(0, self.target_grasp) / self._row_count)
+        # The easy cohort: the mastered grasps outside it, in the seeded order, join while there is room (a cumulative
+        # count against the room; the members stay).
+        candidate = (self.mastered & ~self.easy_cohort).index_select(0, self._cohort_order)
+        room = LADDER_EASY_COHORT_GRASPS - self.easy_cohort.sum()
+        joins = torch.zeros_like(self.easy_cohort).index_copy_(
+            0, self._cohort_order, candidate & (torch.cumsum(candidate, 0) <= room))
+        self.easy_cohort.logical_or_(joins)
 
-    def _configuration(self) -> dict:
+    def _configuration_version_3(self) -> dict:
+        """The version 3 sampler's configuration (rule Q over the grasps): what a version 3 state records."""
         return {"rows": list(self.row_labels), "reach_episodes": LADDER_REACH_EPISODES, "prior": 0.0,
+                "rule": "q_centred_linear_map_of_the_squared_final_failure_over_the_samplers_grasps",
+                "priority_exponent": LADDER_PRIORITY_EXPONENT, "priority_floor": LADDER_PRIORITY_FLOOR,
+                "priority_cap": LADDER_PRIORITY_CAP,
                 "mastered_final_reach": LADDER_MASTERED_FINAL_REACH, "mastered_samples": LADDER_MASTERED_SAMPLES,
-                "mastered_mass": LADDER_MASTERED_MASS,
-                "uniform_mix": TARGET_SAMPLING_UNIFORM_MIX, "progress_scale": TARGET_SAMPLING_PROGRESS_SCALE,
-                "final_reach_scale": TARGET_SAMPLING_CURRICULUM_FAILURE_SCALE,
+                "easy_cohort_grasps": LADDER_EASY_COHORT_GRASPS, "easy_cohort_seed": LADDER_EASY_COHORT_SEED,
+                "easy_cohort": "first_mastered_grasps_kept_for_good_ties_by_a_seeded_hash_of_the_grasp_id",
                 "cohort": "every_sapg_blocks_training_lanes_native_hover_starts", "update": "ordered_per_ppo_update",
                 "keyed_by": "parent_grasp_its_rows_pooled", "row_share": "grasp_probability_over_its_rows"}
+
+    def _configuration(self) -> dict:
+        return {**self._configuration_version_3(),
+                "rule": "q_centred_linear_map_of_the_squared_final_failure_over_the_samplers_grasp_start_type_items",
+                "items": "a_hover_item_per_grasp_a_near_item_per_grasp_with_a_near_capable_row",
+                "near_cohort": "every_sapg_blocks_training_lanes_native_near_starts_final_row_reach",
+                "near_priority_floor": LADDER_NEAR_PRIORITY_FLOOR, "near_warmup_samples": LADDER_NEAR_WARMUP_SAMPLES,
+                "near_before_warmup": "the_grasps_hover_item_weight",
+                "near_floor_map": "f_plus_w_minus_w0_times_w1_minus_f_over_w1_minus_w0_then_renormalized_over_items",
+                "draw": "the_grasp_by_its_items_share_then_the_near_coin_its_near_items_share",
+                "near_share_without_statistics": self.near_share}
 
     def state_dict(self) -> dict:
         return {"kind": LADDER_SAMPLER_KIND, "version": LADDER_SAMPLER_VERSION, "target_ids": list(self.target_ids),
                 "grasp_of_target": list(self.grasp_of_target), "configuration": self._configuration(),
-                "row_reach": self.row_reach.cpu().tolist(), "outcomes": self.outcomes.cpu().tolist()}
+                "row_reach": self.row_reach.cpu().tolist(), "outcomes": self.outcomes.cpu().tolist(),
+                "easy_cohort": self.easy_cohort.cpu().tolist(), "near_reach": self.near_reach[:, 0].cpu().tolist(),
+                "near_outcomes": self.near_outcomes.cpu().tolist()}
 
-    def validate_state_dict(self, state: dict) -> None:
+    def validate_state_dict(self, state: dict, *, from_version_3: bool = False) -> None:
+        """A version 4 state; ``from_version_3`` (the start_pool resume amendment only): a version 3 state instead
+        (rule Q over the grasps, no near EMAs)."""
+        version, configuration = ((3, self._configuration_version_3()) if from_version_3
+                                  else (LADDER_SAMPLER_VERSION, self._configuration()))
         if (not isinstance(state, dict) or state.get("kind") != LADDER_SAMPLER_KIND
-                or type(state.get("version")) is not int or state["version"] != LADDER_SAMPLER_VERSION
+                or type(state.get("version")) is not int or state["version"] != version
                 or state.get("target_ids") != list(self.target_ids)
                 or state.get("grasp_of_target") != list(self.grasp_of_target)
-                or state.get("configuration") != self._configuration()):
+                or state.get("configuration") != configuration):
             raise ValueError("Ladder target sampling checkpoint configuration does not match.")
+        if not from_version_3:
+            near, near_counts = state.get("near_reach"), state.get("near_outcomes")
+            if (not isinstance(near, list) or not isinstance(near_counts, list) or len(near) != len(self.grasp_ids)
+                    or len(near_counts) != len(self.grasp_ids) or not set(map(type, near)) <= {int, float}
+                    or not set(map(type, near_counts)) <= {int}):
+                raise ValueError("Ladder target sampling checkpoint has invalid near-item statistics.")
+            values, counts = np.asarray(near, dtype=np.float64), np.asarray(near_counts, dtype=np.int64)
+            if (not np.isfinite(values).all() or not ((values >= 0.0) & (values <= 1.0)).all()
+                    or (counts < 0).any() or (values[counts == 0] != 0.0).any()):
+                raise ValueError("Ladder target sampling checkpoint has invalid near-item statistics.")
         reach, counts = state.get("row_reach"), state.get("outcomes")
         if (not isinstance(reach, list) or not isinstance(counts, list) or len(reach) != len(self.grasp_ids)
                 or len(counts) != len(self.grasp_ids)):
@@ -530,21 +686,43 @@ class LadderTargetSampler:
         if (not np.isfinite(values).all() or not ((values >= 0.0) & (values <= 1.0)).all()
                 or (values[outcomes == 0] != 0.0).any()):
             raise invalid
+        # Per grasp a plain bool; at most LADDER_EASY_COHORT_GRASPS members, each with the samples mastery needs (a
+        # member joined mastered, and its count never falls).
+        cohort = state.get("easy_cohort")
+        if (not isinstance(cohort, list) or len(cohort) != len(self.grasp_ids) or not set(map(type, cohort)) <= {bool}
+                or sum(cohort) > LADDER_EASY_COHORT_GRASPS
+                or (outcomes[np.asarray(cohort, dtype=bool)] < LADDER_MASTERED_SAMPLES).any()):
+            raise ValueError("Ladder target sampling checkpoint has an invalid easy cohort.")
 
-    def load_state_dict(self, state: dict) -> None:
-        self.validate_state_dict(state)
+    def load_state_dict(self, state: dict, *, from_version_3: bool = False) -> None:
+        """``from_version_3`` (the start_pool resume amendment): a version 3 state's hover statistics and easy cohort,
+        the near items' EMAs empty (each near item at its grasp's hover weight until its warm-up)."""
+        self.validate_state_dict(state, from_version_3=from_version_3)
         self.row_reach.copy_(self.row_reach.new_tensor(state["row_reach"]))
         self.outcomes.copy_(self.outcomes.new_tensor(state["outcomes"]))
+        self.easy_cohort.copy_(self.easy_cohort.new_tensor(state["easy_cohort"]))
+        if from_version_3:
+            self.near_reach.zero_()
+            self.near_outcomes.zero_()
+            print(f"[INFO] Ladder target sampler: loaded a version 3 state of {len(self.grasp_ids)} grasps (start_pool "
+                  "amendment); the near items' final-reach EMAs start empty (each at its grasp's hover weight until "
+                  f"{LADDER_NEAR_WARMUP_SAMPLES} near endings).", flush=True)
+        else:
+            self.near_reach.copy_(self.near_reach.new_tensor(state["near_reach"]).unsqueeze(1))
+            self.near_outcomes.copy_(self.near_outcomes.new_tensor(state["near_outcomes"]))
         self._publish()
 
     def metric_part(self, padded: int | None = None, padded_grasps: int | None = None) -> dict:
         """This sampler's part of the metrics (fixed shapes for the run: the rank-local log's per-target block):
         ``targets`` (P,) int64 its target ids in slot order, -1 beyond them (P = ``padded``, the run's largest local
         target count; default its own count), ``table`` (P, K + 5) per target row its grasp's r_{g,1..K}, n_g, p_g,
-        s_g, probability and mastered flag (broadcast); ``grasps`` (Q,) int64 its grasp ids, -1 beyond them (Q =
-        ``padded_grasps``, the run's largest local grasp count), ``grasp_table`` (Q, K + 6) the same columns per grasp
-        and its row count; and ``events`` the last update's applied events. One host transfer (metric_device_part: a
-        caller with more parts moves them together)."""
+        s_g, probability (its share in this sampler's draw) and mastered flag (broadcast); ``grasps`` (Q,) int64 its
+        grasp ids, -1 beyond them (Q = ``padded_grasps``, the run's largest local grasp count), ``grasp_table``
+        (Q, K + 11) the same columns per grasp, its row count, its easy-cohort flag, its hover and near items' shares,
+        its near item's final reach and counted near endings; ``events`` the last update's applied hover events,
+        ``easy_cohort`` its easy cohort's (counted episodes, successes), ``near_events`` its applied near events and
+        ``starts`` its start draws' (near coins, near starts). One host transfer (metric_device_part: a caller with
+        more parts moves them together)."""
         values, finish = self.metric_device_part(padded, padded_grasps)
         return finish(values.cpu().numpy())
 
@@ -556,14 +734,20 @@ class LadderTargetSampler:
         grasp_table = torch.cat((reach, self.outcomes.unsqueeze(1).to(reach.dtype), reach.mean(1, keepdim=True),
                                  reach[:, -1:], self.grasp_probability.unsqueeze(1),
                                  self.mastered.unsqueeze(1).to(reach.dtype),
-                                 self.grasp_rows.unsqueeze(1).to(reach.dtype)), 1)
-        width = grasp_table.shape[1] - 1
+                                 self.grasp_rows.unsqueeze(1).to(reach.dtype),
+                                 self.easy_cohort.unsqueeze(1).to(reach.dtype),
+                                 # The unified start pool: the items' shares, the near item's reach and its endings.
+                                 self.hover_probability.unsqueeze(1), self.near_probability.unsqueeze(1),
+                                 self.near_reach, self.near_outcomes.unsqueeze(1).to(reach.dtype)), 1)
+        width = self.rows + 5
         padded_table = grasp_table.new_zeros(padded, width)
         padded_table[:len(self.target_ids)] = grasp_table[:, :width].index_select(0, self.target_grasp)
         padded_grasp_table = grasp_table.new_zeros(padded_grasps, grasp_table.shape[1])
         padded_grasp_table[:len(self.grasp_ids)] = grasp_table
         values = torch.cat((padded_table.flatten(), padded_grasp_table.flatten(),
-                            self.applied_events.to(reach.dtype).view(1)))
+                            torch.cat((torch.stack((self.applied_events, self.easy_cohort_events,
+                                                    self.easy_cohort_successes, self.applied_near_events)),
+                                       self.last_start_counts)).to(reach.dtype)))
         shapes, split = (tuple(padded_table.shape), tuple(padded_grasp_table.shape)), padded * width
         target_ids, grasp_ids = self.target_ids, self.grasp_ids
 
@@ -573,7 +757,9 @@ class LadderTargetSampler:
             grasps = np.full(padded_grasps, -1, dtype=np.int64)
             grasps[:len(grasp_ids)] = grasp_ids
             return dict(targets=targets, table=host[:split].reshape(shapes[0]), grasps=grasps,
-                        grasp_table=host[split:-1].reshape(shapes[1]), events=float(host[-1]))
+                        grasp_table=host[split:-6].reshape(shapes[1]), events=float(host[-6]),
+                        easy_cohort=(float(host[-5]), float(host[-4])), near_events=float(host[-3]),
+                        starts=(float(host[-2]), float(host[-1])))
 
         return values, finish
 
@@ -587,9 +773,14 @@ class LadderTargetSampler:
         columns and its ``rows``; a ``grasp_<id>`` part is per target for the log) in ascending grasp id order, one
         MetricTable (LADDER_GRASP_TABLE); the constant-size summaries ``Curriculum/ladder_sampler/*``
         over the target rows (per row the number of rows with r >= 0.5 and >= 0.9, the mean p and s, the mastered and
-        the unseen rows; ``samples`` the counted episodes, ``events`` those of the last update) and
-        ``Curriculum/ladder_sampler/grasps/*`` over the grasps (their count, mean p and s, mastered and unseen). One
-        process logs the merge of its own part, so one and N ranks log the same values."""
+        the unseen rows; ``samples`` the counted episodes, ``events`` those of the last update),
+        ``Curriculum/ladder_sampler/grasps/*`` over the grasps (their count, mean p and s, mastered and unseen) and
+        ``Curriculum/ladder_sampler/easy_cohort/*`` over every rank's easy cohort (one reduction over the merged grasp
+        table: ``grasps`` its members, ``mastered`` those still mastered, ``below_half`` those with s < 0.5,
+        ``mean_final_reach`` their mean s - dropped without members; ``episodes`` the last update's counted episodes of
+        the members and ``success_rate`` their final-row share - dropped without episodes). One process logs the merge
+        of its own part, so one and N ranks log the same values, except ``probability`` (a share in its rank's draw)
+        and the cohorts (one per rank)."""
         def merged(ids_name, table_name):
             ids = np.concatenate([part[ids_name] for part in parts])
             table = np.concatenate([part[table_name] for part in parts])
@@ -601,13 +792,16 @@ class LadderTargetSampler:
         grasp_ids, grasp_table = merged("grasps", "grasp_table")
         rows = len(row_labels)
         names = tuple(f"row_reach_{label}" for label in row_labels) + ("samples", "progress", "final_reach", "probability")
-        grasp_names = names + ("rows",)
+        # The grasp table's columns past the target table's: rows, then (after the easy-cohort flag) the unified start
+        # pool's hover and near item shares, the near item's final reach and its counted near endings.
+        grasp_names = names + ("rows", "w_hover", "w_near", "s_near", "near_samples")
         values = {
             LADDER_TARGET_TABLE: MetricTable(rows=ids.astype(np.str_), heads=("Curriculum/target_sampling",) * len(names),
                                              tails=names, values=np.ascontiguousarray(table[:, :len(names)])),
             LADDER_GRASP_TABLE: MetricTable(rows=np.strings.add("grasp_", grasp_ids.astype(np.str_)),
                                             heads=("Curriculum/grasp_sampling",) * len(grasp_names), tails=grasp_names,
-                                            values=grasp_table[:, list(range(len(names))) + [rows + 5]])}
+                                            values=grasp_table[:, list(range(len(names))) + [rows + 5] + list(
+                                                range(rows + 7, rows + 11))])}
         reach, samples = table[:, :rows], table[:, rows]
         for threshold, label in ((0.5, "0.5"), (0.9, "0.9")):
             for row_label, count in zip(row_labels, (reach >= reach.dtype.type(threshold)).sum(0).tolist()):
@@ -624,6 +818,34 @@ class LadderTargetSampler:
                        "Curriculum/ladder_sampler/grasps/mean_final_reach": float(grasp_table[:, rows + 2].mean()),
                        "Curriculum/ladder_sampler/grasps/mastered": float(grasp_table[:, rows + 4].sum()),
                        "Curriculum/ladder_sampler/grasps/unseen": float((grasp_samples == 0).sum())})
+        cohort = grasp_table[:, rows + 6] > 0
+        final = grasp_table[cohort, rows + 2]
+        episodes, successes = (sum(part["easy_cohort"][k] for part in parts) for k in range(2))
+        values.update({"Curriculum/ladder_sampler/easy_cohort/grasps": float(cohort.sum()),
+                       "Curriculum/ladder_sampler/easy_cohort/mastered": float(grasp_table[cohort, rows + 4].sum()),
+                       "Curriculum/ladder_sampler/easy_cohort/below_half": float((final < 0.5).sum()),
+                       "Curriculum/ladder_sampler/easy_cohort/episodes": float(episodes)})
+        if len(final):
+            values["Curriculum/ladder_sampler/easy_cohort/mean_final_reach"] = float(final.mean())
+        if episodes:
+            values["Curriculum/ladder_sampler/easy_cohort/success_rate"] = float(successes / episodes)
+        # The unified start pool over every rank (each rank's items sum to 1): the planned near share of fresh starts
+        # (the near items' share, the ranks alike), the realized one (the last update's counted native endings) and the
+        # fallback rate (near coins that found no near-capable row in their bin, of the last update's start draws).
+        hover_share, near_share = grasp_table[:, rows + 7], grasp_table[:, rows + 8]
+        hover_events, near_events = float(sum(part["events"] for part in parts)), float(
+            sum(part["near_events"] for part in parts))
+        coins, nears = (sum(part["starts"][k] for part in parts) for k in range(2))
+        values.update({"Curriculum/ladder_sampler/start_pool/planned_near_share": float(
+                           near_share.sum() / (hover_share.sum() + near_share.sum())),
+                       "Curriculum/ladder_sampler/start_pool/near_items": float((near_share > 0).sum()),
+                       "Curriculum/ladder_sampler/start_pool/near_items_warm": float(
+                           ((near_share > 0) & (grasp_table[:, rows + 10] >= LADDER_NEAR_WARMUP_SAMPLES)).sum()),
+                       "Curriculum/ladder_sampler/start_pool/near_events": near_events})
+        if hover_events + near_events:
+            values["Curriculum/ladder_sampler/start_pool/realized_near_share"] = near_events / (hover_events + near_events)
+        if coins:
+            values["Curriculum/ladder_sampler/start_pool/fallback_rate"] = float((coins - nears) / coins)
         return values
 
     def metrics(self) -> dict[str, float]:

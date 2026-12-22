@@ -1,0 +1,594 @@
+#usda 1.0
+(
+    "converted from sharpa-urdf-usd-xml@8007f8aba499 wave_01/sharpa_wave_high_fidelity/right_sharpa_wave_high_fidelity/right_sharpa_wave_MITmode.xml"
+    customLayerData = {
+        string creator = "MuJoCo USD Converter v0.11.0"
+    }
+    defaultPrim = "right_sharpa_wave_high_res_MITmode"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "right_sharpa_wave_high_res_MITmode"
+{
+    def Scope "Materials"
+    {
+        def Material "material_00" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_00>
+        )
+        {
+        }
+
+        def Material "material_01" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_01>
+        )
+        {
+        }
+
+        def Material "material_02" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_02>
+        )
+        {
+        }
+
+        def Material "material_03" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_03>
+        )
+        {
+        }
+
+        def Material "material_04" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_04>
+        )
+        {
+        }
+
+        def Material "material_07" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_07>
+        )
+        {
+        }
+
+        def Material "material_05" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_05>
+        )
+        {
+        }
+
+        def Material "material_06" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_06>
+        )
+        {
+        }
+
+        def Material "material_08" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_08>
+        )
+        {
+        }
+
+        def Material "material_09" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_09>
+        )
+        {
+        }
+
+        def Material "material_12" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_12>
+        )
+        {
+        }
+
+        def Material "material_13" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_13>
+        )
+        {
+        }
+
+        def Material "material_10" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_10>
+        )
+        {
+        }
+
+        def Material "material_11" (
+            prepend references = @./MaterialsLibrary.usdc@</Materials/material_11>
+        )
+        {
+        }
+    }
+
+    over "Geometry"
+    {
+        over "right_hand_C_MC"
+        {
+            over "right_hand_C_MC_visual_000" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+            }
+
+            over "right_hand_C_MC_visual_001" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+            }
+
+            over "right_hand_C_MC_visual_002" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_02>
+            }
+
+            over "right_hand_C_MC_visual_003" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_03>
+            }
+
+            over "right_hand_C_MC_visual_004" (
+                prepend apiSchemas = ["MaterialBindingAPI"]
+            )
+            {
+                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_04>
+            }
+
+            over "right_thumb_CMC_VL"
+            {
+                over "right_thumb_CMC_VL_visual_052" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                }
+
+                over "right_thumb_MC"
+                {
+                    over "right_thumb_MC_visual_056" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                    }
+
+                    over "right_thumb_MC_visual_057" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                    }
+
+                    over "right_thumb_MCP_VL"
+                    {
+                        over "right_thumb_MCP_VL_visual_058" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                        }
+
+                        over "right_thumb_PP"
+                        {
+                            over "right_thumb_PP_visual_059" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                            }
+
+                            over "right_thumb_PP_visual_060" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                            }
+
+                            over "right_thumb_PP_visual_061" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                            }
+
+                            over "right_thumb_DP"
+                            {
+                                over "right_thumb_DP_visual_054" (
+                                    prepend apiSchemas = ["MaterialBindingAPI"]
+                                )
+                                {
+                                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            over "right_index_MCP_VL"
+            {
+                over "right_index_MCP_VL_visual_008" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                }
+
+                over "right_index_MCP_VL_visual_009" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_02>
+                }
+
+                over "right_index_PP"
+                {
+                    over "right_index_PP_visual_013" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                    }
+
+                    over "right_index_PP_visual_014" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                    }
+
+                    over "right_index_PP_visual_015" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                    }
+
+                    over "right_index_MP"
+                    {
+                        over "right_index_MP_visual_010" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                        }
+
+                        over "right_index_MP_visual_011" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                        }
+
+                        over "right_index_MP_visual_012" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                        }
+
+                        over "right_index_DP"
+                        {
+                            over "right_index_DP_visual_005" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_05>
+                            }
+
+                            over "right_index_DP_visual_006" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                            }
+
+                            over "right_index_DP_visual_007" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_06>
+                            }
+                        }
+                    }
+                }
+            }
+
+            over "right_middle_MCP_VL"
+            {
+                over "right_middle_MCP_VL_visual_019" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                }
+
+                over "right_middle_MCP_VL_visual_020" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_02>
+                }
+
+                over "right_middle_PP"
+                {
+                    over "right_middle_PP_visual_024" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                    }
+
+                    over "right_middle_PP_visual_025" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                    }
+
+                    over "right_middle_PP_visual_026" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                    }
+
+                    over "right_middle_MP"
+                    {
+                        over "right_middle_MP_visual_021" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                        }
+
+                        over "right_middle_MP_visual_022" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                        }
+
+                        over "right_middle_MP_visual_023" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                        }
+
+                        over "right_middle_DP"
+                        {
+                            over "right_middle_DP_visual_016" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                            }
+
+                            over "right_middle_DP_visual_017" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_08>
+                            }
+
+                            over "right_middle_DP_visual_018" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_09>
+                            }
+                        }
+                    }
+                }
+            }
+
+            over "right_ring_MCP_VL"
+            {
+                over "right_ring_MCP_VL_visual_044" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                }
+
+                over "right_ring_MCP_VL_visual_045" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_02>
+                }
+
+                over "right_ring_PP"
+                {
+                    over "right_ring_PP_visual_049" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                    }
+
+                    over "right_ring_PP_visual_050" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                    }
+
+                    over "right_ring_PP_visual_051" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                    }
+
+                    over "right_ring_MP"
+                    {
+                        over "right_ring_MP_visual_046" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                        }
+
+                        over "right_ring_MP_visual_047" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                        }
+
+                        over "right_ring_MP_visual_048" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                        }
+
+                        over "right_ring_DP"
+                        {
+                            over "right_ring_DP_visual_041" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                            }
+
+                            over "right_ring_DP_visual_042" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_12>
+                            }
+
+                            over "right_ring_DP_visual_043" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_13>
+                            }
+                        }
+                    }
+                }
+            }
+
+            over "right_pinky_MC"
+            {
+                over "right_pinky_MC_visual_030" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                }
+
+                over "right_pinky_MC_visual_031" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                }
+
+                over "right_pinky_MC_visual_032" (
+                    prepend apiSchemas = ["MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_02>
+                }
+
+                over "right_pinky_MCP_VL"
+                {
+                    over "right_pinky_MCP_VL_visual_033" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                    }
+
+                    over "right_pinky_MCP_VL_visual_034" (
+                        prepend apiSchemas = ["MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_02>
+                    }
+
+                    over "right_pinky_PP"
+                    {
+                        over "right_pinky_PP_visual_038" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                        }
+
+                        over "right_pinky_PP_visual_039" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                        }
+
+                        over "right_pinky_PP_visual_040" (
+                            prepend apiSchemas = ["MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                        }
+
+                        over "right_pinky_MP"
+                        {
+                            over "right_pinky_MP_visual_035" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                            }
+
+                            over "right_pinky_MP_visual_036" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_01>
+                            }
+
+                            over "right_pinky_MP_visual_037" (
+                                prepend apiSchemas = ["MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_07>
+                            }
+
+                            over "right_pinky_DP"
+                            {
+                                over "right_pinky_DP_visual_027" (
+                                    prepend apiSchemas = ["MaterialBindingAPI"]
+                                )
+                                {
+                                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_10>
+                                }
+
+                                over "right_pinky_DP_visual_028" (
+                                    prepend apiSchemas = ["MaterialBindingAPI"]
+                                )
+                                {
+                                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_00>
+                                }
+
+                                over "right_pinky_DP_visual_029" (
+                                    prepend apiSchemas = ["MaterialBindingAPI"]
+                                )
+                                {
+                                    rel material:binding = </right_sharpa_wave_high_res_MITmode/Materials/material_11>
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

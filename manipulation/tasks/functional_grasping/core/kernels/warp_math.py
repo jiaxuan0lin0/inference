@@ -148,6 +148,63 @@ def torch_clamp_max_t(x: float, high: float):
     return fmin_t(x, high)
 
 
+# PyTorch's CUDA row reductions (sum, mean, vector_norm) over a short contiguous or strided last dimension: ATen's
+# reduce kernel gives a row min(last_pow2(K), 32) lanes - lane t holds the elements t, t + lanes, ... - and combines the
+# lanes by halving shuffles (offsets lanes / 2, ..., 1). These helpers reproduce that order bit for bit in a module
+# compiled without contraction (fuse_fp False) - measured on CUDA for K = 3, 4 at every layout the tracker uses and
+# K = 22, 2026-12-18 (logs/analysis/newton_migration_20261218/p2c/norm_probe*.py); a mean multiplies the sum by
+# float32(1 / K).
+lanes16 = wp.types.vector(length=16, dtype=wp.float32)
+
+
+@wp.func
+def torch_norm3_t(v: wp.vec3):
+    """``torch.linalg.vector_norm`` of a 3-vector on CUDA: two lanes (x0, x2 | x1)."""
+    return wp.sqrt((v[0] * v[0] + v[2] * v[2]) + v[1] * v[1])
+
+
+@wp.func
+def torch_norm4_t(q: wp.vec4):
+    """``torch.linalg.vector_norm`` of a 4-vector on CUDA: four lanes, halving shuffles."""
+    return wp.sqrt((q[0] * q[0] + q[2] * q[2]) + (q[1] * q[1] + q[3] * q[3]))
+
+
+@wp.func
+def torch_sum4_t(q: wp.vec4):
+    """``torch.sum`` of a 4-vector on CUDA (the same lanes as torch_norm4_t)."""
+    return (q[0] + q[2]) + (q[1] + q[3])
+
+
+@wp.func
+def torch_lane_add_t(lanes: lanes16, j: int, value: float):
+    """Element ``j`` of a row of 17..32 elements into its lane (16 lanes, at most two elements each: x_t + x_{t+16});
+    the elements in ascending order."""
+    out = lanes
+    if j < 16:
+        out[j] = value
+    else:
+        out[j - 16] = out[j - 16] + value
+    return out
+
+
+@wp.func
+def torch_tree16_t(w: lanes16):
+    """The halving shuffles of 16 lanes (offsets 8, 4, 2, 1): the row's sum."""
+    a0 = w[0] + w[8]
+    a1 = w[1] + w[9]
+    a2 = w[2] + w[10]
+    a3 = w[3] + w[11]
+    a4 = w[4] + w[12]
+    a5 = w[5] + w[13]
+    a6 = w[6] + w[14]
+    a7 = w[7] + w[15]
+    b0 = a0 + a4
+    b1 = a1 + a5
+    b2 = a2 + a6
+    b3 = a3 + a7
+    return (b0 + b2) + (b1 + b3)
+
+
 def _wp(tensor: torch.Tensor):
     """A zero-copy Warp view of a CUDA tensor (float32, bool, int32 or int64); Warp arrays keep the tensor's strides,
     so a column of a matrix is read in place."""
@@ -158,5 +215,6 @@ def _stream(device: torch.device):
     return wp.stream_from_torch(torch.cuda.current_stream(device))
 
 
-__all__ = ['f32', 'reciprocal_f32']
+__all__ = ['f32', 'lanes16', 'reciprocal_f32', 'torch_lane_add_t', 'torch_norm3_t', 'torch_norm4_t', 'torch_sum4_t',
+           'torch_tree16_t']
 

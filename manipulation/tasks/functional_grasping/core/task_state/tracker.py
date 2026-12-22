@@ -26,8 +26,9 @@ from typing import NamedTuple
 import torch
 from manipulation.tensor_checks import require
 from manipulation.tensor_constants import constant
-from manipulation.tensor_rows import fill_rows, row_index
-from manipulation.tasks.functional_grasping.core.rl.smoothness_lanes import training_ids
+from manipulation.tensor_rows import row_index
+from manipulation.tasks.functional_grasping.core.rl.episode_metrics import EpisodePair
+from manipulation.tasks.functional_grasping.core.newton.solver_health import faulted
 from manipulation.tasks.functional_grasping.core.constants import DISCOUNT
 from manipulation.tasks.functional_grasping.core.constants import (
     FINAL_HAND_JOINT_TOLERANCE_RAD,
@@ -211,12 +212,7 @@ from manipulation.tasks.functional_grasping.core.sensing.object_clearance import
 from manipulation.tasks.functional_grasping.core.sensing.object_clearance import (
     hull_table_clearance,
 )
-from manipulation.tasks.functional_grasping.core.sensing.object_clearance import (
-    object_table_force_magnitude,
-)
-from manipulation.tasks.functional_grasping.core.sensing.partner_forces import (
-    contact_partner_force_magnitudes,
-)
+from manipulation.tasks.functional_grasping.core.sensing import contact_sensing
 from manipulation.tasks.functional_grasping.core.control.joint_index import (
     select_joints,
 )
@@ -253,18 +249,12 @@ from manipulation.tasks.functional_grasping.core.sensing.hand_command_over_limit
 from manipulation.tasks.functional_grasping.core.sensing.hand_command_over_limit import (
     hand_actuator_columns,
 )
-from manipulation.tasks.functional_grasping.core.sensing.hand_command_over_limit import (
-    over_limit_cost,
-)
-from manipulation.tasks.functional_grasping.core.sensing.hand_command_over_limit import (
-    torque_over_limit,
-)
 from manipulation.tasks.functional_grasping.core.sensing.hand_feedforward_bias import (
-    FEEDFORWARD_BIAS_WARNING_RAD,
-    FingerSupport,
     joint_fingers,
 )
-from manipulation.tasks.functional_grasping.core.sensing.feedforward_bias_kernel import FEEDFORWARD_BIAS_PARTS
+from manipulation.tasks.functional_grasping.core.sensing.hand_over_limit_tick import HandOverLimitTick
+from manipulation.tasks.functional_grasping.core.sensing.object_clearance_tick import ObjectClearanceTick
+from manipulation.tasks.functional_grasping.core.sensing.reference_pose_kernel import ReferencePoseKernel
 from manipulation.tasks.functional_grasping.core.sensing.possession import (
     possession_contacts,
 )
@@ -386,8 +376,6 @@ def validate_task_state_cfg(cfg: TaskStateCfg) -> None:
         )
     if not math.isfinite(cfg.table_surface_height_m):
         raise ValueError("table_surface_height_m must be finite.")
-    if not cfg.object_table_contact_sensor_name:
-        raise ValueError("object_table_contact_sensor_name must be non-empty.")
     if not cfg.grasp_targets:
         raise ValueError("grasp_targets must contain at least one target.")
     target_keys = tuple((target.object_key for target in cfg.grasp_targets))
@@ -481,18 +469,15 @@ class TickSample:
 
 class TaskStateTracker(ActionTerm):
     cfg: TaskStateCfg
-    _hand_contact_view = False
     _fused_tick_kernels = True
+    # The reset's row fills after the lifecycle in one launch (core/kernels/row_fills.py), built on first use.
+    _fixed_row_fills = None
     final_band_reference: FinalBandReference | None = None
     certificate: CertificateWindow | None = None
     FEEDFORWARD_FIGHT_OUTSIDE_RANGE: ClassVar[bool] = False
 
     def __init__(self, cfg: TaskStateCfg, env: ManagerBasedEnv) -> None:
         super().__init__(cfg, env)
-        if env._physics_handles_decimation:
-            raise RuntimeError(
-                "TaskStateTracker requires Python-side physics decimation to observe every physics tick."
-            )
         validate_task_state_cfg(cfg)
         self._empty_actions = torch.empty(
             env.num_envs, 0, dtype=torch.float32, device=env.device
@@ -534,6 +519,12 @@ class TaskStateTracker(ActionTerm):
         )
         self.airborne_ready = torch.zeros_like(self.object_table_contacting)
         self.prelift_airborne_ready = torch.zeros_like(self.object_table_contacting)
+        # Every contact quantity of a physics tick (core/sensing/contact_sensing.py): the hand rows, a stage's extra
+        # robot rows (_contact_arm_rows), the object on the table and the palmar walk, from one pass over Newton's
+        # contact rows. Built before the stage so its monitors can read it.
+        self.contact_sensing = contact_sensing.contact_sensing_for_env(
+            env, cfg.hand_contact_sensor_names, self._contact_arm_rows(),
+            force_threshold_n=cfg.possession_finger_force_n, arm_detection_force_n=self._arm_contact_detection_force_n())
         self._init_stage(env, dtype)
         self.lifecycle = self._make_lifecycle(env)
         self._endpoint_sample = False
@@ -563,20 +554,14 @@ class TaskStateTracker(ActionTerm):
         # (observations may need it before the reward manager exists); "_fixed" keeps both out of continuation-pool scans.
         self._fixed_reference_table = None
         self._fixed_reference_finger_mask = None
-        self._palmar_contact_tracker = None
-        self._last_palmar_health_step = -1
         self._last_sample_step = int(env._sim_step_counter)
         self._tick_observers = []
         actuator, columns = hand_actuator_columns(
-            self._robot.actuators, SHARPA_JOINT_NAMES, env.device
+            self._robot, SHARPA_JOINT_NAMES, env.device
         )
-        # The held-state excesses (torque, bias, fight) are charged in the fixed cost unit s0 (velocity limit x 0.05 s),
-        # not in the control step's increment: the same excess costs the same at any control rate.
-        unit = hand_state_cost_unit_rad(env.cfg.actions.hand.joint_velocity_limits_rad_s).to(env.device)
-        if unit.shape != (len(SHARPA_JOINT_NAMES),):
-            raise ValueError(
-                "The hand over-limit meter needs one positive cost unit per Sharpa joint."
-            )
+        # The held-state excesses (torque, bias, fight) are charged in the fixed cost unit s0 (0.075 rad), not in the
+        # control step's increment: the same excess costs the same at any control rate and hand speed.
+        unit = hand_state_cost_unit_rad(len(SHARPA_JOINT_NAMES)).to(env.device)
         self._hand_over_limit = SimpleNamespace(
             meter=HandOverLimitMeter(
                 env.num_envs,
@@ -592,8 +577,8 @@ class TaskStateTracker(ActionTerm):
             # it under a plant gain randomization (core/scene/pd_gains.py).
             nominal_stiffness=actuator.stiffness.index_select(1, columns).clone(),
             unit=unit,
-            # Built at the first tick: the combined hand contact view needs the stepped physics view.
-            finger_support=None,
+            # The fused tick (core/sensing/hand_over_limit_tick.py), bound at the first tick.
+            tick=None,
         )
         self._hand_feedforward_fight = HandFeedforwardFightMeter(
             env.num_envs,
@@ -711,7 +696,6 @@ class TaskStateTracker(ActionTerm):
 
     def apply_actions(self) -> None:
         self._sample_if_new(int(self._env._sim_step_counter) - 1)
-        self._get_palmar_contact_tracker().capture_poses()
 
     def sync_latest(self) -> None:
         self._endpoint_sample = True
@@ -719,40 +703,18 @@ class TaskStateTracker(ActionTerm):
             self._sample_if_new(int(self._env._sim_step_counter))
         finally:
             self._endpoint_sample = False
-        sample_step = int(self._env._sim_step_counter)
-        if (
-            self._palmar_contact_tracker is not None
-            and self._last_palmar_health_step != sample_step
-        ):
-            self._palmar_contact_tracker.check_health()
-            self._last_palmar_health_step = sample_step
 
     def _sample_if_new(self, sample_step: int) -> None:
         if sample_step <= self._last_sample_step:
             return
         self._tick_begin(sample_step)
+        # The tick's contact quantities first (three launches): the over-limit meter's finger support reads them; the
+        # safety readers take the rows with a faulted partner at +inf (ContactSensing.safety_forces_n).
+        self._prepare_contact_sample()
+        self.contact_sensing.sample()
         self._sample_hand_over_limit(sample_step)
-        hand_view = self._get_hand_contact_view()
-        partner_forces_n = (
-            hand_view.force_magnitudes()
-            if hand_view is not None
-            else contact_partner_force_magnitudes(
-                self._env, self.cfg.hand_contact_sensor_names
-            )
-        )
-        partner_count = partner_forces_n.shape[-1]
-        required_partner_index = max(
-            self.cfg.object_partner_column, self.cfg.table_partner_column
-        )
-        if required_partner_index >= partner_count:
-            raise IndexError(
-                f"Configured contact partner index {required_partner_index} is outside a matrix with {partner_count} partners."
-            )
-        object_body_forces_n = partner_forces_n[..., self.cfg.object_partner_column]
-        table_body_forces_n = partner_forces_n[..., self.cfg.table_partner_column]
-        self.safety.update(*self._safety_partner_forces(table_body_forces_n, object_body_forces_n))
-        self._after_partner_forces(object_body_forces_n)
-        finger_forces_n = self._sample_inner_finger_forces()
+        table_body_forces_n, object_body_forces_n = self._sample_partner_forces()
+        finger_forces_n = self.contact_sensing.forces_n
         finger_contacts, possession = possession_contacts(
             finger_forces_n, force_threshold_n=self.cfg.possession_finger_force_n
         )
@@ -782,6 +744,28 @@ class TaskStateTracker(ActionTerm):
 
     def _tick_begin(self, step: int) -> None:
         pass
+
+    def _contact_arm_rows(self) -> tuple[contact_sensing.ContactRow, ...]:
+        """A stage's robot contact rows besides the hand's (the FR3-mounted hand's arm and bracket bodies)."""
+        return ()
+
+    def _arm_contact_detection_force_n(self) -> float:
+        """The force above which an arm row's tick counts as a contact in the arm contact rates [N]."""
+        return 0.0
+
+    def _prepare_contact_sample(self) -> None:
+        """Before the tick's contact sample: a stage binds and updates the palmar walk's reference rows."""
+
+    def _sample_partner_forces(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """The tick's per-body (table, object) forces of the hand rows for the safety readers (a faulted partner's rows
+        at +inf, ContactSensing.safety_forces_n), after the safety's update and the stage's readers of them
+        (_safety_partner_forces, _after_partner_forces); a stage may fuse the readers."""
+        partner_forces_n = self.contact_sensing.safety_forces_n()
+        object_body_forces_n = partner_forces_n[..., contact_sensing.OBJECT]
+        table_body_forces_n = partner_forces_n[..., contact_sensing.TABLE]
+        self.safety.update(*self._safety_partner_forces(table_body_forces_n, object_body_forces_n))
+        self._after_partner_forces(object_body_forces_n)
+        return table_body_forces_n, object_body_forces_n
 
     def _safety_partner_forces(
         self, table_body_forces_n: torch.Tensor, object_body_forces_n: torch.Tensor
@@ -843,8 +827,18 @@ class TaskStateTracker(ActionTerm):
     def remove_tick_observer(self, observer: TickObserver) -> None:
         self._tick_observers.remove(observer)
 
-    def _record_episode_metrics(self, ids) -> None:
-        """The ending episodes' metrics of the environments ``ids`` into the environment's log."""
+    def _record_episode_metrics(self, ids, counted: torch.Tensor) -> None:
+        """The ending episodes' metrics of the environments ``ids`` into the environment's log: the episodes
+        ``counted`` ((len(ids),) bool, not ended by a solver fault) only, selected here (one host synchronisation; the
+        torch steps transfer their log once anyway)."""
+        if isinstance(ids, slice):
+            ids = torch.arange(self._env.num_envs, device=counted.device)[ids]
+        ids = torch.as_tensor(ids, device=counted.device, dtype=torch.long)
+        accumulator = getattr(self, "episode_metric_accumulator", None)
+        if accumulator is not None:
+            # Every ending episode per target and those the solver fault ended (the statistics below leave them out).
+            accumulator.count_ended(self._episode_metrics_goal_index[ids], ~counted)
+        ids = ids[counted]
         selected_peak = self.safety.table_peak_force_n[ids]
         if selected_peak.numel() > 0:
             metrics: dict[str, torch.Tensor] = {}
@@ -911,24 +905,37 @@ class TaskStateTracker(ActionTerm):
                     )
                 )
             per_target = self._stage_episode_metrics(ids, metrics)
+            # The device pairs (a value only some batches have, EpisodePair) go to the log as they are.
+            pairs = {key: value for key, value in metrics.items() if isinstance(value, EpisodePair)}
+            metrics = {key: value for key, value in metrics.items() if key not in pairs}
             scalars = torch.stack(tuple(metrics.values())).detach()
             accumulator = getattr(self, "episode_metric_accumulator", None)
             if accumulator is not None:
                 log = dict(zip(metrics, scalars.unbind(), strict=True))
+                log.update(pairs)
                 if per_target is not None:
                     accumulator.add(*per_target)
-            elif per_target is None:
-                log = dict(zip(metrics, scalars.cpu().tolist(), strict=True))
             else:
-                labels, target_values = per_target
-                rows = torch.stack(tuple(target_values.values())).detach()
-                dtype = torch.promote_types(scalars.dtype, rows.dtype)
-                host = torch.cat(
-                    (scalars.to(dtype), rows.flatten().to(dtype))
-                ).cpu()
+                # Without the runner (scripts, tests): one host transfer of the scalars, the pairs' sums and counts and
+                # the target rows; a pair with count 0 is left out of the log.
+                head = scalars
+                if pairs:
+                    head = torch.cat((scalars, torch.stack([part for pair in pairs.values() for part in pair])))
+                rows = None
+                if per_target is None:
+                    host = head.cpu()
+                else:
+                    labels, target_values = per_target
+                    rows = torch.stack(tuple(target_values.values())).detach()
+                    dtype = torch.promote_types(head.dtype, rows.dtype)
+                    host = torch.cat((head.to(dtype), rows.flatten().to(dtype))).cpu()
                 log = dict(zip(metrics, host[: len(metrics)].tolist(), strict=True))
+                paired = host[len(metrics) : len(head)].tolist()
+                log.update({key: total / count for key, total, count in zip(pairs, paired[0::2], paired[1::2],
+                                                                              strict=True) if count})
+            if accumulator is None and per_target is not None:
                 rows = (
-                    host[len(metrics) : len(metrics) + rows.numel()]
+                    host[len(head) : len(head) + rows.numel()]
                     .view(rows.shape)
                     .to(torch.float64)
                 )
@@ -950,29 +957,31 @@ class TaskStateTracker(ActionTerm):
         self, env_ids: Sequence[int] | torch.Tensor | slice | None = None
     ) -> None:
         ids = row_index(env_ids)
-        # The smoothness lanes' episodes (core/rl/smoothness_lanes.py) are no episode metric.
-        self._record_episode_metrics(training_ids(self._env, ids))
-        if self.hand_over_limit_meter is not None:
-            self.hand_over_limit_meter.reset(ids)
-        if self.hand_feedforward_fight_meter is not None:
-            self.hand_feedforward_fight_meter.reset(ids)
+        # An episode the solver fault ended (core/newton/solver_health.py: a physics failure, no policy outcome) is
+        # counted by no episode metric. A reset before the environment's first step (env.reset() at startup) ends no
+        # episode: its rows' ending buffers hold no tick yet (the hand-node maxima NaN), so it records none.
+        if self._env.common_step_counter > 0:
+            self._record_episode_metrics(ids, ~faulted(self._env, ids))
         self.lifecycle.reset(ids)
+        # After the lifecycle's hook (it reads the ending episode's safety latches): the meters, the safety, the
+        # tracker's and the stage's row fills (_reset_rows) in one launch.
         self._reset_after_lifecycle(ids)
-        self.safety.reset(ids)
-        fill_rows(self.current_contact_signature, ids, False)
-        fill_rows(self.current_possession, ids, False)
-        if self._palmar_contact_tracker is not None:
-            self._palmar_contact_tracker.reset(ids)
-        fill_rows(self._sampled_relative_object_height_m, ids, 0.0)
-        for name in (
-            "object_clearance_m",
-            "object_table_contact_force_n",
-            "object_table_contacting",
-            "object_table_excess_impulse_n_s",
-            "airborne_ready",
-            "prelift_airborne_ready",
-        ):
-            fill_rows(getattr(self, name), ids, 0)
+        fills = self._fixed_row_fills
+        if fills is None:
+            from manipulation.tasks.functional_grasping.core.kernels.row_fills import RowFills
+
+            fills = self._fixed_row_fills = RowFills(self.current_possession.device)
+        meters = [meter for meter in (self.hand_over_limit_meter, self.hand_feedforward_fight_meter)
+                  if meter is not None]
+        fills(ids, [
+            *(row for meter in meters for row in meter.reset_rows()), *self.safety.reset_rows(),
+            (self.current_contact_signature, False), (self.current_possession, False),
+            (self._sampled_relative_object_height_m, 0.0), (self.object_clearance_m, 0),
+            (self.object_table_contact_force_n, 0), (self.object_table_contacting, 0),
+            (self.object_table_excess_impulse_n_s, 0), (self.airborne_ready, 0), (self.prelift_airborne_ready, 0),
+            *self._reset_rows(),
+        ])
+        self.contact_sensing.reset(ids)
         self._reset_stage(ids)
         self._reset_course_state(ids)
         self._episode_metrics_goal_index[ids] = self.episode_goal_index[ids]
@@ -983,6 +992,10 @@ class TaskStateTracker(ActionTerm):
 
     def _reset_after_lifecycle(self, ids) -> None:
         pass
+
+    def _reset_rows(self) -> list:
+        """A stage's (buffer, value) row fills of a reset, written with the tracker's before _reset_stage."""
+        return []
 
     def _reset_stage(self, ids) -> None:
         pass
@@ -1133,19 +1146,15 @@ class TaskStateTracker(ActionTerm):
         return self.current_possession
 
     def reference_table(self):
-        """The TargetSet's reference-contact table (core/targets/reference_contacts.py, the v3 grasp labels; read by
-        core/mdp/reference_contact.py's ReferenceTable) on this tracker's device, read on first use."""
+        """The run's reference table (core/mdp/reference_contact.load_reference_table: the TargetSet's reference-contact
+        table, the v3 grasp labels, with its header digest; the run's targets' rows - a rank-local AdjustOnTable rank's
+        own) on this tracker's device, read on first use; every term reads this one."""
         if self._fixed_reference_table is None:
-            from manipulation.tasks.functional_grasping.core.mdp.reference_contact import (
-                ANNOTATION_PATH, ReferenceTable, geometry_arrays)
-            from manipulation.tasks.functional_grasping.core.targets.reference_contacts import read_reference_table
+            from manipulation.tasks.functional_grasping.core.mdp.reference_contact import load_reference_table
 
             params = self._env.cfg.events.reset_scene.params
-            payload, _ = read_reference_table(params["target_set_path"])
-            # The run's targets' rows (a rank-local AdjustOnTable rank's own).
-            self._fixed_reference_table = ReferenceTable(payload, geometry_arrays(ANNOTATION_PATH)[0],
-                                                         self.current_possession.device,
-                                                         target_ids=params["selected_target_ids"])
+            self._fixed_reference_table = load_reference_table(params["target_set_path"], self.current_possession.device,
+                                                               params["selected_target_ids"])
         return self._fixed_reference_table
 
     def reference_possession_of(self, signature, goal_ids, physical, *, minimum_fingers: int = POSSESSION_MIN_FINGERS):
@@ -1227,6 +1236,14 @@ class TaskStateTracker(ActionTerm):
         )
 
     def _reference_pose_metrics(self) -> ReferencePoseMetrics:
+        """The tick's reference pose metrics: one launch on a float32 tracker (core/sensing/reference_pose_kernel.py),
+        else the torch steps below."""
+        kernel = self.__dict__.get("_fixed_reference_pose_kernel")
+        if kernel is None:
+            kernel = self._fixed_reference_pose_kernel = ReferencePoseKernel(self)
+        if kernel.applies():
+            position_error, gated, quality, approach, cost, within = kernel()
+            return ReferencePoseMetrics(position_error, gated, quality, approach, gated, cost, within)
         position_error = torch.linalg.vector_norm(
             self.final_target_pose_errors()[0], dim=-1
         )
@@ -1278,16 +1295,18 @@ class TaskStateTracker(ActionTerm):
         return box_table_clearance(self._asset.data.root_link_pose_w.torch, table_z, self.cfg.cube_half_extents_m)
 
     def _sample_object_clearance(self) -> None:
+        """The tick's clearance, the table's force on the object and the airborne flags: one launch with a dataset-object
+        catalog on CUDA (core/sensing/object_clearance_tick.py), else the torch steps below."""
+        kernel = self.__dict__.get("_fixed_clearance_tick")
+        if kernel is None:
+            kernel = self._fixed_clearance_tick = ObjectClearanceTick(self)
+        if kernel.applies():
+            kernel()
+            return
         self.object_clearance_m.copy_(self.object_clearance_now())
-        sensor = self._env.scene.sensors[self.cfg.object_table_contact_sensor_name]
-        force = sensor.data.force_matrix_w
-        if hasattr(force, "torch"):
-            force = force.torch
-        if force is None:
-            raise RuntimeError(
-                "Object/Table clearance requires a filtered contact force matrix."
-            )
-        self.object_table_contact_force_n.copy_(object_table_force_magnitude(force))
+        # The table's summed normal force on the object of the latest physics tick (contact_sensing.py; +inf if not
+        # finite).
+        self.object_table_contact_force_n.copy_(self.contact_sensing.object_table_force_n)
         self.object_table_contacting.copy_(
             self.object_table_contact_force_n > self.cfg.object_table_contact_force_n
         )
@@ -1320,43 +1339,18 @@ class TaskStateTracker(ActionTerm):
             self.cfg.object_table_press_cost_rate * impulse_n_s
         ).clamp_max(self.cfg.object_table_press_max_cost_rate * self._env.physics_dt)
 
-    def _sample_inner_finger_forces(self) -> torch.Tensor:
-        tracker = self._get_palmar_contact_tracker()
-        tracker.sample()
-        return tracker.forces_n
-
     def _sample_hand_over_limit(self, sample_step: int) -> None:
+        """The hand over-limit meter's tick in one launch (core/sensing/hand_over_limit_tick.py): the torque part
+        (the explicit PD group's unclipped effort beyond its limit) and the feed-forward bias part - the soft (command)
+        range, the held target projected into it, the hard stops; the own-FF excursion beyond the soft range (FF
+        cancelling the boundary pull-back) is always charged, the drive a hard stop blocks only in free air (the fingers'
+        contact support). Bound at the first tick (the hand action term exists from then on)."""
         state = self._hand_over_limit
         if state is None or not state.meter.is_new_tick(sample_step):
             return
-        actuator, columns = (state.actuator, state.columns)
-        stiffness = state.nominal_stiffness
-        u = torque_over_limit(
-            actuator.computed_effort.index_select(1, columns),
-            actuator.effort_limit.index_select(1, columns),
-            stiffness,
-            state.unit,
-        )
-        state.meter.sample(sample_step, u, self.lifecycle.prelift_latched)
-        # Feed-forward bias (hand_feedforward_bias.py): the soft (command) range, the held target projected into it,
-        # the hard (PhysX) stops. The own-FF excursion beyond the soft range (FF cancelling the boundary pull-back) is
-        # always charged; the drive a hard stop blocks only in free air.
-        hand = self._env.action_manager.get_term("hand")
-        joint_pos = select_joints(self._robot.data.joint_pos.torch, hand, "_joint_ids")
-        soft = hand.command_joint_limits * float(hand.controller.cfg.joint_limit_scale)
-        hard = select_joints(self._robot.data.joint_pos_limits.torch, hand, "_joint_ids")
-        lower, upper = soft[..., 0], soft[..., 1]
-        # One launch per tick (feedforward_bias_kernel.py; the torch steps hand_feedforward_bias.feedforward_bias_parts).
-        motion, stop = FEEDFORWARD_BIAS_PARTS(
-            joint_pos, lower, upper, hand.controller.joint_pos_target, hand.feedforward_torque, stiffness,
-            hard[..., 0], hard[..., 1])
-        unsupported = motion + stop
-        if state.finger_support is None:
-            state.finger_support = FingerSupport(self._get_hand_contact_view(), self._env.num_envs, joint_pos.device)
-        excess = torch.maximum(joint_pos - upper, lower - joint_pos)
-        state.meter.bias.sample(over_limit_cost(motion / state.unit),
-                                over_limit_cost(unsupported / state.unit), state.finger_support.sample(),
-                                unsupported > 0.0, excess > FEEDFORWARD_BIAS_WARNING_RAD)
+        if state.tick is None:
+            state.tick = HandOverLimitTick(state, self._robot, self._env.action_manager.get_term("hand"))
+        state.tick(sample_step, self.lifecycle.prelift_latched, self.contact_sensing.finger_support)
 
     def _hand_over_limit_episode_metrics(self, ids) -> dict[str, torch.Tensor]:
         meter = self.hand_over_limit_meter
@@ -1430,49 +1424,6 @@ class TaskStateTracker(ActionTerm):
         )
         return (position_palm, axis_angle_from_quat(quaternion_palm))
 
-    def _get_hand_contact_view(self):
-        view = self._hand_contact_view
-        if view is not False:
-            return view
-        view = None
-        sensors = getattr(self._env.scene, "sensors", None)
-        names = tuple(self.cfg.hand_contact_sensor_names)
-        if isinstance(sensors, dict) and all(
-            (
-                name in sensors
-                and isinstance(
-                    getattr(type(sensors[name]), "contact_view", None), property
-                )
-                and (getattr(sensors[name], "_physics_sim_view", None) is not None)
-                for name in names
-            )
-        ):
-            from manipulation.tasks.functional_grasping.core.sensing.hand_contact_view import (
-                HandContactView,
-            )
-
-            per_prim = max(
-                (sensors[name].cfg.max_contact_data_count_per_prim for name in names)
-            )
-            view = HandContactView(
-                self._env, names, max_contact_data_count_per_prim=per_prim
-            )
-        self._hand_contact_view = view
-        return view
-
-    def _get_palmar_contact_tracker(self):
-        if self._palmar_contact_tracker is None:
-            from manipulation.tasks.functional_grasping.core.sensing.palmar_contacts import (
-                PalmarContactTracker,
-            )
-
-            self._palmar_contact_tracker = PalmarContactTracker(
-                self._env,
-                force_threshold_n=self.cfg.possession_finger_force_n,
-                contact_view=self._get_hand_contact_view(),
-            )
-        return self._palmar_contact_tracker
-
     def _object_weight_n(self) -> torch.Tensor:
         return self._asset.data.body_mass.torch[:, 0] * abs(
             self._env.cfg.sim.gravity[2]
@@ -1528,7 +1479,6 @@ class TaskStateCfg(ActionTermCfg):
     prelift_clearance_m: float = PRELIFT_CLEARANCE_M
     post_lift_clearance_m: float = POST_LIFT_CLEARANCE_M
     object_table_contact_force_n: float = OBJECT_TABLE_CONTACT_FORCE_N
-    object_table_contact_sensor_name: str = "table_object_contact"
     object_table_press_cost_rate: float = 0.0
     object_table_press_allowance_n: float = OBJECT_TABLE_PRESS_ALLOWANCE_N
     # The press charge's largest rate per second (inf: no cap; AdjustOnTable 3 / s, PLAN_D addendum B (a)).
@@ -1561,17 +1511,7 @@ def get_task_state(env: ManagerBasedRLEnv) -> TaskStateTracker:
 def reference_finger_table(tracker) -> tuple:
     """``tracker``'s reference-contact table (TaskStateTracker.reference_table's) and its (target row, finger) mask of
     validated reference fingers (rows, 5), both built on first use and kept ("_fixed": out of continuation-pool scans)."""
-    if tracker._fixed_reference_table is None:
-        from manipulation.tasks.functional_grasping.core.mdp.reference_contact import (
-            ANNOTATION_PATH, ReferenceTable, geometry_arrays)
-        from manipulation.tasks.functional_grasping.core.targets.reference_contacts import read_reference_table
-
-        params = tracker._env.cfg.events.reset_scene.params
-        payload, _ = read_reference_table(params["target_set_path"])
-        tracker._fixed_reference_table = ReferenceTable(payload, geometry_arrays(ANNOTATION_PATH)[0],
-                                                        tracker.current_possession.device,
-                                                        target_ids=params["selected_target_ids"])
-    table = tracker._fixed_reference_table
+    table = TaskStateTracker.reference_table(tracker)
     if tracker._fixed_reference_finger_mask is None:
         mask = torch.zeros((len(table.target_ids), 5), dtype=torch.bool, device=table.fingers.device)
         good = table.valid & (table.fingers >= 0)

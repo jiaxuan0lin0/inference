@@ -6,7 +6,6 @@ import warp as wp
 
 from isaaclab.utils.math import matrix_from_quat, quat_inv
 
-from .static_com import mark_static_com_fresh
 
 
 @wp.kernel
@@ -62,7 +61,6 @@ class CachedPalmJacobian:
         if not self.cache_com:
             com = data.body_com_pos_b.warp
         elif self._com_wp is None:
-            mark_static_com_fresh(data)
             self._com_tensor = data.body_com_pos_b.torch.clone()
             self._com_wp = wp.from_torch(self._com_tensor, dtype=wp.vec3f)
             com = self._com_wp

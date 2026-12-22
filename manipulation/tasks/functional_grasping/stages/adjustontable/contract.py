@@ -30,7 +30,7 @@ from .lift import (LIFT_CARRY_WINDOW_S, LIFT_HEIGHT_BAND_M, REMAINING_HEIGHT_RAN
                    SET_DOWN_HAND_FORCE_N, SET_DOWN_WINDOW_S)
 from manipulation.robots.fr3_sharpa_geometry import FR3_BASE_BODY_NAME, FR3_FLANGE_BODY_NAME
 from .task_state import course_tolerance_bounds
-from ...core.targets.reference_contacts import read_reference_table
+from ...core.targets.reference_contacts import reference_table_digest
 from ...core.sensing.reference_direction import SIDE_WITNESS_CONTRACT
 from .task_state import FINAL_CERTIFICATE_HOLD_S, POSSESSION_SEMANTICS, SUCCESS_HOLD_S
 from .task_state import SIDE_WITNESS_LEVELS
@@ -46,11 +46,10 @@ LIFT_CONTEXT_ENCODING = ("episode_rise_dH_over_full_the_object_centres_remaining
                          "full_clipped_minus_1_2_carried_share_object_off_table_the_current_ordinary_lift_rows_and_"
                          "row_12s_cumulative_counts_over_12_each_0_elsewhere_slip_lifted_dH_and_"
                          "remaining_height_running_mean_std_normalized_the_flags_shares_counts_and_records_unnormalized")
-# Every environment but the smoothness lanes (core/rl/smoothness_lanes.py) is a PPO training lane; the target sampler
-# pools the stochastic native hover-start episodes (ladder.START_SOURCE_*) of every SAPG block, the balanced tail keeps
-# every block's own; the hand mean high-pass replays the smoothness lanes only.
+# Every environment is a PPO training lane; the target sampler pools the stochastic native hover-start episodes
+# (ladder.START_SOURCE_*) of every SAPG block, the balanced tail keeps every block's own.
 LADDER_EVIDENCE = {
-    "lanes": "every_environment_but_the_smoothness_lanes_is_a_ppo_training_lane",
+    "lanes": "every_environment_is_a_ppo_training_lane",
     "sampler_and_tail": ("sampler_every_blocks_tail_each_blocks_own_stochastic_native_hover_start_episodes_from_the_"
                          "ladders_end_of_step_snapshot"),
 }
@@ -261,7 +260,6 @@ def build_training_contract(runner) -> Built:
             "ladder_evidence": dict(LADDER_EVIDENCE),
             "continuation_pool": asdict(runner._continuation_pool.cfg),
             "continuation_pool_memory": runner._continuation_pool.memory_contract(),
-            "hand_command_smoothness": runner.alg.hand_command_smoothness.contract(),
             "advantage_scale": (dict(NO_ADVANTAGE_SCALE_CONTRACT) if runner._advantage_scale is None
                                 else runner._advantage_scale.contract()),
             "gamma": runner.alg.gamma,
@@ -277,7 +275,6 @@ def build_training_contract(runner) -> Built:
             "ladder_evidence": "stages.adjustontable.contract.LADDER_EVIDENCE; stages.adjustontable.ladder",
             "continuation_pool": "agent.continuation_pool",
             "continuation_pool_memory": "stages.adjustontable.continuation_pool.burn_in; agent.continuation_pool",
-            "hand_command_smoothness": "agent.hand_command_smoothness",
             "advantage_scale": "agent.advantage_scale; stages.adjustontable.advantage_scale",
             "gamma": "agent.algorithm.gamma", "lambda": "agent.algorithm.lam",
             "rank_local": "env.object_shards; env.global_target_ids",
@@ -396,7 +393,7 @@ def validate_adjustontable_training_configuration(train_cfg, task_env):
 
     state = task_env.cfg.actions.task_state
     # PLAN_D D3 (every selected target with two validated reference fingers) is checked per rank inside the runner's
-    # _build_runtime (AdjustOnTableRunner.after_smoothness), so a rank's failure meets the others at the setup
+    # _build_runtime (AdjustOnTableRunner.build_stage_runtime), so a rank's failure meets the others at the setup
     # agreement (stage 2: a rank holds its own objects' targets only).
     validate_adjustontable_observation_configuration(state)
     validate_adjustontable_success_hold_configuration(state)
@@ -437,17 +434,21 @@ def _layout_of(runner):
     return ladder_layout(state.ladder_layout, course_tolerance_bounds(state))
 
 
-# The FR3 starts (rule 甲, user 11-27: "每个物体的每个grasp都有百分之50"; core/mdp/reset.py _sample_start_type_and_slots,
-# core/mdp/arm_reset.py): per reset the grasp first, among all of the object's grasps by the sampler's probabilities
-# (per (object, grasp), user 11-26), then the start-type coin independent of the grasp - near with the wrap share,
+# The FR3 starts (rule 甲, user 11-27: "每个物体的每个grasp都有百分之50"; core/mdp/reset.py _draw_grasp_rows / _near_rows,
+# core/mdp/arm_reset.py): per reset the grasp first, among all of the rank's grasps by the sampler's probabilities
+# (per (object, grasp), user 11-26) - the environment takes its object (the object swap, user 12-18: "按照成功率切换物体
+# 练习") - then the start-type coin independent of the grasp - near with the wrap share,
 # hover otherwise and always for a grasp without a near-capable row - then the placement as a random initialisation
-# from the v6 arm start table (core/mdp/arm_starts.py): near - one of the grasp's near-capable rows uniformly (user
+# from the v7 arm start table (core/mdp/arm_starts.py): near - one of the grasp's near-capable rows uniformly (user
 # 11-26: not by their pair counts), then one of that row's (orientation, level) pairs of both kinds uniformly, then one
 # of its cells; the composite placed there and the arm solved at its palm, jittered else the cell centre else a hover
 # cell of the row - or hover - one of the grasp's rows uniformly, then one of its hover cells.
-FR3_START_KIND = "fr3_v6_arm_start_table_the_grasp_then_its_near_coin_then_a_near_mode_pair_and_cell_or_a_hover_mode_cell"
-START_TYPE_RULE = ("per_reset_the_grasp_by_the_sampler_among_all_the_objects_grasps_then_an_independent_coin_near_with_"
-                   "wrap_share_on_a_grasp_with_a_near_capable_row_else_hover")
+FR3_START_KIND = "fr3_v7_arm_start_table_the_grasp_then_its_near_coin_then_a_near_mode_pair_and_cell_or_a_hover_mode_cell"
+# 12-21 (user): the unified start pool (core/targets/target_sampling.LadderTargetSampler, version 4) - the grasp by its
+# (grasp, start type) items' share among all the rank's items, then the near coin its near item's share; the near
+# share (rule 甲's 0.5) stays the coin without statistics and a near item's weight before its warm-up.
+START_TYPE_RULE = ("per_reset_the_grasp_by_its_start_type_items_share_among_all_the_ranks_items_the_environment_takes_"
+                   "its_object_then_the_near_coin_its_near_items_share_on_a_grasp_with_a_near_capable_row_else_hover")
 NEAR_DRAW_RULE = ("uniform_over_the_grasps_near_capable_rows_then_uniform_over_the_rows_orientation_level_pairs_"
                   "both_kinds_then_uniform_over_the_pairs_cells_composite_at_rest_height_plus_spawn_plus_lift_arm_ik_"
                   "at_its_palm_jittered_else_centre_else_a_hover_cell_of_the_row")
@@ -457,11 +458,16 @@ HOVER_DRAW_RULE = ("uniform_over_the_grasps_rows_then_uniform_over_the_rows_hove
 
 def _fr3_start(params) -> dict:
     """The FR3 start record: the settled-pose bank and hover parameters (settled_wrap_start; no wrap table), the start
-    type and the v6 arm start table's draws (the table's sha256 and cell rule: the arm actuation contract's starts)."""
+    type and the v7 arm start table's draws (the table's sha256 and cell rule: the arm actuation contract's starts)."""
     from ...core.mdp.arm_starts import ARM_START_TABLE_VERSION
+    from ...core.targets.target_sampling import (LADDER_NEAR_PRIORITY_FLOOR, LADDER_NEAR_WARMUP_SAMPLES,
+                                                 LADDER_PRIORITY_CAP, LADDER_PRIORITY_FLOOR)
 
     start = settled_wrap_start(params, kind=FR3_START_KIND, wrap_share=WRAP_START_SHARE)
     start.update({"kind": FR3_START_KIND, "near_share": float(WRAP_START_SHARE), "start_type": START_TYPE_RULE,
+                  "start_pool": {"hover_priority_floor": LADDER_PRIORITY_FLOOR,
+                                 "near_priority_floor": LADDER_NEAR_PRIORITY_FLOOR, "priority_cap": LADDER_PRIORITY_CAP,
+                                 "near_warmup_samples": LADDER_NEAR_WARMUP_SAMPLES},
                   "arm_start_table_version": ARM_START_TABLE_VERSION, "near_draw": NEAR_DRAW_RULE,
                   "hover_draw": HOVER_DRAW_RULE})
     return start
@@ -539,7 +545,7 @@ def build_stage_contract(runner):
                  "rise": "every_native_episode_draws_the_height_uniformly_once_a_restore_keeps_the_stored",
                  "episode": "ends_at_band_12",
                  "start": LIFT_START,
-                 "reference_table_sha256": read_reference_table(cfg.events.reset_scene.params["target_set_path"])[1],
+                 "reference_table_digest": reference_table_digest(cfg.events.reset_scene.params["target_set_path"]),
                  "off_table": {"object_table_normal_magnitude_le_n": state.object_table_contact_force_n,
                                "hand_table": "the_lift_qualification_needs_the_hand_side_off_the_table_le_the_allowance"},
                  "tick": LIFT_HOLD_TICK,

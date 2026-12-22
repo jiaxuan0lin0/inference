@@ -118,10 +118,6 @@ class ContinuationPool:
         self.rank = dist.get_rank() if dist.is_initialized() else 0
         self.world_size = dist.get_world_size() if dist.is_initialized() else 1
         self.device = torch.device(env.device)
-        # The PPO training lanes 0 .. training - 1; the smoothness lanes after them (core/rl/smoothness_lanes.py) are
-        # never recorded, restored or counted: they start every episode from the original starts.
-        lanes = getattr(env, 'smoothness_lanes', None)
-        self.training = env.num_envs if lanes is None else lanes.first
         self.state_codec = ContinuationStateCodec(env)
         self.pool = ContinuationStates(self.cfg.states_per_target, self.target_ids, state_width=self.state_codec.width, device=self.device)
         self._target_index = self.pool.index
@@ -130,7 +126,7 @@ class ContinuationPool:
         self.episode_metrics = {}
         n = env.num_envs
         self.kind = torch.zeros(n, dtype=torch.long, device=self.device)
-        self.curriculum_eligible = torch.arange(n, device=self.device) < self.training
+        self.curriculum_eligible = torch.ones(n, dtype=torch.bool, device=self.device)
         self.restore_row = torch.full((n,), -1, dtype=torch.long, device=self.device)
         self.serial = 0
         self.updates = 0
@@ -163,7 +159,7 @@ class ContinuationPool:
     def _allocate_recorder(self):
         n = self.env.num_envs
         lanes = torch.arange(n, device=self.device)
-        original = ((self._lane_hash(lanes) < self.cfg.original_reset_share) & (lanes < self.training)).nonzero().flatten()
+        original = (self._lane_hash(lanes) < self.cfg.original_reset_share).nonzero().flatten()
         chosen = torch.zeros(n, dtype=torch.bool, device=self.device)
         count = min(self.cfg.recording_envs, len(original))
         chosen[original[torch.randperm(len(original), device=self.device)[:count]]] = True
@@ -254,8 +250,8 @@ class ContinuationPool:
     def record_step(self):
         if self.alg.storage.step == 0:
             self._begin_rollout()
-        pool = self.kind[:self.training].sum()
-        self.source_steps += torch.stack((self.training - pool, pool)).float()
+        pool = self.kind.sum()
+        self.source_steps += torch.stack((self.kind.shape[0] - pool, pool)).float()
         rows = len(self.record_ids)
         slots = torch.arange(rows, device=self.device)
         self._record_frames(self.record_ids, slots, self.record_ready[:rows])
@@ -270,8 +266,8 @@ class ContinuationPool:
 
     def reset(self, env_ids):
         ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
-        # The pool's statistics and recordings: the ending episodes of the training lanes.
-        counted = ids if self.training == self.env.num_envs else ids[ids < self.training]
+        # The pool's statistics and recordings: the ending episodes.
+        counted = ids
         success = self._success(counted)
         completed = self.env.reset_buf[counted] & (self.env.episode_length_buf[counted] > 0)
         tracker = self.state_codec.tracker
@@ -344,13 +340,12 @@ class ContinuationPool:
     def plan_reset(self, ids, targets):
         ids = torch.as_tensor(ids, device=self.device, dtype=torch.long)
         targets = torch.as_tensor(targets, device=self.device, dtype=torch.long)
-        continuation = (self._lane_hash(ids) >= self.cfg.original_reset_share) & (targets > 0) & (ids < self.training)
+        continuation = (self._lane_hash(ids) >= self.cfg.original_reset_share) & (targets > 0)
         rows = self.pool.sample(targets)
         use = continuation & (rows >= 0)
         self.restore_row[ids] = torch.where(use, rows, torch.full_like(rows, -1))
         self.kind[ids] = use.long()
-        # A smoothness lane's episode is no promotion row either.
-        self.curriculum_eligible[ids] = ~use & (ids < self.training)
+        self.curriculum_eligible[ids] = ~use
 
     def _apply_restores(self, ids):
         rows = self.restore_row[ids]
@@ -495,7 +490,7 @@ class ContinuationPool:
             self.last_levels = dict(zip(self.target_ids, self.curriculum.controller.target_levels()))
             self.last_epochs = {t: self.curriculum.controller._targets[t].epoch for t in self.target_ids}
         self.kind.zero_()
-        self.curriculum_eligible.copy_(torch.arange(len(self.curriculum_eligible), device=self.device) < self.training)
+        self.curriculum_eligible.fill_(True)
         self.restore_row.fill_(-1)
         self.record_ready.zero_()
         self.record_frame.zero_()

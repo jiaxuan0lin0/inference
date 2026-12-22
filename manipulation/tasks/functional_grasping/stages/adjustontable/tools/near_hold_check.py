@@ -61,7 +61,9 @@ import numpy as np
 import torch
 
 HOLD_S = 0.5
-FAILURE_TERMS = ("hand_table_overload", "hand_object_overload", "object_out_of_bounds")
+# The training's non-time-out endings in its termination order; a start whose physics turns non-finite (solver_fault,
+# the Newton port) is rejected like a failure.
+FAILURE_TERMS = ("hand_table_overload", "hand_object_overload", "object_out_of_bounds", "solver_fault")
 # The reject causes: the failure terms' indices, then the fall (the object moved), the IK fallback, and a candidate the
 # table no longer stores (an earlier fold - the posture rule - cleared it; not held); -1 accepted.
 REJECT_CAUSES = FAILURE_TERMS + ("object_moved", "ik_fallback", "not_stored")

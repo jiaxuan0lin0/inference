@@ -29,8 +29,8 @@ hold potential's weight is 2, so the recall replaces the preview there.
 AdjustOnTable's Q is direction-aware since 11-11 (N8; SPEC n8_design_20261111 section 7, Codex round 2, user: guidance from
 8.1 - the thumb of 111 settled on top of the mug's handle, a wrong-side touch the identity recall paid in full)::
 
-    D_f   = min over f's validated rows r, each row's own alias bodies b (its link, a DP's pad) and their accepted
-            triangles of sqrt(d(p_r, triangle)^2 + l^2 (1 + n_r . h_triangle) / 2)
+    D_f   = min over f's validated rows r and the accepted triangles of the row's link (a DP's include its pad's) of
+            sqrt(d(p_r, triangle)^2 + l^2 (1 + n_r . h_triangle) / 2)
     Q_new = (1 / |F|) sum over the distinct validated reference fingers f of (0.5 + 0.25 L_f (1 + c_f)) / (1 + D_f / l)
 
 ``h`` the triangle's outward normal and ``n_r`` the row's outward object normal (the point distance and the normal term
@@ -64,13 +64,14 @@ N (11-12; K11's per-finger score replaced, everything else of K11 kept). User: "
 肯定可以找到手的对应点，那个点的法向肯定可以找出来，这样就算不接触其实也可以引导接近，不然你接触一半断开了受力信号不就没了", "当然未必是一个点可以是
 那一块区域"; one region per finger, the one nearest the pad ("应该取最靠近指腹的（也就是软垫）的那一块吧"). The direction comes from
 GEOMETRY and needs no contact: built offline once per TargetSet (reference_patches.py -> the set's
-derived/reference_contact_patches.json since 2026-11-17, at the reference grasp) every validated row r has a hand body b_r - for a fingertip row always the finger's elastomer pad
-("硬壳不可能比软垫更近，毕竟指腹的中心应当就是软垫表面的中心"; x_r on its palmar faces), else its own link -, the surface point
-x_r closest to p_r, the accepted triangles of b_r within PATCH_RADIUS_M (10 mm) of x_r and a CALIBRATED facing direction
-h*_r = -n_r expressed in b_r's frame at the reference grasp (the user asked to remove the orientation error the coarse
-pad facets leave even at the reference grasp); a finger keeps ONE region (its rows on one body with their x_r pairwise
-within the radius; the most distal body first, then the one nearest the elastomer pad centre, then more rows, then the
-smaller distance), whose patch is the union of its rows' patches. Per control step, for every row of the chosen regions
+derived/reference_contact_patches.json since 2026-11-17, at the reference grasp) every validated row r has a hand body b_r - its link;
+a fingertip row's surface always the DP's pad ("硬壳不可能比软垫更近，毕竟指腹的中心应当就是软垫表面的中心"; x_r on the pad's
+palmar faces) -, the surface point x_r closest to p_r, the accepted triangles of that surface within PATCH_RADIUS_M (10 mm)
+of x_r and a CALIBRATED facing direction h*_r = -n_r expressed in b_r's frame at the reference grasp (the user asked to
+remove the orientation error the coarse pad facets leave even at the reference grasp); a finger keeps ONE region (its
+rows on one body with their x_r pairwise within the radius; the most distal body first, then the one nearest the pad
+centre, then more rows, then the smaller distance), whose patch is the union of its rows' patches. Per control step,
+for every row of the chosen regions
 (ReferencePatchScore: one Warp kernel per batch)::
 
     d_r     = min over the region's patch triangles (current body pose) of the distance from p_r (current object pose)
@@ -126,7 +127,7 @@ from manipulation.tensor_checks import require
 from manipulation.tensor_rows import fill_rows, row_index
 
 from ..constants import DISCOUNT
-from ..rl.smoothness_lanes import training_lanes
+from ..newton.solver_health import fault_mask
 from ..sensing.palmar_contacts import ANNOTATION_PATH
 from ..targets.reference_contacts import read_reference_table
 from ..task_state.tracker import get_task_state
@@ -143,8 +144,8 @@ DIRECTION_SCOPES = frozenset({"practice_through_final"})
 DIRECTION_KERNEL = ("mean_distinct_validated_reference_fingers[(0.5+0.25*possession_contact_f*(1+direction_score_f))/"
                     "(1+point_normal_distance_f/palm_position_tolerance)]; unloaded_0p5_branch; "
                     "invalid_loaded_score_no_direction_credit")
-DIRECTION_DISTANCE = ("min_over_rows_own_alias_bodies_accepted_triangles_sqrt(d(p_r,triangle)^2+l^2*(1+n_r.h_triangle)/2)_"
-                      "same_row_body_triangle_candidate; DP_union_elastomer; object_points_already_scaled")
+DIRECTION_DISTANCE = ("min_over_rows_own_link_accepted_triangles_sqrt(d(p_r,triangle)^2+l^2*(1+n_r.h_triangle)/2)_"
+                      "same_row_triangle_candidate; DP_incl_its_pad; object_points_already_scaled")
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 # K11 (11-12): the scopes whose frozen stage >= 11 episodes take K in place of the recall (the stage tracker's
 # reference_contact_endpoint_scope says which episodes), K's weight and the weight of the preview U it cancels (the
@@ -161,10 +162,22 @@ KEPT_PREVIEW_WEIGHT = 2.0
 # (``derived_input/reference_contact_patches``, ``<set>/derived/reference_contact_patches.json``, its header bound to
 # the set's digest; built by reference_patches.py from that set's own reference rows): a run of any TargetSet reads its
 # own. Until then one file (core/sensing/data/reference_contact_patches.json) bound to the default set's table, which
-# refused every other set.
-PATCH_KIND = "derived_input/reference_contact_patches"
-PATCH_FILE_NAME = "reference_contact_patches.json"
-PATCH_SCHEMA = "reference_contact_patches_v3"
+# refused every other set. v4 (Newton port, 2026-12-18): the pads are surfaces of their DP bodies (the Newton asset has
+# no pad body); every row and region is on its link, a fingertip row on the DP's pad surface, triangle ids index the
+# DP's accepted triangles (rigid shell first, then the pad: accepted_surfaces). v5 (Newton port, 2026-12-20): the file
+# holds only what the runtime reads, as contiguous columns of one uncompressed .npz (reference_patches.patch_arrays;
+# ``derived_input/reference_contact_patch_arrays``, ``<set>/derived/reference_contact_patches.npz``, read in place by
+# a training start) bound to the reference table by its header digest; the per-row report (distances, regions,
+# mesh agreement) comes from a rebuild (reference_patches.py --report).
+PATCH_KIND = "derived_input/reference_contact_patch_arrays"
+PATCH_FILE_NAME = "reference_contact_patches.npz"
+PATCH_SCHEMA = "reference_contact_patches_v5"
+# The file's members (reference_patches.patch_arrays): per target its rows (validated rows: row, finger, body, facing)
+# and fingers (finger, body, unused-row count, its region patch's local triangle ids, the rows it keeps), each
+# contiguous over the targets in id order with (T + 1,) first-index columns.
+PATCH_MEMBERS = frozenset({"metadata", "target_ids", "row_first", "row_index", "row_finger", "row_body", "row_facing",
+                           "finger_first", "finger_id", "finger_body", "finger_unused", "patch_first", "patch_local",
+                           "used_first", "used_rows"})
 PATCH_RADIUS_M = 0.010
 PATCH_TIE_TOLERANCE_M = 1.0e-6
 # Where the recall (Q_new, terminal-zero ledger) still applies in the kept-endpoint scopes.
@@ -174,11 +187,11 @@ KEPT_CONTRACT = {
     "applies": "frozen_stage_ge_11_covered_targets_replaces_the_recall_auxiliary_there; frozen_stages_8.1_10_keep_the_recall",
     "fingers": "fixed_set_of_distinct_validated_reference_fingers_coverage_at_least_two",
     "region": ("one_per_finger_fixed_offline: rows_on_the_same_hand_body_with_hand_points_pairwise_within_the_patch_"
-               "radius_complete_link; most_distal_body(elastomer_pad<MP<PP<MCP_VL<MC), then_nearest_the_elastomer_pad_"
-               "centre, then_more_rows, then_smaller_mean_distance; other_rows_unused"),
-    "patch": ("at_the_reference_grasp: fingertip_DP_rows_always_the_elastomer_pad_x_r=closest_pad_palmar_surface_point_"
-              "to_p_r; other_rows_their_own_link_x_r=closest_accepted_surface_point; accepted_triangles_within_the_patch_"
-              "radius_of_x_r_incl_the_containing_one; region_patch=union_over_its_rows"),
+               "radius_complete_link; most_distal_body(DP<MP<PP<MCP_VL<MC), then_nearest_the_pad_centre, then_more_"
+               "rows, then_smaller_mean_distance; other_rows_unused"),
+    "patch": ("at_the_reference_grasp: fingertip_DP_rows_always_the_DP_pad_surface_x_r=closest_pad_palmar_surface_point_"
+              "to_p_r; other_rows_their_own_link_x_r=closest_accepted_surface_point; accepted_triangles_of_that_surface_"
+              "within_the_patch_radius_of_x_r_incl_the_containing_one; region_patch=union_over_its_rows"),
     "patch_radius_m": PATCH_RADIUS_M,
     "facing": "calibrated_h*_r=-n_r_in_the_hand_body_frame_at_the_reference_grasp",
     "row_score": ("s_r=(0.5+0.5*(1-theta_r/pi))*l/(l+d_r); d_r=min_distance_from_p_r_to_the_region_patch_triangles; "
@@ -261,19 +274,21 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def contact_bodies(link: str) -> tuple[str, ...]:
-    """A DP annotation denotes both the rigid DP shell and its separate pad."""
-    return (link, link[:-3] + "_elastomer") if link.endswith("_DP") else (link,)
-
-
 class ReferenceTable:
-    """Per target: the reference points (object frame, scaled), their candidate bodies, finger and validation bit.
+    """Per target: the reference points (object frame, scaled), their body (the link; -1 without accepted faces),
+    finger and validation bit.
     ``target_ids``: the rows to hold - the run's targets (a rank-local AdjustOnTable rank's own; each must have a row);
-    None holds every row of the table (the contract's view of the whole file)."""
+    None holds every row of the table (the contract's view of the whole file). The table's identity: its header digest
+    ``digest`` (read_reference_table's), the palmar geometry it was validated on (``geometry_sha256``), its
+    ``validation`` record and TargetSet digest ``target_set``."""
 
-    def __init__(self, payload: dict, body_names, device="cpu", *, target_ids=None):
+    def __init__(self, payload: dict, body_names, device="cpu", *, target_ids=None, digest: str | None = None):
         if payload.get("schema") != "reference_contact_guidance_v1":
             raise ValueError("Unsupported reference contact table.")
+        self.digest = digest
+        self.geometry_sha256 = payload["geometry_sha256"]
+        self.validation = payload["validation"]
+        self.target_set = payload["target_set"]
         self.body_names = tuple(body_names)
         rows = sorted(payload["targets"], key=lambda row: int(row["target_id"]))
         ids = [int(row["target_id"]) for row in rows]
@@ -289,12 +304,13 @@ class ReferenceTable:
         self.target_ids = torch.tensor(ids, dtype=torch.long, device=device)
         width = max(1, max(len(row["contacts"]) for row in rows))
         shape = (len(rows), width)
-        self.points = torch.zeros((*shape, 3), device=device)
+        # Filled on the host, then moved once (a per-element device write would copy per contact).
+        points = np.zeros((*shape, 3), np.float32)
         # The rows' unit outward object normals (the direction score and the same-side rule, reference_direction.py).
-        self.normals = torch.zeros((*shape, 3), device=device)
-        self.bodies = torch.full((*shape, 2), -1, dtype=torch.long, device=device)
-        self.fingers = torch.full(shape, -1, dtype=torch.long, device=device)
-        self.valid = torch.zeros(shape, dtype=torch.bool, device=device)
+        normals = np.zeros((*shape, 3), np.float32)
+        bodies = np.full(shape, -1, np.int64)
+        fingers_of = np.full(shape, -1, np.int64)
+        valid = np.zeros(shape, bool)
         self.coverage_fingers = []
         for i, row in enumerate(rows):
             fingers = set()
@@ -307,21 +323,26 @@ class ReferenceTable:
                     raise ValueError("Malformed validation or finger field.")
                 if finger >= 0 and not link.startswith("right_" + FINGERS[finger] + "_"):
                     raise ValueError("A reference link belongs to another finger.")
-                candidates = [self.body_names.index(body) for body in contact_bodies(link) if body in self.body_names]
-                self.points[i, j] = torch.tensor(point, device=device)
-                self.fingers[i, j] = finger
-                for k, body in enumerate(candidates):
-                    self.bodies[i, j, k] = body
-                good = contact["validated"] and finger >= 0 and bool(candidates)
-                self.valid[i, j] = good
+                known = link in self.body_names
+                points[i, j] = np.asarray([float(x) for x in point], np.float32)
+                fingers_of[i, j] = finger
+                if known:
+                    bodies[i, j] = self.body_names.index(link)
+                good = contact["validated"] and finger >= 0 and known
+                valid[i, j] = good
                 if good:
                     normal = [float(x) for x in contact["normal_object"]]
                     length = math.sqrt(sum(x * x for x in normal))
                     if len(normal) != 3 or not math.isfinite(length) or length < 0.5:
                         raise ValueError("A validated reference row needs a finite unit outward normal.")
-                    self.normals[i, j] = torch.tensor(normal, device=device) / length
+                    normals[i, j] = np.asarray(normal, np.float32) / np.float32(length)
                     fingers.add(finger)
             self.coverage_fingers.append(sorted(fingers))
+        self.points = torch.from_numpy(points).to(device)
+        self.normals = torch.from_numpy(normals).to(device)
+        self.bodies = torch.from_numpy(bodies).to(device)
+        self.fingers = torch.from_numpy(fingers_of).to(device)
+        self.valid = torch.from_numpy(valid).to(device)
         self.covered = torch.tensor([len(f) >= 2 for f in self.coverage_fingers], device=device, dtype=torch.bool)
         # Each target's validated reference fingers (N, 5): reference possession's and the direction gate's mask.
         self.finger_mask = torch.zeros((len(rows), 5), dtype=torch.bool, device=device)
@@ -590,41 +611,50 @@ class SignedAuxiliaryCredit:
         return self.cached
 
 
-def geometry_arrays(path):
-    """Accepted (palmar / side) triangles in body frames, per annotated body."""
+def accepted_surfaces(path):
+    """Per annotated body (its bindings grouped: a DP's rigid shell, then its pad surface), the accepted (palmar / side)
+    faces in the body frame: (body names, triangles (F, 3, 3) float64, outward unit normals (F, 3) float64 - each face's
+    cooked collision polygon plane, the palmar classifier's normals -, palmar flags (F,), pad flags (F,), ranges (B, 2)
+    [start, count] int32). A body without accepted faces is left out."""
     data = json.loads(Path(path).read_text())
-    names, triangles, ranges = [], [], []
-    for body in data["bodies"]:
-        mesh = data["meshes"][body["mesh"]]
-        faces = np.asarray(mesh["faces"], dtype=np.int64)
-        vertices = np.asarray(mesh["vertices_local"], dtype=np.float32)
-        keep = np.isin(mesh["face_labels"], ["palmar", "side"])
-        tri = vertices[faces[keep]]
-        if not len(tri):
+    per_body: dict[str, list] = {}
+    for binding in data["bodies"]:
+        mesh = data["meshes"][binding["mesh"]]
+        labels = np.asarray(mesh["face_labels"])
+        keep = np.isin(labels, ["palmar", "side"])
+        if not keep.any():
             continue
-        names.append(body["body_name"])
-        ranges.append((len(triangles), len(tri)))
-        triangles.extend(tri.tolist())
-    return names, np.asarray(triangles, dtype=np.float32), np.asarray(ranges, dtype=np.int32)
+        triangles = np.asarray(mesh["vertices_local"], dtype=np.float64)[np.asarray(mesh["faces"], dtype=np.int64)][keep]
+        planes = {int(polygon["id"]): polygon["plane"] for polygon in mesh["polygons"]}
+        normals = np.asarray([planes[int(i)][:3] for i in mesh["face_polygon_ids"]], dtype=np.float64)[keep]
+        length = np.linalg.norm(normals, axis=1)
+        if not np.isfinite(normals).all() or (length < 1.0e-12).any():
+            raise ValueError("Invalid cooked collision polygon plane in the accepted geometry.")
+        pad = np.full(len(triangles), binding["surface"] == "pad")
+        per_body.setdefault(binding["body_name"], []).append((triangles, normals / length[:, None],
+                                                              labels[keep] == "palmar", pad))
+    names, parts, ranges, start = [], [], [], 0
+    for name, items in per_body.items():
+        if [bool(item[3][0]) for item in items] not in ([False], [False, True]):
+            raise ValueError(f"{name}: expected one rigid binding, then at most one pad binding.")
+        joined = tuple(np.concatenate(column) for column in zip(*items))
+        names.append(name)
+        parts.append(joined)
+        ranges.append((start, len(joined[0])))
+        start += len(joined[0])
+    triangles, normals, palmar, pad = (np.concatenate(column) for column in zip(*parts))
+    return names, triangles, normals, palmar, pad, np.asarray(ranges, dtype=np.int32)
+
+
+def geometry_arrays(path):
+    """(body names, accepted triangles (F, 3, 3) float32 in the body frames, ranges (B, 2) int32): accepted_surfaces."""
+    names, triangles, _, _, _, ranges = accepted_surfaces(path)
+    return names, triangles.astype(np.float32), ranges
 
 
 def accepted_triangle_normals(path):
-    """The outward unit normals (body frames) of geometry_arrays' triangles, in its order: each face's cooked collision
-    polygon plane (the palmar classifier's normals, palmar_contacts.load_annotation_geometry)."""
-    data = json.loads(Path(path).read_text())
-    normals = []
-    for body in data["bodies"]:
-        mesh = data["meshes"][body["mesh"]]
-        keep = np.isin(mesh["face_labels"], ["palmar", "side"])
-        if not keep.any():
-            continue
-        planes = {int(polygon["id"]): polygon["plane"] for polygon in mesh["polygons"]}
-        face = np.asarray([planes[int(i)][:3] for i in mesh["face_polygon_ids"]], dtype=np.float64)[keep]
-        length = np.linalg.norm(face, axis=1)
-        if not np.isfinite(face).all() or (length < 1.0e-12).any():
-            raise ValueError("Invalid cooked collision polygon plane in the accepted geometry.")
-        normals.extend((face / length[:, None]).tolist())
-    return np.asarray(normals, dtype=np.float32)
+    """The outward unit normals (F, 3) float32 of geometry_arrays' triangles, in its order (accepted_surfaces)."""
+    return accepted_surfaces(path)[2].astype(np.float32)
 
 
 def quat_matrix(q):
@@ -661,8 +691,11 @@ class ReferenceDistance:
     ``length_m`` (the direction-aware recall, AdjustOnTable) the point-normal distance D of the same row and triangle."""
 
     def __init__(self, geometry_path, device="cpu"):
-        names, tri, ranges = geometry_arrays(geometry_path)
+        names, tri, _, _, pad, ranges = accepted_surfaces(geometry_path)
+        tri = tri.astype(np.float32)
         self.body_names = names
+        # Whether each accepted triangle is on a pad surface (a DP's range: rigid shell first, then its pad).
+        self.pad_faces = np.asarray(pad, dtype=bool)
         self.device = torch.device(device)
         self.triangles = torch.tensor(tri, device=device)
         self.triangle_normals = torch.tensor(accepted_triangle_normals(geometry_path), device=device)
@@ -709,104 +742,165 @@ class ReferenceDistance:
         for k in range(table.points.shape[1]):
             world = torch.einsum("nij,nj->ni", rotation, table.points[slots.long(), k]) + object_poses[:, :3]
             normal_world = torch.einsum("nij,nj->ni", rotation, table.normals[slots.long(), k])
-            for alias in range(2):
-                indices = table.bodies[slots.long(), k, alias]
-                for body in range(len(self.body_names)):
-                    selected = (indices == body) & table.valid[slots.long(), k]
-                    pose = body_poses[selected, body]
-                    if not len(pose):
-                        continue
-                    frame = quat_matrix(pose[:, 3:])
-                    local = torch.einsum("nji,nj->ni", frame, world[selected] - pose[:, :3])
-                    start, count = self.ranges[body].tolist()
-                    d = point_triangle_distances(local, self.triangles[start:start + count])
-                    if length_m is not None:
-                        normal = torch.einsum("nji,nj->ni", frame, normal_world[selected])
-                        agreement = normal @ self.triangle_normals[start:start + count].T
-                        term = 0.5 * length_m[selected, None] ** 2 * (1.0 + agreement).clamp_min(0.0)
-                        d = (d.square() + term).sqrt()
-                    out[selected, k] = torch.minimum(out[selected, k], d.amin(-1))
+            indices = table.bodies[slots.long(), k]
+            for body in range(len(self.body_names)):
+                selected = (indices == body) & table.valid[slots.long(), k]
+                pose = body_poses[selected, body]
+                if not len(pose):
+                    continue
+                frame = quat_matrix(pose[:, 3:])
+                local = torch.einsum("nji,nj->ni", frame, world[selected] - pose[:, :3])
+                start, count = self.ranges[body].tolist()
+                d = point_triangle_distances(local, self.triangles[start:start + count])
+                if length_m is not None:
+                    normal = torch.einsum("nji,nj->ni", frame, normal_world[selected])
+                    agreement = normal @ self.triangle_normals[start:start + count].T
+                    term = 0.5 * length_m[selected, None] ** 2 * (1.0 + agreement).clamp_min(0.0)
+                    d = (d.square() + term).sqrt()
+                out[selected, k] = d.amin(-1)
         return out
 
 
 class ReferencePatches:
-    """N's offline hand patches (reference_contact_patches.json, built by reference_patches.py at the reference grasp)
-    laid out on the ReferenceTable's rows: ``used`` (T, W) the rows of each finger's chosen region, ``body`` (T, W) their
-    hand body (an index of the geometry bodies, -1 elsewhere), ``facing`` (T, W, 3) their calibrated facing direction
-    h*_r (unit, body frame; 0 elsewhere), ``spans`` (T, W, 2) the region patch's [start, count] in ``indices`` (global
-    triangle ids of ReferenceDistance.triangles; the rows of one region share one span) and ``padded`` (T, W, P) the
-    same ids padded with -1 (the CPU path). Refused unless the payload was built for this table (``table_sha256``: the
-    sha256 of the TargetSet reference table ``table`` was read from) and geometry at this radius, every fingertip row's
-    body is its pad and every validated reference finger keeps exactly one region."""
+    """N's offline hand patches (the TargetSet's patch table, PATCH_MEMBERS, built by reference_patches.py at the
+    reference grasp) laid out on the ReferenceTable's rows: ``used`` (T, W) the rows of each finger's chosen region,
+    ``body`` (T, W) their hand body (an index of the geometry bodies, -1 elsewhere), ``facing`` (T, W, 3) their
+    calibrated facing direction h*_r (unit, body frame; 0 elsewhere), ``spans`` (T, W, 2) the region patch's [start,
+    count] in ``indices`` (global triangle ids of ReferenceDistance.triangles, the table's targets in order, each
+    target's fingers in file order; the rows of one region share one span) and ``padded`` (T, W, P) the same ids padded
+    with -1 (the CPU path). Refused unless the file was built for this table (``table_digest``: the header digest of
+    the TargetSet reference table ``table`` was read from) and geometry at this radius, every region on a DP lies on its
+    pad faces (``pad_faces``: ReferenceDistance.pad_faces, the producer's pad mask) and every validated reference finger
+    keeps exactly one region. Only the table's targets' rows of the mapped file are read, in one pass of array
+    operations."""
 
-    def __init__(self, payload: dict, table: ReferenceTable, body_names, ranges, device="cpu", *, table_sha256: str):
-        if payload.get("schema") != PATCH_SCHEMA:
+    def __init__(self, metadata: dict, members: dict, table: ReferenceTable, body_names, ranges, device="cpu", *,
+                 table_digest: str, pad_faces):
+        if metadata.get("schema") != PATCH_SCHEMA or set(members) != PATCH_MEMBERS:
             raise ValueError("Unsupported reference patch table.")
-        if payload["table_sha256"] != table_sha256 or payload["geometry_sha256"] != _sha256(ANNOTATION_PATH):
+        if (metadata["reference_table_digest"] != table_digest
+                or metadata["geometry_sha256"] != _sha256(ANNOTATION_PATH)):
             raise ValueError("The reference patches were built for another reference table or palmar geometry.")
-        if float(payload["patch_radius_m"]) != PATCH_RADIUS_M or float(payload["tie_tolerance_m"]) != PATCH_TIE_TOLERANCE_M:
+        if (float(metadata["patch_radius_m"]) != PATCH_RADIUS_M
+                or float(metadata["tie_tolerance_m"]) != PATCH_TIE_TOLERANCE_M):
             raise ValueError("The reference patches were built with another radius or tie tolerance.")
-        entries = {int(entry["target_id"]): entry for entry in payload["targets"]}
-        ids = table.target_ids.tolist()
-        if len(entries) != len(payload["targets"]) or set(ids) - set(entries):
-            raise ValueError("The reference patches cover other targets than the reference table.")
-        # The file covers the whole table (its digest, table_sha256); the patches of the table's rows are held (the
-        # run's targets, ReferenceTable(target_ids=...)).
-        entries = {target: entries[target] for target in ids}
         names = list(body_names)
-        ranges = torch.as_tensor(ranges).tolist()
-        shape = tuple(table.fingers.shape)
-        used = torch.zeros(shape, dtype=torch.bool)
-        body = torch.full(shape, -1, dtype=torch.long)
-        facing = torch.zeros((*shape, 3), dtype=torch.float32)
-        spans = torch.zeros((*shape, 2), dtype=torch.int32)
-        indices, patches = [], []
-        self.rows_unused = {}
-        for i, target in enumerate(ids):
-            entry = entries[target]
-            rows = {int(row["row"]): row for row in entry["rows"]}
-            validated = {j for j in range(shape[1]) if bool(table.valid[i, j])}
-            if set(rows) != validated:
-                raise ValueError(f"{target}: the patch rows are not the table's validated rows.")
-            if any(row["link"].endswith("_DP") and row["body"] != row["link"][:-3] + "_elastomer" for row in rows.values()):
-                raise ValueError(f"{target}: a fingertip row is not on its elastomer pad.")
-            fingers = set()
-            for finger in entry["fingers"]:
-                f = int(finger["finger"])
-                b = names.index(finger["body"])
-                start, count = ranges[b]
-                local = [int(k) for k in finger["patch"]]
-                if f in fingers or not local or min(local) < 0 or max(local) >= count or len(set(local)) != len(local):
-                    raise ValueError(f"{target}: malformed region of finger {f}.")
-                fingers.add(f)
-                span = (len(indices), len(local))
-                indices.extend(start + k for k in local)
-                patches.append([start + k for k in local])
-                if not finger["rows_used"]:
-                    raise ValueError(f"{target}: finger {f} keeps no row.")
-                for j in finger["rows_used"]:
-                    row = rows[int(j)]
-                    if row["body"] != finger["body"] or int(row["finger"]) != f or int(table.fingers[i, j]) != f:
-                        raise ValueError(f"{target} row {j}: its region's body or finger differs.")
-                    direction = torch.tensor(row["facing_body"], dtype=torch.float64)
-                    if direction.shape != (3,) or not torch.isfinite(direction).all() or abs(direction.norm() - 1) > 1e-6:
-                        raise ValueError(f"{target} row {j}: the facing direction is not a finite unit vector.")
-                    used[i, j], body[i, j], facing[i, j] = True, b, direction.float()
-                    spans[i, j] = torch.tensor(span, dtype=torch.int32)
-            if fingers != {f for f in range(5) if bool(table.finger_mask[i, f])}:
-                raise ValueError(f"{target}: the patch regions are not one per validated reference finger.")
-            self.rows_unused[target] = sum(len(finger["rows_unused"]) for finger in entry["fingers"])
-        width = max(1, max((len(p) for p in patches), default=1))
-        padded = torch.full((*shape, width), -1, dtype=torch.int32)
-        for i in range(shape[0]):
-            for j in range(shape[1]):
-                if used[i, j]:
-                    start, count = spans[i, j].tolist()
-                    padded[i, j, :count] = torch.tensor(indices[start:start + count], dtype=torch.int32)
-        self.used, self.body, self.spans = used.to(device), body.to(device), spans.to(device)
-        self.facing = facing.to(device)
-        self.indices = torch.tensor(indices, dtype=torch.int32, device=device)
-        self.padded = padded.to(device)
+        # The file's bodies as geometry body indices (-1: not a geometry body).
+        remap = np.asarray([names.index(name) if name in names else -1 for name in metadata["body_names"]] + [-1],
+                           dtype=np.int64)
+        distal = np.asarray([name.endswith("_DP") for name in names], dtype=bool)
+        ranges = torch.as_tensor(ranges).cpu().numpy().astype(np.int64)
+        pad_faces = torch.as_tensor(pad_faces).cpu().numpy().astype(bool)
+        ids = table.target_ids.cpu().numpy().astype(np.int64)
+        file_ids = np.asarray(members["target_ids"])
+        if file_ids.dtype != np.int64 or file_ids.ndim != 1 or (np.diff(file_ids) <= 0).any():
+            raise ValueError("The reference patch table's targets are not ascending ids.")
+        # The file covers the whole table (its digest); the patches of the table's rows are held (the run's targets,
+        # ReferenceTable(target_ids=...)).
+        slot = np.searchsorted(file_ids, ids).clip(0, max(len(file_ids) - 1, 0))
+        if not len(file_ids) or (file_ids[slot] != ids).any():
+            raise ValueError("The reference patches cover other targets than the reference table.")
+        t_count, width = (int(n) for n in table.fingers.shape)
+        valid = table.valid.cpu().numpy().astype(bool)
+        table_fingers = table.fingers.cpu().numpy().astype(np.int64)
+        finger_mask = table.finger_mask.cpu().numpy().astype(bool)[:, :5]
+
+        def gather(first_name, chosen):
+            first = np.asarray(members[first_name])
+            count = first[chosen + 1] - first[chosen]
+            rows = np.repeat(first[chosen] - (np.cumsum(count) - count), count) + np.arange(int(count.sum()))
+            return count, rows, np.repeat(np.arange(len(chosen)), count)
+
+        def refuse(bad, owner, message):
+            if bad.any():
+                raise ValueError(f"{int(ids[owner[np.flatnonzero(bad)[0]]])}: {message}")
+
+        # The rows: exactly the table's validated rows of every target.
+        _, rows, row_slot = gather("row_first", slot)
+        j = np.asarray(members["row_index"])[rows].astype(np.int64)
+        inside = (j >= 0) & (j < width)
+        cell = row_slot * width + j.clip(0, width - 1)
+        stored = np.bincount(cell[inside], minlength=t_count * width).reshape(t_count, width)
+        bad_rows = (stored != valid).any(1) | (np.bincount(row_slot[~inside], minlength=t_count) > 0)
+        refuse(bad_rows, np.arange(t_count), "the patch rows are not the table's validated rows.")
+        at = np.full(t_count * width, -1, dtype=np.int64)
+        at[cell] = rows
+        # The fingers: a known finger once per target, a region of distinct local triangle ids of its body.
+        f_count, fingers, finger_slot = gather("finger_first", slot)
+        finger = np.asarray(members["finger_id"])[fingers].astype(np.int64)
+        body = remap[np.asarray(members["finger_body"])[fingers].astype(np.int64)]
+        p_count, patch, patch_finger = gather("patch_first", fingers)
+        local = np.asarray(members["patch_local"])[patch].astype(np.int64)
+        start, count = ranges[body.clip(0), 0], ranges[body.clip(0), 1]
+        order = np.lexsort((local, patch_finger))
+        repeated = np.zeros(len(local), dtype=bool)
+        sorted_finger, sorted_local = patch_finger[order], local[order]
+        repeated[order[1:]] = (sorted_finger[1:] == sorted_finger[:-1]) & (sorted_local[1:] == sorted_local[:-1])
+        pairs = finger_slot * 8 + finger.clip(-1, 6) + 1
+        twice = np.zeros(len(finger), dtype=bool)
+        sorted_pairs = np.argsort(pairs, kind="stable")
+        twice[sorted_pairs[1:]] = pairs[sorted_pairs][1:] == pairs[sorted_pairs][:-1]
+        bad_element = (local < 0) | (local >= count[patch_finger]) | repeated
+        malformed = ((body < 0) | (finger < 0) | (finger > 4) | (p_count == 0) | twice
+                     | (np.bincount(patch_finger[bad_element], minlength=len(finger)) > 0))
+        if malformed.any():
+            k = int(np.flatnonzero(malformed)[0])
+            raise ValueError(f"{int(ids[finger_slot[k]])}: malformed region of finger {int(finger[k])}.")
+        index = start[patch_finger] + local
+        leaves = np.bincount(patch_finger[distal[body[patch_finger]] & ~pad_faces[index]], minlength=len(finger)) > 0
+        if leaves.any():
+            k = int(np.flatnonzero(leaves)[0])
+            raise ValueError(f"{int(ids[finger_slot[k]])}: the fingertip region of finger {int(finger[k])} leaves its "
+                             f"pad.")
+        # The rows each finger keeps: rows of the target on the region's body and finger, the table row's finger.
+        u_count, used_rows, used_finger = gather("used_first", fingers)
+        if (u_count == 0).any():
+            k = int(np.flatnonzero(u_count == 0)[0])
+            raise ValueError(f"{int(ids[finger_slot[k]])}: finger {int(finger[k])} keeps no row.")
+        uj = np.asarray(members["used_rows"])[used_rows].astype(np.int64)
+        u_slot = finger_slot[used_finger]
+        u_in = (uj >= 0) & (uj < width)
+        u_cell = u_slot * width + uj.clip(0, width - 1)
+        u_row = np.where(u_in, at[u_cell], -1)
+        safe = u_row.clip(0)
+        mismatch = ((u_row < 0) | (remap[np.asarray(members["row_body"])[safe].astype(np.int64)] != body[used_finger])
+                    | (np.asarray(members["row_finger"])[safe].astype(np.int64) != finger[used_finger])
+                    | (table_fingers.reshape(-1)[u_cell] != finger[used_finger]))
+        if mismatch.any():
+            k = int(np.flatnonzero(mismatch)[0])
+            raise ValueError(f"{int(ids[u_slot[k]])} row {int(uj[k])}: its region's body or finger differs.")
+        direction = np.asarray(members["row_facing"])[safe].astype(np.float64)
+        unit = np.isfinite(direction).all(1) & (np.abs(np.linalg.norm(direction, axis=1) - 1.0) <= 1e-6)
+        if direction.shape != (len(uj), 3) or not unit.all():
+            k = int(np.flatnonzero(~unit)[0]) if direction.shape == (len(uj), 3) else 0
+            raise ValueError(f"{int(ids[u_slot[k]])} row {int(uj[k])}: the facing direction is not a finite unit "
+                             f"vector.")
+        held = np.zeros((t_count, 5), dtype=bool)
+        held[finger_slot, finger] = True
+        refuse((held != finger_mask).any(1), np.arange(t_count),
+               "the patch regions are not one per validated reference finger.")
+        unused = np.bincount(finger_slot, weights=np.asarray(members["finger_unused"])[fingers], minlength=t_count)
+        self.rows_unused = dict(zip(ids.tolist(), unused.astype(np.int64).tolist()))
+        # The tensors: per kept row its region's body, facing and span; the spans in finger order over the targets.
+        span_start = np.cumsum(p_count) - p_count
+        used = np.zeros(t_count * width, dtype=bool)
+        row_body = np.full(t_count * width, -1, dtype=np.int64)
+        facing = np.zeros((t_count * width, 3), dtype=np.float32)
+        spans = np.zeros((t_count * width, 2), dtype=np.int32)
+        used[u_cell], row_body[u_cell], facing[u_cell] = True, body[used_finger], direction.astype(np.float32)
+        spans[u_cell, 0], spans[u_cell, 1] = span_start[used_finger], p_count[used_finger]
+        size = max(1, int(p_count.max(initial=1)))
+        padded = np.full((t_count * width, size), -1, dtype=np.int32)
+        kept = np.flatnonzero(used)
+        length = spans[kept, 1].astype(np.int64)
+        offset = np.arange(int(length.sum())) - np.repeat(np.cumsum(length) - length, length)
+        padded[np.repeat(kept, length), offset] = index[np.repeat(spans[kept, 0].astype(np.int64), length) + offset]
+        self.used = torch.from_numpy(used.reshape(t_count, width)).to(device)
+        self.body = torch.from_numpy(row_body.reshape(t_count, width)).to(device)
+        self.spans = torch.from_numpy(spans.reshape(t_count, width, 2)).to(device)
+        self.facing = torch.from_numpy(facing.reshape(t_count, width, 3)).to(device)
+        self.indices = torch.from_numpy(index.astype(np.int32)).to(device)
+        self.padded = torch.from_numpy(padded.reshape(t_count, width, size)).to(device)
 
 
 def point_triangle_distance_pairs(p, a, b, c):
@@ -939,27 +1033,40 @@ class ReferencePatchScore:
         return run(table, self.patches, self.triangles, slots, body_poses, object_poses, signed=signed)
 
 
-def read_reference_patches(target_set_path) -> tuple[dict, str]:
-    """(payload, sha256 of its bytes) of a TargetSet's hand-patch table (PATCH_KIND); its header binds it to the set.
-    A set without one refuses here (the table is built offline: reference_patches.py --target-set <name>)."""
-    from ..targets.derived_inputs import read_assembled
+def load_reference_table(target_set_path, device, target_ids) -> ReferenceTable:
+    """The run's reference table: a TargetSet's reference-contact table (read_reference_table) on the palmar geometry's
+    bodies, ``target_ids``' rows on ``device``, with its header digest. Read once per run, by the task state
+    (TaskStateTracker.reference_table); every term reads that one."""
+    payload, digest = read_reference_table(target_set_path)
+    return ReferenceTable(payload, geometry_arrays(ANNOTATION_PATH)[0], device, target_ids=target_ids, digest=digest)
+
+
+def read_reference_patches(target_set_path) -> tuple[dict, dict, str]:
+    """(metadata, members, header digest) of a TargetSet's hand-patch table (PATCH_KIND): its members mapped in place
+    (stored_arrays.map_stored_npz), its header bound to the set (the digest - the file's sha256 - checked offline). A set
+    without one refuses here (the table is built offline: reference_patches.py --target-set <name>)."""
+    from ..targets.derived_inputs import read_bound
+    from ..targets.stored_arrays import map_stored_npz
     from ..targets.target_set import load
 
     target_set = load(target_set_path)
-    _, data = read_assembled(target_set.derived_path(PATCH_KIND), PATCH_KIND, target_set=target_set.digest)
-    payload = json.loads(data)
-    if payload.get("provenance", {}).get("target_set_digest") != target_set.digest:
+    path = target_set.derived_path(PATCH_KIND)
+    header = read_bound(path, PATCH_KIND, target_set=target_set.digest)
+    members = map_stored_npz(path)
+    metadata = json.loads(str(members["metadata"])) if "metadata" in members else {}
+    if metadata.get("provenance", {}).get("target_set_digest") != target_set.digest:
         raise ValueError("The hand-patch table was built for another TargetSet.")
-    return payload, hashlib.sha256(data).hexdigest()
+    return metadata, members, header.digest
 
 
-def load_reference_patches(table: ReferenceTable, distance: ReferenceDistance, table_sha256: str, target_set_path,
+def load_reference_patches(table: ReferenceTable, distance: ReferenceDistance, table_digest: str, target_set_path,
                            device="cpu") -> ReferencePatches:
     """The TargetSet's patch table (read_reference_patches) on ``table``'s rows and ``distance``'s geometry;
-    ``table_sha256`` the sha256 of the same set's reference table ``table`` was read from (read_reference_table) - the
-    patch table must have been built from exactly that table."""
-    payload, _ = read_reference_patches(target_set_path)
-    return ReferencePatches(payload, table, distance.body_names, distance.ranges.cpu(), device, table_sha256=table_sha256)
+    ``table_digest`` the header digest of the same set's reference table ``table`` was read from (read_reference_table)
+    - the patch table must have been built from exactly that table."""
+    metadata, members, _ = read_reference_patches(target_set_path)
+    return ReferencePatches(metadata, members, table, distance.body_names, distance.ranges.cpu(), device,
+                            table_digest=table_digest, pad_faces=distance.pad_faces)
 
 
 class ReferenceContactGuidance(ManagerTermBase):
@@ -977,17 +1084,19 @@ class ReferenceContactGuidance(ManagerTermBase):
         self.guidance_distance = guidance_distance_of(cfg.params)
         self.kept_endpoint_stages = kept_endpoint_stages_of(cfg.params)
         target_set_path = env.cfg.events.reset_scene.params["target_set_path"]
-        payload, self.table_sha256 = read_reference_table(target_set_path)
-        self.geometry_sha256 = _sha256(ANNOTATION_PATH)
-        if self.geometry_sha256 != payload["geometry_sha256"]:
-            raise ValueError("The palmar contact geometry differs from the one the reference table was validated on.")
-        self.validation = payload["validation"]
-        self.distance = ReferenceDistance(ANNOTATION_PATH, env.device)
-        selected_ids = tuple(env.cfg.events.reset_scene.params["selected_target_ids"])
-        # The run's targets' rows (each must have one).
-        self.table = ReferenceTable(payload, self.distance.body_names, env.device, target_ids=selected_ids)
-        selected = torch.as_tensor(list(selected_ids), dtype=torch.long, device=env.device)
         self.tracker = get_task_state(env)
+        # The run's reference table (its targets' rows, each must have one), the task state's (read once per run).
+        self.table = self.tracker.reference_table()
+        self.table_digest = self.table.digest
+        self.geometry_sha256 = _sha256(ANNOTATION_PATH)
+        if self.geometry_sha256 != self.table.geometry_sha256:
+            raise ValueError("The palmar contact geometry differs from the one the reference table was validated on.")
+        self.validation = self.table.validation
+        self.distance = ReferenceDistance(ANNOTATION_PATH, env.device)
+        if tuple(self.table.body_names) != tuple(self.distance.body_names):
+            raise ValueError("The reference table and the contact geometry name different bodies.")
+        selected_ids = tuple(env.cfg.events.reset_scene.params["selected_target_ids"])
+        selected = torch.as_tensor(list(selected_ids), dtype=torch.long, device=env.device)
         self.scope = cfg.params.get("scope")
         if self.scope not in SCOPES or self.scope != self.tracker.reference_contact_scope_name():
             raise ValueError(f"The reference-contact scope {self.scope!r} is not this stage's "
@@ -997,7 +1106,7 @@ class ReferenceContactGuidance(ManagerTermBase):
                                             dtype=torch.long, device=env.device)
         if self.kept_scope:
             # N: the offline hand patches (per-target tables in a plain object - never walked by the codec).
-            self.patches = load_reference_patches(self.table, self.distance, self.table_sha256, target_set_path,
+            self.patches = load_reference_patches(self.table, self.distance, self.table_digest, target_set_path,
                                                   env.device)
             self.patch_score = ReferencePatchScore(self.distance, self.patches)
         self._init_runtime(env.num_envs, env.device, logged_targets=selected)
@@ -1146,9 +1255,9 @@ class ReferenceContactGuidance(ManagerTermBase):
         total = increment + kept_increment
         if fresh:
             self.diagnostics.episode_credit += total
-            # The per-target log reads the PPO training lanes only: the noise-free smoothness lanes
-            # (core/rl/smoothness_lanes.py) feed no episode metric.
-            logged = training_lanes(env)
+            # A solver-faulted step feeds no episode metric (no outcome, its state not finite;
+            # core/newton/solver_health.py).
+            logged = ~fault_mask(env)
             self._log_step(kept & logged, kept & dones & logged, details)
         return total / env.step_dt
 
@@ -1224,15 +1333,15 @@ def reference_contact_contract(env) -> dict | None:
         raise ValueError("reference_contact_auxiliary must be the ReferenceContactGuidance term at weight 1 with a scope.")
     recall_stages = recall_stages_of(term.params)
     kept_rule = kept_endpoint_rule(term.params)
-    payload, table_sha256 = read_reference_table(env.cfg.events.reset_scene.params["target_set_path"])
+    payload, table_digest = read_reference_table(env.cfg.events.reset_scene.params["target_set_path"])
     names, _, _ = geometry_arrays(ANNOTATION_PATH)
     table = ReferenceTable(payload, names)
-    contract = {"kind": "reference_contact_recall_potential", "table_sha256": table_sha256,
+    contract = {"kind": "reference_contact_recall_potential", "table_digest": table_digest,
                 "geometry_sha256": _sha256(ANNOTATION_PATH), "target_set": payload["target_set"],
                 "validation": payload["validation"],
                 "covered_targets": [t for t, c in zip(table.target_ids.tolist(), table.covered.tolist()) if c],
                 "kernel": "mean_reference_fingers[(0.5+0.5*possession_contact_f)/(1+min_point_distance_f/palm_position_tolerance)]",
-                "distance": "exact_accepted_triangle_distance; DP_union_elastomer; object_points_already_scaled",
+                "distance": "exact_accepted_triangle_distance; DP_incl_its_pad; object_points_already_scaled",
                 "reference_weight": REFERENCE_WEIGHT, "scope": term.params["scope"],
                 "scope_rule": SCOPES[term.params["scope"]],
                 "ledger": "signed_unclipped; gamma=discount; terminal_auxiliary=0; reset_baseline=0; restore_baseline=current",
@@ -1244,17 +1353,17 @@ def reference_contact_contract(env) -> dict | None:
     if term.params["scope"] in KEPT_ENDPOINT_SCOPES:
         # K11 / N: the recall (kernel, weight, terminal-zero ledger above) covers the configured recall_stages only;
         # elsewhere in the scope the kept endpoint (N's hand-patch guidance - its row score and scope as configured,
-        # kept_endpoint_rule -, the run's own TargetSet's patch table recorded by sha256).
-        _, patches_sha256 = read_reference_patches(env.cfg.events.reset_scene.params["target_set_path"])
+        # kept_endpoint_rule -, the run's own TargetSet's patch table recorded by its header digest).
+        *_, patches_digest = read_reference_patches(env.cfg.events.reset_scene.params["target_set_path"])
         contract.update(recall_stages=recall_stages,
-                        kept_endpoint={**kept_rule, "patches_sha256": patches_sha256})
+                        kept_endpoint={**kept_rule, "patches_digest": patches_digest})
     return contract
 
 
 __all__ = ["DIRECTION_SCOPES", "GUIDANCE_DISTANCES", "KEPT_CONTRACT", "KEPT_ENDPOINT_SCOPES", "KEPT_LOG_FIELDS",
            "KEPT_LOG_TOTALS", "KEPT_PRACTICE_RULE", "KEPT_PREVIEW_WEIGHT", "KEPT_SIDE_RULE", "KEPT_WEIGHT",
            "KeptEndpointLog", "PATCH_FILE_NAME", "PATCH_KIND", "PATCH_RADIUS_M", "PATCH_SCHEMA", "PATCH_TIE_TOLERANCE_M",
-           "RECALL_STAGES", "read_reference_patches",
+           "PATCH_MEMBERS", "RECALL_STAGES", "read_reference_patches",
            "KEPT_ENDPOINT_RECALL_STAGES", "KEPT_ENDPOINT_STAGES", "REFERENCE_WEIGHT", "SCOPES", "SIDE_BEHIND_M",
            "SIDE_WEIGHT",
            "ReferenceContactGuidance", "ReferenceDistance", "ReferencePatchScore", "ReferencePatches", "ReferenceTable",

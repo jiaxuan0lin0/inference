@@ -187,7 +187,7 @@ class GraspRunner(StageRunner):
 
         self.logger.console = metrics.log_console
 
-    def after_smoothness(self, train_cfg):
+    def build_stage_runtime(self, train_cfg):
         self._continuation_pool = ContinuationPool(
             self._task_env,
             self.alg,

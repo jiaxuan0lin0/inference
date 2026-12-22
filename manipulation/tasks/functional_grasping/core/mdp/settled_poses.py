@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from manipulation.robots.sharpa_common import PROJECT_ROOT
-from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_assembled
+from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_bound
 
 SETTLED_POSE_BANK_SCHEMA = "settled_object_pose_bank"
 SETTLED_POSE_BANK_MIN_POSES = 64
@@ -29,7 +29,7 @@ class SettledPoseBank:
                 "The settled-pose object start needs settled_pose_bank_path."
             )
         resolved = settled_pose_bank_path(path)
-        read_assembled(resolved, "derived_input/settled_pose_bank", target_set=target_set)
+        read_bound(resolved, "derived_input/settled_pose_bank", target_set=target_set)
         poses = []
         with np.load(resolved, allow_pickle=False) as data:
             if (

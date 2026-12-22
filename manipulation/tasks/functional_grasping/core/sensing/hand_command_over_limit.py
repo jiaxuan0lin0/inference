@@ -20,11 +20,11 @@ A joint has reached a limit while the policy still asks for more in four places.
 request discards (c, d) are measured in full command increments of that step (the position step ``s`` = velocity
 limit x control dt; the feed-forward step ``A = Kp s``): a discard per step over the increment per step is a speed
 fraction, the same at any control rate. The two parts of the held state (u, b) are measured in the fixed cost unit
-``s0`` = velocity limit x ``HAND_STATE_COST_UNIT_S`` (0.075 rad; ``Kp s0`` for a torque), the 20 Hz increment the
+``s0`` = ``HAND_STATE_COST_UNIT_RAD`` (0.075 rad; ``Kp s0`` for a torque), the 20 Hz increment at 1.5 rad/s the
 weights were set at (60 Hz line, 2026-11-15; the user's fixed physical cost units of 11-05):
 
 * range: the executed action's position request ``r = q_ref + s a`` (``a`` the executed request, its latent clipped to
-  [-1, 1] and filtered) beyond the joint's command range, ``c = ([r - hi]+ + [lo - r]+) / s`` per control step (recorded
+  [-1, 1]) beyond the joint's command range, ``c = ([r - hi]+ + [lo - r]+) / s`` per control step (recorded
   by SharpaMITController at its clamp);
 * feed-forward range (user 11-05, anti-windup): the held feed-forward plus this step's increment beyond the effort bound
   ``+-E``, ``d = |f_req - clip(f_req, -E, E)| / A`` per control step (recorded by SharpaMITAction at its clamp; < 1);
@@ -55,35 +55,29 @@ if TYPE_CHECKING:
 RANGE_SCALE = 1.0 + math.sqrt(2.0)
 
 
-# The time at the velocity limit that defines the cost unit s0 of the hand's held-state excesses (the over-limit torque
-# and bias parts here, the feed-forward fight w, sensing/feedforward_fight.py): the full position increment of the 20 Hz
-# rate the weights were set at, 0.075 rad at 1.5 rad/s.
-HAND_STATE_COST_UNIT_S = 0.05
+# The cost unit s0 [rad] of the hand's held-state excesses (the over-limit torque and bias parts here, the feed-forward
+# fight w, sensing/feedforward_fight.py): the full position increment of the 20 Hz rate at 1.5 rad/s the weights were set
+# at. A fixed physical unit: it stays when the hand's speed changes (1.5 -> 1.2 rad/s, 2026-12-17; until then it was
+# defined as velocity limit x 0.05 s).
+HAND_STATE_COST_UNIT_RAD = 0.075
 
 
-def hand_state_cost_unit_rad(velocity_limits_rad_s) -> torch.Tensor:
-    """The cost unit s0 [rad] of every hand joint, (J,) float32: its velocity limit times HAND_STATE_COST_UNIT_S."""
-    unit = torch.tensor([float(velocity) * HAND_STATE_COST_UNIT_S for velocity in velocity_limits_rad_s],
-                        dtype=torch.float32)
-    if unit.ndim != 1 or not bool(torch.isfinite(unit).all()) or bool((unit <= 0.0).any()):
-        raise ValueError("The hand cost unit needs one positive finite velocity limit per joint.")
-    return unit
+def hand_state_cost_unit_rad(joints: int) -> torch.Tensor:
+    """The cost unit s0 [rad] of every hand joint, (J,) float32."""
+    return torch.full((joints,), HAND_STATE_COST_UNIT_RAD, dtype=torch.float32)
 
 
 HAND_OVER_LIMIT_METRIC_JOINTS = ("right_index_PIP", "right_index_DIP", "right_middle_DIP", "right_pinky_CMC",
                                  "right_thumb_CMC_AA")
 
 
-def hand_actuator_columns(actuators: dict, joint_names: Sequence[str], device) -> tuple[object, torch.Tensor]:
-    """Return the one explicit IdealPD actuator group driving every hand joint and its columns in ``joint_names`` order."""
-    names = list(joint_names)
-    groups = [group for group in actuators.values() if set(names) <= set(group.joint_names)]
-    if len(groups) != 1 or groups[0].is_implicit_model or type(groups[0]).__name__ != "IdealPDActuator":
-        raise ValueError("The hand over-limit cost needs one explicit IdealPDActuator group driving every Sharpa "
-                         "joint: its unclipped PD + feed-forward output and effort clip define the torque excess.")
-    actuator = groups[0]
-    columns = torch.tensor([list(actuator.joint_names).index(name) for name in names], device=device)
-    return actuator, columns
+def hand_actuator_columns(robot, joint_names: Sequence[str], device) -> tuple[object, torch.Tensor]:
+    """Return the one explicit PD group driving every hand joint (core/control/joint_index.NewtonPDGroup) and its
+    columns in ``joint_names`` order: its unclipped PD + feed-forward output and effort clip define the torque
+    excess."""
+    from manipulation.tasks.functional_grasping.core.control.joint_index import explicit_hand_group
+
+    return explicit_hand_group(robot, joint_names, device, "The hand over-limit cost")
 
 
 def torque_over_limit(computed_effort: torch.Tensor, effort_limit: torch.Tensor, stiffness: torch.Tensor,
@@ -184,17 +178,20 @@ class HandOverLimitMeter:
         parts c and d are metered only: range_step_cost / ff_range_step_cost)."""
         return self.torque_step_cost + RANGE_SCALE * self.bias.step_cost
 
+    def reset_rows(self) -> list:
+        """The (buffer, value) row fills of a reset (the tracker's reset writes them in one launch)."""
+        return [(self.range_step_cost, 0.0), (self.ff_range_step_cost, 0.0), *self.bias.reset_rows(),
+                *((value, 0.0) for value in (self.ticks, self.steps, self.torque_cost_s, self.torque_cost_postlift_s,
+                                             self.range_cost_s, self.torque_ticks, self.u_max, self.range_steps,
+                                             self.range_sum, self.ff_range_cost_s, self.ff_range_steps,
+                                             self.ff_range_sum))]
+
     def reset(self, env_ids) -> None:
         env_ids = row_index(env_ids)
-        fill_rows(self.range_step_cost, env_ids, 0.0)
-        fill_rows(self.ff_range_step_cost, env_ids, 0.0)
-        self.bias.reset(env_ids)
-        for value in (self.ticks, self.steps, self.torque_cost_s, self.torque_cost_postlift_s, self.range_cost_s,
-                      self.torque_ticks, self.u_max, self.range_steps, self.range_sum, self.ff_range_cost_s,
-                      self.ff_range_steps, self.ff_range_sum):
-            fill_rows(value, env_ids, 0.0)
+        for buffer, value in self.reset_rows():
+            fill_rows(buffer, env_ids, value)
 
 
-__all__ = ['HAND_OVER_LIMIT_METRIC_JOINTS', 'HAND_STATE_COST_UNIT_S', 'RANGE_SCALE', 'HandOverLimitMeter',
+__all__ = ['HAND_OVER_LIMIT_METRIC_JOINTS', 'HAND_STATE_COST_UNIT_RAD', 'RANGE_SCALE', 'HandOverLimitMeter',
            'hand_actuator_columns', 'hand_state_cost_unit_rad', 'over_limit_cost', 'torque_over_limit']
 

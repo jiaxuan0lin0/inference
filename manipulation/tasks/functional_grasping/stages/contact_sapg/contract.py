@@ -69,9 +69,7 @@ def build_stage_contract(runner) -> Built:
 
 
 def build_training_contract(runner) -> Built:
-    return Built({"lanes": "every_environment_but_the_smoothness_lanes_is_a_ppo_training_lane",
-                  "hand_command_smoothness": runner.alg.hand_command_smoothness.contract()},
-                 {"lanes": "core.rl.runner", "hand_command_smoothness": "agent.hand_command_smoothness"})
+    return Built({"lanes": "every_environment_is_a_ppo_training_lane"}, {"lanes": "core.rl.runner"})
 
 
 __all__ = [

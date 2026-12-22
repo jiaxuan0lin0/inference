@@ -1,17 +1,20 @@
 from __future__ import annotations
-import dataclasses
-import json
 import os
 from typing import ClassVar
 
 import numpy as np
-from .targets.defaults import DEFAULT_TARGET_SET
+from .targets.defaults import (
+    DEFAULT_TARGET_SET, PROP_MASS_DIGESTS, SET_HAND_TABLES, SET_TARGET_POSITION_INPUT_SCALE_M,
+)
 
 import isaaclab.sim as sim_utils
 from isaaclab.envs import ManagerBasedRLEnvCfg, ViewerCfg
 from isaaclab.utils.configclass import configclass
 from isaaclab.visualizers import VisualizerCfg
-from isaaclab_physx.physics import PhysxCfg
+from isaaclab_newton.physics import NewtonCfg
+
+from manipulation.physics.newton.isaaclab_solver import PairFrictionMJWarpSolverCfg
+from manipulation.physics.newton.solver_cfg import SHAPE_PAIRS_PER_WORLD, newton_cfg
 
 from manipulation.tasks.functional_grasping.core.constants import (
     DATASET_TARGET_POSITION_INPUT_SCALE_M,
@@ -19,26 +22,21 @@ from manipulation.tasks.functional_grasping.core.constants import (
     PHYSICS_FREQUENCY_HZ,
 )
 from manipulation.tasks.functional_grasping.core.control.actions import ActionsCfg
-from manipulation.tasks.functional_grasping.core.control.command_filter import COMMAND_EMA_WEIGHT
 from manipulation.tasks.functional_grasping.core.scene.object_catalog import (
     dataset_object_cfgs,
     dataset_object_spawn_cfg,
 )
 from manipulation.tasks.functional_grasping.core.scene.scene_cfg import (
-    HAND_OBJECT_TABLE_CONTACT_SENSOR_NAMES,
     ArmTabletopSceneCfg,
     TabletopSceneCfg,
-    object_table_contact_sensor,
 )
 from manipulation.tasks.functional_grasping.core.targets.build_geometry import DEX_CUBE_EDGE_M
 from manipulation.tasks.functional_grasping.core.targets.target_set import load as load_target_set
-from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_assembled
+from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_bound
 from manipulation.tasks.functional_grasping.core.task_state.tracker import (
     GraspTargetCfg,
 )
-from manipulation.tasks.functional_grasping.core.video_recorder import (
-    EnvRelativeVideoRecorderCfg,
-)
+from manipulation.tasks.functional_grasping.core.video import video_visualizer_cfg
 from manipulation.tasks.functional_grasping.shape.keypoints import USD_KEYPOINTS_PATH
 from manipulation.tasks.functional_grasping.shape.point_tokens import POINT_TOKEN_TABLE_PATH
 from manipulation.tasks.functional_grasping.shape.policy_table import POLICY_SHAPE_TABLE_PATH
@@ -48,46 +46,25 @@ DATASET_OBJECT_INITIAL_POSITION_M = (0.0, 0.0, 0.5)
 
 @configclass
 class SimulationCfg(sim_utils.SimulationCfg):
-    """Simulation and optional visualization settings for the floating task."""
+    """Simulation and optional visualization settings: kit-less Newton physics, the scene's one physics source
+    (manipulation/physics/newton: MJWarp on Newton's collision pipeline with point contacts, the contact materials and
+    the pair-friction kernel; the broad-phase pair buffer sized from the measured peak, SHAPE_PAIRS_PER_WORLD)."""
 
-    # Expose the default backend settings for per-run GPU buffer overrides.
-    physics: PhysxCfg = PhysxCfg(enable_external_forces_every_iteration=True)
+    physics: NewtonCfg = newton_cfg(1, "point", solver_cfg=PairFrictionMJWarpSolverCfg(
+        shape_pairs_per_world=SHAPE_PAIRS_PER_WORLD))
 
-    render: sim_utils.RenderCfg = sim_utils.RenderCfg(
-        rendering_mode="balanced",
-        carb_settings={"/rtx/raytracing/cached/enabled": True},
-    )
-    default_visualizer_cfg: VisualizerCfg = VisualizerCfg(
-        eye=(2.0, -2.0, 1.5),
-        lookat=(0.35, 0.0, 0.35),
-        max_visible_envs=1,
-        visible_env_indices=[0],
-        randomly_sample_visible_envs=False,
-    )
+    # The Newton GL template (core/video.py): off unless --viz newton or a --video recording selects it.
+    visualizer_cfgs: list[VisualizerCfg] = [video_visualizer_cfg()]
 
 
 def _tabletop_scene() -> TabletopSceneCfg:
-    """The scene of every stage: the object/table sensor (Contact's acquisition, the place search's and Grasp's
-    table-press charge), and room for 64 contact points per prim on every hand-body sensor but the palm's object sensor
-    (all stages establish, retain and certify on the same inner/side region)."""
-
-    scene = TabletopSceneCfg(num_envs=4096, env_spacing=2.0, replicate_physics=True,
-                             table_object_contact=object_table_contact_sensor())
-    for sensor_name in HAND_OBJECT_TABLE_CONTACT_SENSOR_NAMES:
-        if sensor_name != "palm_object_contact":
-            getattr(scene, sensor_name).max_contact_data_count_per_prim = 64
-    return scene
+    """The floating-hand stages' scene."""
+    return TabletopSceneCfg(num_envs=4096, env_spacing=2.0, replicate_physics=True)
 
 
 def arm_tabletop_scene() -> ArmTabletopSceneCfg:
-    """``_tabletop_scene`` for the FR3-mounted hand at the box table."""
-
-    scene = ArmTabletopSceneCfg(num_envs=4096, env_spacing=2.0, replicate_physics=True,
-                                table_object_contact=object_table_contact_sensor())
-    for sensor_name in HAND_OBJECT_TABLE_CONTACT_SENSOR_NAMES:
-        if sensor_name != "palm_object_contact":
-            getattr(scene, sensor_name).max_contact_data_count_per_prim = 64
-    return scene
+    """The FR3-mounted hand at the box table."""
+    return ArmTabletopSceneCfg(num_envs=4096, env_spacing=2.0, replicate_physics=True)
 
 
 @configclass
@@ -102,16 +79,8 @@ class TabletopHandEnvCfg(ManagerBasedRLEnvCfg):
         origin_type="env",
         env_index=0,
     )
-    video_recorder: EnvRelativeVideoRecorderCfg = EnvRelativeVideoRecorderCfg(
-        origin_type="env",
-        env_index=-1,
-    )
     scene: TabletopSceneCfg = _tabletop_scene()
     actions: ActionsCfg = ActionsCfg()
-    # The command filter's weight w (core/control/command_filter.py): the hand's joint-target and feed-forward requests
-    # and the FR3 arm's joint-speed requests execute w x this step's request + (1 - w) x the previous executed one. The
-    # one value the action terms and the hand / wrist mean high-pass read; w = 1 executes every request unchanged.
-    command_ema_weight: float = COMMAND_EMA_WEIGHT
 
     decimation: int = DECIMATION
     is_finite_horizon: bool = True
@@ -142,11 +111,6 @@ class TabletopHandEnvCfg(ManagerBasedRLEnvCfg):
     # object-balanced quotas (clone_strategy.assign); empty: those quotas. Offline tools only (the near-hold check's
     # lanes follow its holds per object); training never sets it.
     object_lane_quotas: tuple[int, ...] = ()
-    # The runner's hand-command smoothness lanes (agent.hand_command_smoothness.lanes): the scene's clone reserves the
-    # training lanes before them (clone_strategy.scene_training_lanes, every object on at least one). train.py binds it
-    # from the agent configuration before the scene is built (clone_strategy.bind_smoothness_lanes); the runner checks
-    # the reserved range on every rank.
-    smoothness_lanes: int = 256
     # The frozen object-shape table (core/mdp/object_shape.py, the ``object_shape`` group of actor and critic).
     shape_table_path: str = str(POLICY_SHAPE_TABLE_PATH)
     # The actor's hand-object geometry (core/mdp/hand_object_geometry.py, a stage's ``hand_object_geometry`` group): the
@@ -202,6 +166,7 @@ def configure_targets(cfg: TabletopHandEnvCfg) -> None:
     """Bind explicit native TargetSet fields before scene construction: the selection, the object partition over the
     ranks and the rank's targets (``RANK_LOCAL_TARGETS``: its own objects' targets; otherwise the whole selection)."""
     target_set = load_target_set(cfg.target_set)
+    _configure_set_inputs(cfg, target_set)
     selected_targets = target_set.select(target_set.target_ids if cfg.targets is None else cfg.targets)
     cfg.global_target_ids = selected_targets.target_ids
     profiles = [target_set.metadata["objects"][slot]["scene_profile"] for slot in selected_targets.object_slots]
@@ -210,8 +175,7 @@ def configure_targets(cfg: TabletopHandEnvCfg) -> None:
         require_frozen_scene(target_set, selected_targets)
         # Preserve the explicitly recorded original scene and its observation scale.
         original = _tabletop_scene().object
-        cfg.scene.object = original.replace(spawn=original.spawn.replace(rigid_props=cfg.scene.object.spawn.rigid_props),
-                                           init_state=original.init_state.replace(pos=tuple(profiles[0]["initial_position_m"])))
+        cfg.scene.object = original.replace(init_state=original.init_state.replace(pos=tuple(profiles[0]["initial_position_m"])))
         cfg.actions.task_state.object_catalog = ()
         # No catalog volume: the frozen scene keeps its USD mass (core/scene/object_density.py).
         if getattr(cfg.events, "object_density", None) is not None:
@@ -221,7 +185,10 @@ def configure_targets(cfg: TabletopHandEnvCfg) -> None:
         cfg.object_keys = ()
         cfg.actions.task_state.target_position_input_scale_m = 0.1
     else:
-        configure_dataset_objects(cfg, dataset_object_cfgs(selected_targets.objects), selected_targets)
+        scale = (SET_TARGET_POSITION_INPUT_SCALE_M if target_set.digest in PROP_MASS_DIGESTS
+                 else DATASET_TARGET_POSITION_INPUT_SCALE_M)
+        configure_dataset_objects(cfg, dataset_object_cfgs(selected_targets.objects), selected_targets,
+                                  position_input_scale_m=scale)
     if cfg.requires_dataset_objects and not cfg.actions.task_state.object_catalog:
         raise ValueError("This stage needs dataset objects with registered geometry.")
     run_targets = target_set.select(_run_target_ids(cfg, selected_targets))
@@ -246,9 +213,8 @@ def configure_targets(cfg: TabletopHandEnvCfg) -> None:
             params[parameter] = default
             defaults[parameter] = default
         else:
-            read_assembled(current, kind, target_set=target_set.digest)
+            read_bound(current, kind, target_set=target_set.digest)
     cfg.__target_artifact_defaults__ = defaults
-    bind_target_tables(cfg, target_set)
     if "arm_start_table_path" in cfg.target_artifacts:
         # The FR3-mounted hand: every target trains; the arm start table (core/mdp/arm_starts.py, v6) names those with
         # near cells (near and hover starts) and those with hover cells only.
@@ -262,40 +228,44 @@ def configure_targets(cfg: TabletopHandEnvCfg) -> None:
     cfg.__target_binding__ = _target_binding(cfg)
 
 
-# A target set's own environment tables, in its directory and committed with it: a JSON mapping of dotted environment-
-# configuration paths (as Hydra's env.<path>) to the files of the tables keyed by its targets or objects - the way
-# tables, the rope value, the object SDF, the shape and point-token tables. A set without the file runs
-# on the configuration's defaults.
-TARGET_TABLES_FILE = "env_tables.json"
+def _configure_set_inputs(cfg, target_set) -> None:
+    """Bind a prop-mass target set's own inputs once at startup, including direct (non-CLI) uses."""
+    from dataclasses import MISSING, fields
+    from pathlib import Path
+    from .targets.authored_mass import AUTHORED_MASS_ROOT
 
+    published = target_set.digest in PROP_MASS_DIGESTS
+    density = getattr(cfg.events, "object_density", None)
+    if density is not None:
+        if published:
+            density.params["use_props_mass"] = True
+        else:
+            density.params.pop("use_props_mass", None)
 
-def bind_target_tables(cfg, target_set) -> None:
-    """Bind the target set's environment tables (TARGET_TABLES_FILE) to the fields still at their default or at the
-    previous binding's value; an explicitly set field (a Hydra override) stays. The previous binding's fields this set
-    does not name return to their defaults."""
-    path = target_set.path / TARGET_TABLES_FILE
-    tables = json.loads(path.read_text()) if path.is_file() else {}
-    if not isinstance(tables, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in tables.items()):
-        raise ValueError(f"{path}: needs a mapping of environment-configuration paths to table files.")
-    previous = getattr(cfg, "__target_table_values__", {})
-    bound = {}
-    for name in dict.fromkeys((*previous, *tables)):
-        *parents, field = name.split(".")
-        owner = cfg
-        for part in parents:
-            owner = getattr(owner, part, None)
-        spec = next((f for f in dataclasses.fields(owner) if f.name == field), None) \
-            if dataclasses.is_dataclass(owner) else None
-        if spec is None:
-            raise ValueError(f"{path}: {name} is not a field of {type(cfg).__name__}.")
-        default = spec.default if spec.default is not dataclasses.MISSING else spec.default_factory()
-        current = getattr(owner, field)
-        if current != default and current != previous.get(name):
-            continue
-        setattr(owner, field, tables.get(name, default))
-        if name in tables:
-            bound[name] = tables[name]
-    cfg.__target_table_values__ = bound
+    previous = getattr(cfg, "__set_input_paths__", {})
+    if not published and not previous:
+        return
+    assets = Path(target_set.asset_roots[AUTHORED_MASS_ROOT]) if published else None
+    derived = target_set.path / "derived" if published else None
+    paths = {}
+
+    def bind(owner, key, path):
+        field = next(f for f in fields(owner) if f.name == key)
+        default = field.default if field.default is not MISSING else field.default_factory()
+        if getattr(owner, key) in (default, previous.get(key)):
+            value = str(path) if published else default
+            setattr(owner, key, value)
+            if published:
+                paths[key] = value
+
+    bind(cfg, "point_token_table_path", assets and assets / "point_token_table.npz")
+    bind(cfg, "shape_table_path", assets and assets / "policy_shape_table.pt")
+    task = cfg.actions.task_state
+    if hasattr(task, "hand_rope_sdf_path"):
+        bind(task, "hand_rope_sdf_path", assets and assets / "object_sdf_1p5mm.npz")
+        for key, filename in SET_HAND_TABLES.items():
+            bind(task, key, derived and derived / filename)
+    cfg.__set_input_paths__ = paths
 
 
 def _run_target_ids(cfg: TabletopHandEnvCfg, selected_targets) -> tuple[int, ...]:
@@ -357,15 +327,16 @@ def ensure_configured_targets(cfg: TabletopHandEnvCfg) -> None:
     require_rank_local_shards(cfg)
 
 
-def configure_dataset_objects(cfg: TabletopHandEnvCfg, specs, targets) -> None:
+def configure_dataset_objects(cfg: TabletopHandEnvCfg, specs, targets, *,
+                              position_input_scale_m=DATASET_TARGET_POSITION_INPUT_SCALE_M) -> None:
     """Spawn the selected dataset objects, one per environment, in the order of the tracker's catalog."""
 
     reach = max(abs(value) for target in targets for value in target.palm_position_object_m)
-    if reach > DATASET_TARGET_POSITION_INPUT_SCALE_M:
+    if reach > position_input_scale_m:
         raise ValueError(f"A selected palm target lies {reach:.3f} m from its object origin along an axis; the final-"
-                         f"target input clips at {DATASET_TARGET_POSITION_INPUT_SCALE_M} m.")
+                         f"target input clips at {position_input_scale_m} m.")
     cfg.actions.task_state.object_catalog = tuple(specs)
-    cfg.actions.task_state.target_position_input_scale_m = DATASET_TARGET_POSITION_INPUT_SCALE_M
+    cfg.actions.task_state.target_position_input_scale_m = position_input_scale_m
     world_size = int(os.environ.get("WORLD_SIZE", "1")) if cfg.shard_objects_across_ranks else 1
     rank = int(os.environ.get("RANK", "0")) if cfg.shard_objects_across_ranks else 0
     if not 0 <= rank < world_size:
@@ -377,7 +348,7 @@ def configure_dataset_objects(cfg: TabletopHandEnvCfg, specs, targets) -> None:
     cfg.object_shards = partition_objects(counts, cfg.object_keys, world_size)
     cfg.object_spawn_slots = cfg.object_shards[rank]
     cfg.scene.object = cfg.scene.object.replace(
-        spawn=dataset_object_spawn_cfg(tuple(specs[k] for k in cfg.object_spawn_slots), cfg.scene.object.spawn.rigid_props),
+        spawn=dataset_object_spawn_cfg(tuple(specs[k] for k in cfg.object_spawn_slots)),
         init_state=cfg.scene.object.init_state.replace(pos=DATASET_OBJECT_INITIAL_POSITION_M, rot=(0.0, 0.0, 0.0, 1.0)),
     )
 

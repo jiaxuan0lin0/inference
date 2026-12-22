@@ -12,7 +12,6 @@ from isaaclab.managers.manager_base import ManagerTermBase
 from isaaclab.managers.manager_term_cfg import ActionTermCfg
 from isaaclab.utils.configclass import configclass
 
-from manipulation.controllers.static_com import mark_static_com_fresh
 from manipulation.robots import SHARPA_JOINT_NAMES, SHARPA_PALM_BODY_NAME
 
 """The real loop's sensing and actuation latency and the object pose estimator's errors.
@@ -230,8 +229,6 @@ class SensorModelAction(ActionTerm):
             if len(ee_ids) != 1:
                 raise RuntimeError(f"Expected one end effector named {cfg.end_effector_body_name!r}; found {ee_names}.")
             self._end_effector_body_id = int(ee_ids[0])
-        if getattr(env, "_physics_handles_decimation", False):
-            raise RuntimeError("The sensor model records every physics tick: the decimation loop must run in Python.")
         self._setup()
 
     def _setup(self) -> None:
@@ -396,10 +393,15 @@ class SensorModelAction(ActionTerm):
             object_arrivals=arrivals, held=held,
             hand_ring=zeros(self._ranges["hand_action_delay_ticks"][1] + 1, n, 2 * hand_joints),
             hand_pre=zeros(n, 2 * hand_joints), hand_sent=zeros(n, 2 * hand_joints),
-            # The arm's command FIFO, delayed by the arm delay: the FR3's joint targets or the floating base's pose
-            # commands (a robot uses one of the two; a frame carries both).
-            arm_ring=zeros(arm_ticks, n, arm_joints + 1), arm_pre=zeros(n, arm_joints), arm_sent=zeros(n, arm_joints + 1),
-            base_ring=zeros(arm_ticks, n, 8), base_pre=zeros(n, 8), base_sent=zeros(n, 8))
+            # The arm's command FIFO, delayed by the arm delay: the FR3's joint targets.
+            arm_ring=zeros(arm_ticks, n, arm_joints + 1), arm_pre=zeros(n, arm_joints), arm_sent=zeros(n, arm_joints + 1))
+        # The floating base's pose command FIFO (base_command), delayed by the arm delay: only a robot driven by the
+        # floating base's action term has one (a frame carries it there).
+        from manipulation.tasks.functional_grasping.core.control.actions import BaseDeltaPoseAction
+
+        manager = self._env.action_manager
+        if any(isinstance(manager.get_term(name), BaseDeltaPoseAction) for name in manager.active_terms):
+            episode.update(base_ring=zeros(arm_ticks, n, 8), base_pre=zeros(n, 8), base_sent=zeros(n, 8))
         self._episode_buffers = tuple(episode)
         # The world-frame positions among them (the x column of each (x, y, z) on the last axis): the palm pose and the
         # end effector's pose of the proprioception and the object frames. The arm's joint targets are joint angles, the
@@ -430,9 +432,6 @@ class SensorModelAction(ActionTerm):
 
     def _live_arrays(self):
         data = self._asset.data
-        # The link velocities derive from the hand's link-local CoMs, constants re-read from PhysX only once
-        # (controllers/static_com.py): this read runs every physics tick.
-        mark_static_com_fresh(data)
         return (data.joint_pos.torch, data.joint_vel.torch, data.body_link_pose_w.torch, data.body_link_vel_w.torch,
                 self._object.data.root_link_pose_w.torch)
 
@@ -457,7 +456,6 @@ class SensorModelAction(ActionTerm):
 
     def _live_robot(self) -> RobotState:
         data = self._asset.data
-        mark_static_com_fresh(data)
         palm, end_effector = self._palm_body_id, self._end_effector_body_id
         poses = data.body_link_pose_w.torch
         return RobotState(data.joint_pos.torch, data.joint_vel.torch, poses[:, palm], data.body_link_vel_w.torch[:, palm],
@@ -715,6 +713,11 @@ class SensorModelAction(ActionTerm):
             pieces.append(ring.transpose(0, 1)[ids[:, None], order[None, :]].reshape(rows, -1))
         packed = torch.cat(pieces, -1)
         return packed.index_add_(1, layout.positions, self._episode_origins[ids], alpha=-1.0)
+
+    def episodes_restored(self) -> None:
+        """Episodes were restored into this term's fields directly (the AdjustOnTable codec's one-launch restore,
+        continuation_pool/state_gather.py, writes what restore_episode writes): the cached reads are stale."""
+        self._epoch += 1
 
     def restore_episode(self, ids: torch.Tensor, packed: torch.Tensor) -> None:
         """Continue the episodes ``packed`` (capture_episode's rows) in the environments ``ids`` at the current tick:

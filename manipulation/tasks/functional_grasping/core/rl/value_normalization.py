@@ -105,12 +105,20 @@ class ValueNormalization(nn.Module):
             self._normalized_output = False
 
     @torch.no_grad()
-    def update(self, values: Tensor, distributed: bool = False) -> None:
+    def update(self, values: Tensor, distributed: bool = False, valid: Tensor | None = None) -> None:
         """Merge every element of ``values`` (reward units) into the statistics: rl_games'
         RunningMeanStd._update_mean_var_count_from_moments with the batch's unbiased variance. ``distributed``: the
-        batch is the union of every rank's ``values`` (count, sum and sum of squares all-reduced in float64)."""
+        batch is the union of every rank's ``values`` (count, sum and sum of squares all-reduced in float64).
+        ``valid``: ``values``' elements that enter (a bool of their element count; None: all) - SAPG leaves the
+        discarded episodes' steps out (core/rl/sapg.py)."""
         x = values.detach().reshape(-1).double()
-        moments = torch.stack((x.new_tensor(float(x.numel())), x.sum(), (x * x).sum()))
+        if valid is None:
+            count = x.new_tensor(float(x.numel()))
+        else:
+            keep = valid.reshape(-1)
+            x = torch.where(keep, x, x.new_zeros(()))
+            count = keep.sum(dtype=torch.float64)
+        moments = torch.stack((count, x.sum(), (x * x).sum()))
         if distributed:
             torch.distributed.all_reduce(moments)
         batch_count, total, total_square = moments.tolist()

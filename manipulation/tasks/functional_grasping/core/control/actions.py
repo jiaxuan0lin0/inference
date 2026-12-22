@@ -29,7 +29,6 @@ from manipulation.sharpa_joint_limits import sharpa_joint_limits_rad
 from manipulation.tensor_checks import require
 from manipulation.tensor_rows import fill_rows
 from manipulation.tasks.functional_grasping.core.constants import POLICY_FREQUENCY_HZ
-from manipulation.tasks.functional_grasping.core.control.command_filter import CommandFilterState
 from manipulation.tasks.functional_grasping.core.control.joint_index import (
     joint_effort_limits,
     select_joints,
@@ -64,8 +63,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# The hand's commanded joint speed at a full latent [rad/s]: the position step s = this x control dt (0.02 rad at 60 Hz)
+# and the feed-forward step Kp s follow it. 1.5 rad/s until the user's speed x0.8 for the next version (2026-12-17).
 SHARPA_GRASP_JOINT_VELOCITY_LIMITS_RAD_S: tuple[float, ...] = (
-    1.50,
+    1.20,
 ) * len(SHARPA_JOINT_NAMES)
 
 
@@ -115,8 +116,8 @@ class BaseDeltaPoseAction(ActionTerm):
             )
         self._body_id = body_ids[0]
 
-        # The official floating-hand asset is a fixed-root articulation. PhysX
-        # therefore omits the root-body row from its articulation Jacobian.
+        # The official floating-hand asset is a fixed-root articulation: its Jacobian
+        # (body_com_jacobian_w) omits the fixed root body's row.
         self._jacobian_body_id = self._body_id - 1
         if self._jacobian_body_id < 0:
             raise RuntimeError("The controlled palm unexpectedly resolved to the fixed root body.")
@@ -226,8 +227,8 @@ class BaseDeltaPoseAction(ActionTerm):
             computed_target,
             base_joint_pos,
         )
-        self._asset.set_joint_position_target_index(
-            target=target,
+        self._asset.actuators.target_command.set_position_index(
+            value=target,
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
         )
         # Model-based g(q) feed-forward on all six virtual-base joints.
@@ -237,8 +238,8 @@ class BaseDeltaPoseAction(ActionTerm):
                 self._gravity_dynamics_joint_ids,
             )
         )
-        self._asset.set_joint_effort_target_index(
-            target=effort_target,
+        self._asset.actuators.target_command.set_effort_index(
+            value=effort_target,
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
         )
 
@@ -250,18 +251,18 @@ class BaseDeltaPoseAction(ActionTerm):
         fill_rows(self._raw_actions, ids, 0.0)
         fill_rows(self._command_ready, ids, False)
         base_joint_pos = select_joints(self._asset.data.joint_pos.torch, self, "_joint_ids")
-        self._asset.set_joint_position_target_index(
-            target=base_joint_pos[ids],
+        self._asset.actuators.target_command.set_position_index(
+            value=base_joint_pos[ids],
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
             env_ids=asset_env_ids,
         )
-        self._asset.set_joint_velocity_target_index(
-            target=torch.zeros_like(base_joint_pos[ids]),
+        self._asset.actuators.target_command.set_velocity_index(
+            value=torch.zeros_like(base_joint_pos[ids]),
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
             env_ids=asset_env_ids,
         )
-        self._asset.set_joint_effort_target_index(
-            target=torch.zeros_like(base_joint_pos[ids]),
+        self._asset.actuators.target_command.set_effort_index(
+            value=torch.zeros_like(base_joint_pos[ids]),
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
             env_ids=asset_env_ids,
         )
@@ -300,11 +301,11 @@ class SharpaMITAction(ActionTerm):
     """Map 44 latent values into bounded Sharpa commands: 22 joint-target increments, then 22 increments of the
     feed-forward torque held for the control step, each the latent clipped to [-1, 1] (``clip_command``).
 
-    Once per control step and hand joint (:meth:`process_actions`): each bounded request passes the command filter
-    (core/control/command_filter.py; its own state per channel, ``command_filter.position`` / ``.feedforward``), then the
-    joint target q* moves by the executed position increment and is clamped to the command range C (discard c), and the
-    held feed-forward F moves by the executed feed-forward increment and is clamped to +-E (discard d). The clamped F is
-    the held feed-forward every consumer reads (split state, observation, meters, snapshots)."""
+    Once per control step and hand joint (:meth:`process_actions`): the joint target q* moves by the bounded position
+    increment and is clamped to the command range C (discard c), and the held feed-forward F moves by the bounded
+    feed-forward increment and is clamped to +-E (discard d); no command filter since 2026-12-18 (the user's group B; an
+    EMA of the bounded requests from 11-23). The clamped F is the held feed-forward every consumer reads (split state,
+    observation, meters, snapshots)."""
 
     cfg: SharpaMITActionCfg
     _asset: Articulation
@@ -340,7 +341,7 @@ class SharpaMITAction(ActionTerm):
         )
         # Joint-target and feed-forward latents.
         self._raw_actions = torch.zeros(self.num_envs, 2 * self._controller.num_joints, device=self.device)
-        # Project hard limits drive PhysX; distinct soft limits drive commands and soft-limit readers.
+        # Project hard limits are the simulated stops; distinct soft limits drive commands and soft-limit readers.
         # Pinky CMC has a 15-degree command bound inside the 25-degree physical bound.
         # Every stage records both complete limit tables in its checkpoint contract.
         self._command_joint_limits = self._apply_mechanical_stops()
@@ -378,17 +379,11 @@ class SharpaMITAction(ActionTerm):
         self._feedforward_discard = SimpleNamespace(value=torch.zeros(self.num_envs, self._controller.num_joints,
                                                                      device=self.device))
         # A reset's joint-target command other than the measured joints (set_reset_command; the place search's
-        # calibrated preload): consumed by the next reset of those environments.
+        # calibrated preload) and its held feed-forward (that preload's, or set_reset_feedforward's: a held-up near
+        # start): consumed by the next reset of those environments.
         self._reset_command = torch.zeros(self.num_envs, self._controller.num_joints, device=self.device)
         self._reset_command_pending = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._reset_feedforward = torch.zeros_like(self._reset_command)
-        # The command filter's state (core/control/command_filter.py): the previous executed bounded request of the joint
-        # target (position) and of the feed-forward channel, (N, 22) each, at rest after a reset; outside the network
-        # (the smoothing SimToolReal / Dex-X / DeXtreme apply at their command interfaces; kl_b3 study 2026-11-23), and
-        # the hand mean high-pass scores the executed request through the same filter.
-        self.command_filter = CommandFilterState(self.num_envs, self.device, env.cfg.command_ema_weight,
-                                                 position=self._controller.num_joints,
-                                                 feedforward=self._controller.num_joints)
         # The sensor model (core/sensing/sensor_model.py, the last action term): bound at the first command.
         self._sensors = None
 
@@ -401,13 +396,9 @@ class SharpaMITAction(ActionTerm):
 
     def _explicit_hand_actuator(self, purpose: str) -> tuple:
         """The one explicit IdealPDActuator group driving every Sharpa joint and its columns in canonical order."""
-        names = list(self._joint_names)
-        groups = [group for group in self._asset.actuators.values() if set(names) <= set(group.joint_names)]
-        if len(groups) != 1 or groups[0].is_implicit_model or type(groups[0]).__name__ != "IdealPDActuator":
-            raise ValueError(f"{purpose} needs one explicit IdealPDActuator group driving every Sharpa joint: its "
-                             "PD law and effort clip define the summed motor command.")
-        actuator = groups[0]
-        return actuator, torch.tensor([list(actuator.joint_names).index(name) for name in names], device=self.device)
+        from .joint_index import explicit_hand_group
+
+        return explicit_hand_group(self._asset, self._joint_names, self.device, purpose)
 
     @property
     def feedforward_increment(self) -> torch.Tensor:
@@ -420,12 +411,11 @@ class SharpaMITAction(ActionTerm):
         return self._fixed_feedforward_scale
 
     def split_state(self, joint_pos: torch.Tensor | None = None) -> torch.Tensor:
-        """Per hand joint, (N, 8, 22); the first five in full increments (1 = one full command increment: the angle s,
+        """Per hand joint, (N, 6, 22); the first five in full increments (1 = one full command increment: the angle s,
         the torque Kp s): the PD offset ``p = (q* - Pi_C q) / s``, the held feed-forward ``f = tau_ff / (Kp s)``, the PD
         offsets that keep the target at its command bounds ``p_lo = (lo - Pi_C q) / s <= 0 <= p_hi``, and the
-        feed-forward bound ``f_max = E / (Kp s)``; then the command filter's states ``z_q`` and ``z_f`` (the previous
-        executed joint-target and feed-forward requests) and the joint reading ``Pi_C q`` [rad]. The motor sees the
-        static drive ``p + f`` only. Commands and measured joints only: real-readable.
+        feed-forward bound ``f_max = E / (Kp s)``; then the joint reading ``Pi_C q`` [rad]. The motor sees the static
+        drive ``p + f`` only. Commands and measured joints only: real-readable.
         ``joint_pos``: the hand joints (N, 22) as the reader measures them (the actor's delayed reading,
         core/sensing/sensor_model.py); the simulated joints by default."""
         if joint_pos is None:
@@ -441,8 +431,6 @@ class SharpaMITAction(ActionTerm):
             (lower - nearest) / scale,
             (upper - nearest) / scale,
             self._fixed_feedforward_scale / increment,
-            self.command_filter.position,
-            self.command_filter.feedforward,
             nearest,
         ), dim=1)
 
@@ -534,13 +522,9 @@ class SharpaMITAction(ActionTerm):
         # discarded request (over-limit cost); its safe limits (feed-forward fight meter) follow it.
         command_limits = self.command_joint_limits_at(hand_joint_pos)
         joints = self._controller.num_joints
-        # The command filter (core/control/command_filter.py) on each channel's bounded request, its own state per channel:
-        # executed = lerp(previous executed, request, w), in place. The accumulators below integrate the executed
-        # requests; their clamps and discards act on them as on the raw requests before (w = 1: the raw requests).
-        command_filter = self.command_filter
-        executed_position = command_filter.position.lerp_(clip_command(actions[:, :joints]), command_filter.weight)
-        executed_feedforward = command_filter.feedforward.lerp_(clip_command(actions[:, joints:]),
-                                                                command_filter.weight)
+        # The executed requests: each channel's latent clipped to [-1, 1] (no command filter since 2026-12-18).
+        executed_position = clip_command(actions[:, :joints])
+        executed_feedforward = clip_command(actions[:, joints:])
         # Once per control step, the held torque moves by Kp s u_f (the executed feed-forward request) and is kept within
         # the effort limit +-E (anti-windup, user 11-05: the accumulator must not wind up beyond what the actuator can
         # deliver at q* ~ q); the request beyond the bound is discarded and recorded in increments (the over-limit
@@ -566,16 +550,16 @@ class SharpaMITAction(ActionTerm):
             # range at the joints measured then; the held target is not changed.
             hand_joint_pos = select_joints(self._asset.data.joint_pos.torch, self, "_joint_ids")
             joint_pos_target = self._fixed_coupled_limits.clamp_sides(joint_pos_target, hand_joint_pos)
-        self._asset.set_joint_position_target_index(
-            target=joint_pos_target,
+        self._asset.actuators.target_command.set_position_index(
+            value=joint_pos_target,
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
         )
-        self._asset.set_joint_velocity_target_index(
-            target=joint_vel_target,
+        self._asset.actuators.target_command.set_velocity_index(
+            value=joint_vel_target,
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
         )
-        self._asset.set_joint_effort_target_index(
-            target=feedforward_effort,
+        self._asset.actuators.target_command.set_effort_index(
+            value=feedforward_effort,
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
         )
 
@@ -601,6 +585,18 @@ class SharpaMITAction(ActionTerm):
         self._reset_feedforward[env_ids] = 0.0 if feedforward is None else feedforward.to(self._reset_feedforward.dtype)
         self._reset_command_pending[env_ids] = True
 
+    def set_reset_feedforward(self, env_ids: torch.Tensor, feedforward: torch.Tensor) -> None:
+        """Hold the feed-forward torque [N m] (n, 22) ``feedforward`` clamped per joint to the held feed-forward's bound
+        +-E (feedforward_bound: the explicit actuator's nominal effort limit, the accumulator's own bound and the
+        contract's hand_actuation.feedforward_scales.effort_nm) from the environments' next reset, constant from its
+        first tick, the held target the measured joints - the AdjustOnTable near start that holds its object above the
+        table (core/mdp/arm_reset.py: a stored scale times the target's reference squeeze torque; the near hold check
+        applies the same clamp; a zero row is the default start). The reset event calls this before the action manager
+        resets. Batched, no host synchronization."""
+        bound = self._fixed_feedforward_scale[env_ids]
+        self._reset_feedforward[env_ids] = torch.clamp(feedforward.to(bound.dtype), -bound, bound).to(
+            self._reset_feedforward.dtype)
+
     def validate_feedforward(self, env_ids, feedforward: torch.Tensor, *, what: str) -> None:
         """Raise unless a held feed-forward torque [N m] (n, 22) for these environments lies within the effort bound
         +-E (a reset preload or a restored continuation state; never clipped silently)."""
@@ -613,34 +609,33 @@ class SharpaMITAction(ActionTerm):
         ids = slice(None) if env_ids is None else env_ids
         asset_env_ids = None if isinstance(ids, slice) else ids
         hand_joint_pos = select_joints(self._asset.data.joint_pos.torch, self, "_joint_ids")
-        # A pending reset command (set_reset_command) replaces the measured joints as the held target and sets the held
-        # feed-forward torque.
+        # A pending reset command (set_reset_command) replaces the measured joints as the held target; the staged reset
+        # feed-forward (set_reset_command, set_reset_feedforward; zero unless staged) is the held feed-forward torque.
+        # Both are consumed.
         pending = self._reset_command_pending.unsqueeze(-1)
         hand_joint_pos = torch.where(pending, self._reset_command.to(hand_joint_pos.dtype), hand_joint_pos)
         self._controller.reset(hand_joint_pos, ids)
         reset = torch.zeros_like(self._reset_command_pending)
         fill_rows(reset, ids, True)
         self._controller.set_feedforward_effort(torch.where(
-            pending & reset.unsqueeze(-1), self._reset_feedforward.to(self._controller.feedforward_effort.dtype),
+            reset.unsqueeze(-1), self._reset_feedforward.to(self._controller.feedforward_effort.dtype),
             self._controller.feedforward_effort))
         fill_rows(self._reset_command_pending, ids, False)
+        fill_rows(self._reset_feedforward, ids, 0.0)
         fill_rows(self._raw_actions, ids, 0.0)
         fill_rows(self._feedforward_discard.value, ids, 0.0)
-        # Every episode starts with the command filter at rest (a continuation restore then installs its frame's state
-        # where its pool stores it, core/control/command_filter.py).
-        self.command_filter.reset(ids)
-        self._asset.set_joint_position_target_index(
-            target=hand_joint_pos[ids],
+        self._asset.actuators.target_command.set_position_index(
+            value=hand_joint_pos[ids],
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
             env_ids=asset_env_ids,
         )
-        self._asset.set_joint_velocity_target_index(
-            target=torch.zeros_like(hand_joint_pos[ids]),
+        self._asset.actuators.target_command.set_velocity_index(
+            value=torch.zeros_like(hand_joint_pos[ids]),
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
             env_ids=asset_env_ids,
         )
-        self._asset.set_joint_effort_target_index(
-            target=self._controller.feedforward_effort[ids].to(hand_joint_pos.dtype),
+        self._asset.actuators.target_command.set_effort_index(
+            value=self._controller.feedforward_effort[ids].to(hand_joint_pos.dtype),
             joint_ids=setter_joint_ids(self, "_joint_ids", self._asset.data.joint_pos.torch.device),
             env_ids=asset_env_ids,
         )

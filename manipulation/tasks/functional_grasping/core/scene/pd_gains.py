@@ -7,28 +7,28 @@ from isaaclab.managers.manager_base import ManagerTermBase
 
 from manipulation.robots.fr3_sharpa_geometry import FR3_JOINT_NAMES
 from manipulation.sharpa_hand import SHARPA_JOINT_NAMES
-from manipulation.tasks.functional_grasping.core.control.joint_index import drive_actuator
+from manipulation.tasks.functional_grasping.core.control.joint_index import drive_actuator, explicit_hand_group
 
 from . import physics_draws
 
 """PD gain randomization of the FR3-mounted hand's plant: one factor per environment and joint, drawn at startup.
 
-* the FR3 arm's joint PD (PhysX's implicit joint drive, robots/fr3_sharpa_cfg.py): its stiffness and damping, each
-  x U[0.8, 1.2] of the nominal gains, independent draws, written into the PhysX drive (and the actuator group's and the
-  articulation data's copies);
-* the hand's explicit IdealPD actuator: Kp and Kd, each x U[0.8, 1.2] of its nominal gains, independent draws.
+* the FR3 arm's joint PD (Isaac Lab's implicit actuator: on Newton a MuJoCo position actuator inside the solver,
+  robots/fr3_sharpa_cfg.py): its stiffness and damping, each x U[0.8, 1.2] of the nominal gains, independent draws,
+  written into Newton's ``joint_target_ke`` / ``joint_target_kd`` (Isaac Lab's device-side writers, flag
+  ``JOINT_DOF_FORCE_PROPERTIES``: MuJoCo Warp's actuator gains follow before the next physics step) and the actuator
+  group's copies;
+* the hand's explicit MIT PD (executed by Newton's actuators, core/control/joint_index.NewtonPDGroup): Kp and Kd, each
+  x U[0.8, 1.2] of its nominal gains, independent draws, written into the actuators' storage in place.
 
-Drawn once per environment when the simulation starts and kept for the whole run (user 11-20): no reset-time code, and
-every gain record is a device tensor (``scales``: name -> (N, joints), one tensor per quantity; ``apply`` writes the
-device-side gains of any rows from them, no host access). The drive gains are PhysX model properties it takes on the
-host: written at startup and by playback (Isaac Lab's ``write_joint_stiffness_to_sim_index`` /
-``write_joint_damping_to_sim_index``), and by a continuation-pool restore, which installs the stored episode's factors
-in the restoring environment (core/scene/physics_draws.py: ``restore_device`` of its rows, then the PhysX write from
-the host copies within the restore's one host transfer) and keeps them for its later episodes. Only the plant changes:
-every controller-side quantity keeps the nominal gains, as the real controllers do - the hand's feed-forward increment
-Kp s, the over-limit / bias / fight meters, the split head's state (captured by the action and task-state terms before
-the startup events run) and the arm's windup bound (the drive's nominal stiffness). Neither the actor nor the critic
-reads the factors. Playback restores the nominal gains (``restore_nominal``); renders and checks run without the event.
+Drawn once per environment when the simulation starts and kept for the whole run (user 11-20): no reset-time code.
+``scales`` (name -> (N, joints), one tensor per quantity) holds the draws; ``write`` puts the gains of any rows into the
+simulator, device work only (a continuation-pool restore installs the stored episode's factors in the restoring
+environment, core/scene/physics_draws.py). Only the plant changes: every controller-side quantity keeps the nominal
+gains, as the real controllers do - the hand's feed-forward increment Kp s, the over-limit / bias / fight meters, the
+split head's state (captured by the action and task-state terms before the startup events run) and the arm's windup
+bound (the drive's nominal stiffness). Neither the actor nor the critic reads the factors. Playback restores the
+nominal gains (``restore_nominal``); renders and checks run without the event.
 """
 
 
@@ -42,14 +42,6 @@ if TYPE_CHECKING:
 TRAINING_GAIN_SCALE_RANGE = (0.8, 1.2)
 GAINS = ("arm_stiffness", "arm_damping", "hand_stiffness", "hand_damping")
 ARM_GAINS = GAINS[:2]
-
-
-def _hand_group(robot, device):
-    groups = [actuator for actuator in robot.actuators.values() if set(SHARPA_JOINT_NAMES) <= set(actuator.joint_names)]
-    if len(groups) != 1 or groups[0].is_implicit_model:
-        raise ValueError("The gain randomization needs one explicit hand actuator group.")
-    columns = torch.tensor([list(groups[0].joint_names).index(name) for name in SHARPA_JOINT_NAMES], device=device)
-    return groups[0], columns
 
 
 class PDGainRandomization(ManagerTermBase):
@@ -66,8 +58,6 @@ class PDGainRandomization(ManagerTermBase):
                                                            SHARPA_JOINT_NAMES), device=env.device) for name in GAINS}
         self.nominal = None
         self.drawn = False
-        self._targets = None
-        self._host = None
         env._pd_gain_randomization = self
         # A continuation-pool restore carries the episode's factors (core/scene/physics_draws.py).
         self.draw_key = "pd_gains"
@@ -75,81 +65,47 @@ class PDGainRandomization(ManagerTermBase):
         physics_draws.register(env, self)
 
     def _bind(self) -> None:
-        """At the startup draw (the robot's actuators exist): name -> (the gain tensor the plant reads, (N, group
-        joints), and the columns of the canonical joint order); the arm joints' articulation ids (device and host)."""
+        """At the startup draw (the robot's actuators exist): the arm's implicit group and the hand's Newton PD group
+        with the columns of the canonical joint orders in their groups; the arm joints' articulation ids (device,
+        built once)."""
         robot, device = self._env.scene["robot"], self._env.device
-        arm, arm_columns = drive_actuator(robot, FR3_JOINT_NAMES)
-        hand, hand_columns = _hand_group(robot, device)
-        arm_columns = torch.tensor(arm_columns, device=device)
         self._robot = robot
-        self._targets = {"arm_stiffness": (arm.stiffness, arm_columns), "arm_damping": (arm.damping, arm_columns),
-                         "hand_stiffness": (hand.stiffness, hand_columns), "hand_damping": (hand.damping, hand_columns)}
-        arm_ids = robot.find_joints(list(FR3_JOINT_NAMES), preserve_order=True)[0]
-        self._arm_ids = (torch.tensor(arm_ids, device=device), torch.tensor(arm_ids))
+        self._arm, arm_columns = drive_actuator(robot, FR3_JOINT_NAMES)
+        self._arm_columns = torch.tensor(arm_columns, device=device)
+        self._hand, self._hand_columns = explicit_hand_group(robot, SHARPA_JOINT_NAMES, device, "The gain randomization")
+        self._arm_ids = torch.tensor(robot.find_joints(list(FR3_JOINT_NAMES), preserve_order=True)[0],
+                                     dtype=torch.int32, device=device)
 
-    def _gains(self, name: str, env_ids: torch.Tensor | None) -> torch.Tensor:
-        rows = slice(None) if env_ids is None else env_ids
-        return self.nominal[name][rows] * self.scales[name][rows]
+    def _gains(self, name: str, ids: torch.Tensor) -> torch.Tensor:
+        return self.nominal[name][ids] * self.scales[name][ids]
 
-    def apply(self, env_ids: torch.Tensor | None = None) -> None:
-        """Write the gains nominal x scale of the environments ``env_ids`` (all: None) into the device-side gains: the
-        arm drive's actuator group and articulation data copies, the explicit hand actuator's Kp / Kd (device tensors
-        only; the PhysX drive is ``write_arm_drive`` / ``restore_host``)."""
-        for name, (tensor, columns) in self._targets.items():
-            gains = self._gains(name, env_ids)
-            if env_ids is None:
-                tensor[:, columns] = gains
-            else:
-                tensor[env_ids[:, None], columns[None, :]] = gains
-        data = self._robot.data
-        joints = self._arm_ids[0]
-        for name, copy in zip(ARM_GAINS, (data.joint_stiffness.torch, data.joint_damping.torch)):
-            if env_ids is None:
-                copy[:, joints] = self._gains(name, None)
-            else:
-                copy[env_ids[:, None], joints[None, :]] = self._gains(name, env_ids)
-
-    def write_arm_drive(self) -> None:
-        """Every environment's arm gains into the PhysX drive (Isaac Lab's writers: a host-side model write), and the
-        host copies of PhysX's drive gains (N, joints) a restore writes from."""
-        import warp as wp
-
-        robot, joints = self._robot, self._arm_ids[1].tolist()
-        robot.write_joint_stiffness_to_sim_index(stiffness=self._gains("arm_stiffness", None).contiguous(),
-                                                 joint_ids=joints)
-        robot.write_joint_damping_to_sim_index(damping=self._gains("arm_damping", None).contiguous(), joint_ids=joints)
-        self._host = (wp.to_torch(robot.root_view.get_dof_stiffnesses()).clone(),
-                      wp.to_torch(robot.root_view.get_dof_dampings()).clone())
+    def write(self, ids: torch.Tensor) -> None:
+        """The gains nominal x scale of the environments ``ids`` (device) into the simulator: the arm's Newton joint
+        drive (the implicit group's gains read the articulation's buffers), the hand's Newton actuators."""
+        robot, env_ids = self._robot, ids.to(torch.int32)
+        robot.write_joint_stiffness_to_sim_index(stiffness=self._gains("arm_stiffness", ids), joint_ids=self._arm_ids,
+                                                 env_ids=env_ids)
+        robot.write_joint_damping_to_sim_index(damping=self._gains("arm_damping", ids), joint_ids=self._arm_ids,
+                                               env_ids=env_ids)
+        # The hand group's gains in its own joint order (its columns of the canonical order replaced).
+        hand, columns = self._hand, self._hand_columns
+        kp, kd = hand.stiffness[ids], hand.damping[ids]
+        kp[:, columns] = self._gains("hand_stiffness", ids)
+        kd[:, columns] = self._gains("hand_damping", ids)
+        hand.write_gains(kp, kd, env_ids=ids)
 
     def __call__(self, env: ManagerBasedEnv, env_ids: torch.Tensor | None, scale_range) -> None:
         self._bind()
-        self.nominal ={name: tensor[:, columns].clone() for name, (tensor, columns) in self._targets.items()}
+        arm, hand = self._arm, self._hand
+        self.nominal = {"arm_stiffness": arm.stiffness[:, self._arm_columns].clone(),
+                        "arm_damping": arm.damping[:, self._arm_columns].clone(),
+                        "hand_stiffness": hand.stiffness[:, self._hand_columns].clone(),
+                        "hand_damping": hand.damping[:, self._hand_columns].clone()}
         low, high = self.range
         for name in GAINS:
             self.scales[name].copy_(low + (high - low) * torch.rand_like(self.nominal[name]))
-        self.apply()
-        self.write_arm_drive()
+        self.write(torch.arange(env.num_envs, device=env.device))
         self.drawn = True
-
-    def restore_device(self, ids: torch.Tensor) -> torch.Tensor:
-        """The restored environments' gains from their factors (the records are set) into the device-side gains; the
-        (len(ids), 14) arm stiffness and damping for the PhysX write."""
-        self.apply(ids)
-        return torch.cat([self._gains(name, ids) for name in ARM_GAINS], -1)
-
-    def restore_host(self, ids: torch.Tensor, values: torch.Tensor) -> None:
-        """The restored environments' arm gains into the PhysX drive (host ids and values)."""
-        import warp as wp
-
-        rows, joints = ids[:, None], self._arm_ids[1][None, :]
-        width = joints.shape[1]
-        stiffness, damping = self._host
-        stiffness[rows, joints] = values[:, :width]
-        damping[rows, joints] = values[:, width:]
-        indices = wp.from_torch(ids.to(torch.int32), dtype=wp.int32)
-        view = self._robot.root_view
-        view.set_dof_stiffnesses(wp.from_torch(stiffness, dtype=wp.float32), indices=indices)
-        view.set_dof_dampings(wp.from_torch(damping, dtype=wp.float32), indices=indices)
 
     def restore_nominal(self, env: ManagerBasedEnv) -> None:
         """Back to the nominal gains in every environment (playback)."""
@@ -157,8 +113,7 @@ class PDGainRandomization(ManagerTermBase):
             return
         for name in GAINS:
             self.scales[name].fill_(1.0)
-        self.apply()
-        self.write_arm_drive()
+        self.write(torch.arange(env.num_envs, device=env.device))
 
 
 def pd_gain_event(scale_range=TRAINING_GAIN_SCALE_RANGE):
@@ -175,7 +130,8 @@ def pd_gain_contract(env_cfg) -> dict | None:
     return {"gains": list(GAINS), "scale_range": [float(v) for v in event.params["scale_range"]],
             "distribution": "uniform_independent_per_joint", "schedule": "per_env_startup",
             "continuation_restore": "the_stored_episodes_factors_for_the_restored_episode_then_the_environments_own",
-            "arm": "physx_implicit_drive_stiffness_and_damping", "hand": "explicit_ideal_pd_kp_and_kd",
+            "arm": "newton_mujoco_position_actuator_stiffness_and_damping",
+            "hand": "newton_explicit_pd_actuator_kp_and_kd",
             "controller_side": "nominal", "critic_context": None, "playback": "nominal"}
 
 

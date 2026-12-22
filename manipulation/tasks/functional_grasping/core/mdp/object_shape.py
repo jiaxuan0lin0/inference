@@ -74,7 +74,8 @@ def policy_shape_table(env: ManagerBasedEnv) -> PolicyShapeTable:
 
 
 class ObjectShapeObservation(ManagerTermBase):
-    """The frozen global code and standardized size of every environment's object (constant over the run)."""
+    """The frozen global code and standardized size of every environment's current object (the catalog's live index:
+    a reset's object swap changes it)."""
 
     NORMALIZATION = OBJECT_SHAPE_NORMALIZATION
     COLUMNS = OBJECT_SHAPE_COLUMNS
@@ -85,11 +86,15 @@ class ObjectShapeObservation(ManagerTermBase):
         if table.columns != OBJECT_SHAPE_COLUMNS:
             raise ValueError(f"The shape table {env.cfg.shape_table_path} gives {table.global_input_dim} columns; the "
                              f"object_shape input has {len(OBJECT_SHAPE_COLUMNS)}.")
-        # Each environment's object's row by its configured slot.
-        self._inputs = table.global_inputs[object_catalog(env).global_env_object_index.to(table.global_inputs.device)]
+        # Each environment's object's row by its configured slot, gathered at every call into one buffer (one launch).
+        self._table = table.global_inputs
+        self._slots = object_catalog(env).global_env_object_index
+        if self._slots.device != self._table.device:
+            raise ValueError("The shape table and the object catalog must be on one device.")
+        self._inputs = self._table.index_select(0, self._slots)
 
     def __call__(self, env: ManagerBasedEnv) -> torch.Tensor:
-        return self._inputs
+        return torch.index_select(self._table, 0, self._slots, out=self._inputs)
 
 
 @configclass

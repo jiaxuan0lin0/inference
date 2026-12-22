@@ -20,7 +20,7 @@ derive_arm_starts.target_orientations(every_settled_pose=True) - at dh = 0, so t
 or orientations the arm start table keeps: a reset looks it up by its drawn cell's bank index
 (``ArmGraspHeightTable.lookup``) and adds dh, for grasp, start and hover cells alike. Generator:
 scripts/functional_grasping/adjustontable/derive_arm_grasp_heights.py (CPU, float64, seconds); the assembled table is a
-derived input of the target set next to the arm start table (derived/arm_grasp_heights.npz and its header).
+derived input of the target set next to the arm start table (derived/arm_grasp_height_columns.npz and its header).
 """
 
 from __future__ import annotations
@@ -34,7 +34,10 @@ import torch
 
 from .arm_starts import ARM_CELL_TABLE_TOP_M, _wxyz_matrix, require_placement
 
-ARM_GRASP_HEIGHT_KIND = "derived_input/arm_grasp_height_table"
+# The table file: the targets' rows contiguous in one uncompressed .npz (write_arm_grasp_height_table), read in place.
+ARM_GRASP_HEIGHT_KIND = "derived_input/arm_grasp_height_columns"
+ARM_GRASP_HEIGHT_LAYOUT = "per_target_contiguous_rows"
+HEIGHT_MEMBERS = frozenset({"metadata", "target_ids", "row_first", "link8_height_m", "raise_m"})
 ARM_GRASP_HEIGHT_SCHEMA = "fr3_arm_grasp_height_table"
 # v2 (11-20): z_grasp = max(z_ref, z_legal) (table_clearing_raise).
 # v3 (12-01, review round 3): the rows a self-stable zero-lift near cell keeps at z_ref only where the running adapter
@@ -119,14 +122,37 @@ def generation_parameters() -> dict:
 
 def write_arm_grasp_height_table(path: str | Path, heights: dict[int, np.ndarray], raised: dict[int, np.ndarray],
                                  metadata: dict) -> None:
-    """Per target its rows' z_grasp (``t<id>_link8_height_m``) and the raise in it (``t<id>_raise_m``, 0: z_ref)."""
-    arrays = {f"t{int(target)}_link8_height_m": np.asarray(value, dtype=np.float32)
-              for target, value in sorted(heights.items())}
-    arrays.update({f"t{int(target)}_raise_m": np.asarray(value, dtype=np.float32)
-                   for target, value in sorted(raised.items())})
-    payload = {**metadata, **generation_parameters(), "target_ids": sorted(int(t) for t in heights)}
-    with open(path, "wb") as handle:
-        np.savez_compressed(handle, metadata=np.array(json.dumps(payload)), **arrays)
+    """The table file (ARM_GRASP_HEIGHT_LAYOUT, one uncompressed .npz, stored_arrays.py): ``target_ids`` (T,) int64
+    ascending, ``row_first`` (T + 1,) int64 (target k's rows row_first[k] .. row_first[k + 1] - 1), per row its z_grasp
+    (``link8_height_m``) and the raise in it (``raise_m``, 0: z_ref), float32, and ``metadata``."""
+    from ..targets.stored_arrays import write_stored_npz
+
+    targets = sorted(int(t) for t in heights)
+    if not targets or sorted(int(t) for t in raised) != targets:
+        raise ValueError("The grasp-height table needs the heights and raises of the same targets.")
+    link8 = [np.asarray(heights[t], dtype=np.float32).reshape(-1) for t in targets]
+    raise_m = [np.asarray(raised[t], dtype=np.float32).reshape(-1) for t in targets]
+    if any(len(a) != len(b) for a, b in zip(link8, raise_m)):
+        raise ValueError("Every target's raises need one value per height row.")
+    payload = {**metadata, **generation_parameters(), "layout": ARM_GRASP_HEIGHT_LAYOUT, "target_ids": targets}
+    write_stored_npz(path, {"metadata": np.array(json.dumps(payload)),
+                            "target_ids": np.asarray(targets, dtype=np.int64),
+                            "row_first": np.concatenate(([0], np.cumsum([len(r) for r in link8]))).astype(np.int64),
+                            "link8_height_m": np.concatenate(link8), "raise_m": np.concatenate(raise_m)})
+
+
+def read_rows(path: str | Path) -> tuple[dict, dict[int, tuple[np.ndarray, np.ndarray]]]:
+    """(metadata, per target id its rows' (link8_height_m, raise_m)) of a table file - the tools' per-target view."""
+    from ..targets.stored_arrays import map_stored_npz
+
+    members = map_stored_npz(path)
+    metadata = json.loads(str(members["metadata"])) if "metadata" in members else {}
+    if metadata.get("layout") != ARM_GRASP_HEIGHT_LAYOUT or set(members) != HEIGHT_MEMBERS:
+        raise ValueError(f"The grasp-height table {path} is not of the layout {ARM_GRASP_HEIGHT_LAYOUT}.")
+    first = np.asarray(members["row_first"])
+    return metadata, {int(t): (np.array(members["link8_height_m"][first[k]:first[k + 1]]),
+                               np.array(members["raise_m"][first[k]:first[k + 1]]))
+                      for k, t in enumerate(np.asarray(members["target_ids"]).tolist())}
 
 
 class ArmGraspHeightTable:
@@ -136,24 +162,47 @@ class ArmGraspHeightTable:
     def __init__(self, path, target_ids: Sequence[int], device, *, target_set: str, arm_start_table_path,
                  settled_pose_bank_path) -> None:
         """The table must have been derived from the arm start table and the settled-pose bank the run loads (their
-        file sha256s, recorded at derivation; Codex r11: a rebound stale table changed a lift goal by 39.8 mm)."""
-        from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_assembled
+        file sha256s, recorded at derivation; Codex r11: a rebound stale table changed a lift goal by 39.8 mm): the arm
+        start table's from its header (ARM_START_COLUMNS_KIND: the digest is the file's sha256, checked offline), the
+        small bank's hashed. Only the targets' rows are read (the table mapped)."""
+        from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_bound
+        from manipulation.tasks.functional_grasping.core.targets.stored_arrays import map_stored_npz
         from manipulation.tasks.functional_grasping.core.targets.target_set import sha256_file
 
-        read_assembled(path, ARM_GRASP_HEIGHT_KIND, target_set=target_set)
-        with np.load(path, allow_pickle=False) as data:
-            self.metadata = json.loads(str(data["metadata"]))
-            require_placement(self.metadata, path, keys=("base_position_m", "table_top_m"))
-            for name, source in (("arm_start_table_sha256", arm_start_table_path),
-                                 ("settled_pose_bank_sha256", settled_pose_bank_path)):
-                if self.metadata.get(name) != sha256_file(source):
-                    raise ValueError(f"The grasp-height table {path} was derived from another {name[:-7]} than "
-                                     f"{source} (recorded {self.metadata.get(name)}); regenerate it "
-                                     f"(derive_arm_grasp_heights.py).")
-            self.sha256 = sha256_file(path)
-            rows = [np.asarray(data[f"t{int(target)}_link8_height_m"], dtype=np.float32) for target in target_ids]
-        self.slot_first = torch.tensor(np.cumsum([0] + [len(r) for r in rows[:-1]]), dtype=torch.long, device=device)
-        self.height_m = torch.tensor(np.concatenate(rows), dtype=torch.float32, device=device)
+        from .arm_starts import ARM_START_COLUMNS_KIND
+
+        self.sha256 = read_bound(path, ARM_GRASP_HEIGHT_KIND, target_set=target_set).digest
+        members = map_stored_npz(path)
+        self.metadata = json.loads(str(members["metadata"])) if "metadata" in members else {}
+        if self.metadata.get("layout") != ARM_GRASP_HEIGHT_LAYOUT or set(members) != HEIGHT_MEMBERS:
+            raise ValueError(f"The grasp-height table {path} is not of the layout {ARM_GRASP_HEIGHT_LAYOUT} (regenerate "
+                             f"it: derive_arm_grasp_heights.py).")
+        require_placement(self.metadata, path, keys=("base_position_m", "table_top_m"))
+        recorded = {"arm_start_table_sha256": read_bound(arm_start_table_path, ARM_START_COLUMNS_KIND,
+                                                         target_set=target_set).digest,
+                    "settled_pose_bank_sha256": sha256_file(settled_pose_bank_path)}
+        for name, source in (("arm_start_table_sha256", arm_start_table_path),
+                             ("settled_pose_bank_sha256", settled_pose_bank_path)):
+            if self.metadata.get(name) != recorded[name]:
+                raise ValueError(f"The grasp-height table {path} was derived from another {name[:-7]} than "
+                                 f"{source} (recorded {self.metadata.get(name)}); regenerate it "
+                                 f"(derive_arm_grasp_heights.py).")
+        ids, first = np.asarray(members["target_ids"]), np.asarray(members["row_first"])
+        heights = members["link8_height_m"]
+        if (ids.dtype != np.int64 or ids.ndim != 1 or not len(ids) or (np.diff(ids) <= 0).any()
+                or first.dtype != np.int64 or first.shape != (len(ids) + 1,) or first[0] != 0
+                or (np.diff(first) < 0).any() or first[-1] != len(heights) or heights.dtype != np.float32
+                or heights.shape != members["raise_m"].shape or heights.ndim != 1):
+            raise ValueError(f"The grasp-height table {path} stores inconsistent target or row columns.")
+        wanted = np.asarray([int(t) for t in target_ids], dtype=np.int64)
+        index = np.searchsorted(ids, wanted).clip(0, len(ids) - 1)
+        if (ids[index] != wanted).any():
+            raise ValueError(f"The grasp-height table {path} has no rows of targets "
+                             f"{wanted[ids[index] != wanted][:8].tolist()}.")
+        count = first[index + 1] - first[index]
+        rows = np.repeat(first[index] - (np.cumsum(count) - count), count) + np.arange(int(count.sum()))
+        self.slot_first = torch.tensor(np.cumsum(count) - count, dtype=torch.long, device=device)
+        self.height_m = torch.tensor(np.asarray(heights[rows]), dtype=torch.float32, device=device)
 
     def lookup(self, slots: torch.Tensor, bank_index: torch.Tensor) -> torch.Tensor:
         """(n,) link8's height above the base at dh = 0 for the target slots ``slots`` and the drawn orientations' bank
@@ -161,6 +210,7 @@ class ArmGraspHeightTable:
         return self.height_m[self.slot_first[slots] + bank_index + 1]
 
 
-__all__ = ["ARM_GRASP_HEIGHT_KIND", "ARM_GRASP_HEIGHT_SCHEMA", "ARM_GRASP_HEIGHT_VERSION", "ArmGraspHeightTable",
-           "ROW_ORDER", "generation_parameters", "grasp_link8_heights", "table_clearing_raise",
+__all__ = ["ARM_GRASP_HEIGHT_KIND", "ARM_GRASP_HEIGHT_LAYOUT", "ARM_GRASP_HEIGHT_SCHEMA", "ARM_GRASP_HEIGHT_VERSION",
+           "ArmGraspHeightTable", "HEIGHT_MEMBERS",
+           "ROW_ORDER", "generation_parameters", "grasp_link8_heights", "read_rows", "table_clearing_raise",
            "write_arm_grasp_height_table"]

@@ -134,12 +134,12 @@ import statistics
 from contextlib import redirect_stdout
 import torch
 from rsl_rl.utils.logger import Logger
-from ...core.rl.episode_metrics import divert_target_metrics, episode_means, write_scalar_metrics
+from ...core.rl.episode_metrics import divert_target_metrics, episode_means, expand_tables, write_scalar_metrics
 
 def log_console(logger, it, start_it, total_it, collect_time, learn_time, loss_dict, learning_rate, action_std, rnd_weight, width, pad, print_minimal=False) -> None:
     """The place search: the writer receives every metric under its original name (upstream's log, its console
         report discarded); the console prints training_metrics.format_place_console's block."""
-    metrics = episode_means(logger)
+    metrics = expand_tables(episode_means(logger))
     # Upstream Logger loops over individual metrics, uploads each scalar and
     # immediately reads it back. Write already-reduced host scalars directly.
     write_scalar_metrics(logger, metrics, it)

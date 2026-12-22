@@ -87,11 +87,11 @@ The event (advance_reference; once per control step at its boundary; ladder_kern
    confirms the row;
 4. the payment u: a hold completion pays the units of the rows from h + 1 to k* (flat; passed together or the deepest),
    except A0 held from the start (none) and B0 passed by a deeper B row (none: implied); anchored rows pay nothing.
-   Every table row 0.5 (7.5), the final hold 50 / 15, every lift row 1 (once), row 12 STRICT_ROW_TOTAL. Since 12-07
-   (the user: "每个门槛处都可以这样做") every such total is spread over its row's hold steps best-so-far
-   (LadderState.pay_holds): each boundary at which a row's own count (a lift row's or 12's cumulative count) reaches
-   a new episode best pays total / hold steps per new step, the confirmation pays the rest; the record (step 4's units)
-   keeps the confirmation payments for the logs; the reward ``ladder_milestone`` pays 15 u;
+   Every A row 0.5 (7.5), every B row 1 (15), the final hold 100 / 15, every lift row 1 (once), row 12
+   STRICT_ROW_TOTAL. Since 12-07 (the user: "每个门槛处都可以这样做") every such total is spread over its row's hold steps
+   best-so-far (LadderState.pay_holds): each boundary at which a row's own count (a lift row's or 12's cumulative
+   count) reaches a new episode best pays total / hold steps per new step, the confirmation pays the rest; the record
+   (step 4's units) keeps the confirmation payments for the logs; the reward ``ladder_milestone`` pays 15 u;
 5. entering row 11 restarts the success-hold clock. Until 12-11 entering a lift row restarted its window's run and a
    put-back (lift.py) returned the episode to row 11; h now never decreases within an episode.
 
@@ -224,13 +224,12 @@ EPISODE_METRIC_FIELDS = ("ladder_start_h0", "ladder_highest_row", "ladder_paid_r
 # tick without the row's contact gate (the hand's load at a ``loaded`` row, reference S2 at a ``contact`` row, the
 # thumb pad and another pad at a ``thumb_pads`` row), else
 # the geometry out of the row's limits - and is censored where
-# its episode ends with the count running (a time-out step, a failure step). The training lanes only (the smoothness
-# lanes, core/rl/smoothness_lanes.py, are no episode metric).
+# its episode ends with the count running (a time-out step, a failure step).
 ATTEMPT_FIELDS = ("started", "completed", "broken_other", "broken_contact", "broken_geometry", "censored_time_out",
                   "censored_failure")
 # The lift rows' counting per row (LadderState.lift_holds, the rows 11 ... 11.8 and 12; the user 12-11): the boundaries
 # that judged the row's interval (the lift active, no failure), the qualifying ones (the count's gains), the passes and
-# the passes whose 12 qualifying intervals were not consecutive (a break in between). The training lanes only.
+# the passes whose 12 qualifying intervals were not consecutive (a break in between).
 LIFT_HOLD_FIELDS = ("intervals", "qualified", "passed", "passed_with_break")
 # The contact memory's coupling log per boundary on the coupled rows (LadderState.coupling; plan C 5.2): the q
 # gains and losses since the previous boundary and the rows paid at the gain and the loss boundaries (until 11-27 also
@@ -267,10 +266,13 @@ DEPTH_ROWS = 9
 # The guidance window (LadderLayout.guidance_window_end_row; the user 11-28, restoring 11-27's whole on-table phase):
 # the live depth and the approach excess guide from the episode start through the final-hold row, judged at the
 # step-start row - until the first lift row is reached, the confirming boundary included.
-# The payments per row in units of ROW_PAYMENT (15; the user 11-29 / 11-30): every table row 7.5 (A0 .. A10, B0 .. B9),
-# the final hold 50, the lift rows 15 each (11 ... 11.8); the strict row 12 its spread STRICT_ROW_TOTAL (no unit).
-TABLE_ROW_UNITS = 0.5
-FINAL_HOLD_UNITS = 50.0 / 15.0
+# The payments per row in units of ROW_PAYMENT (15; the user 11-29 / 11-30): the A rows 7.5 each (A0 .. A10), the B rows
+# 15 each (B0 .. B9), the final hold 100, the lift rows 15 each (11 ... 11.8); the strict row 12 its spread
+# STRICT_ROW_TOTAL (no unit). 12-21 (the user): the table B phase doubled - B0 .. B9 7.5 -> 15, the final hold
+# 50 -> 100 - with the B-phase guidance rates (best_progress.QUANTITIES); until then every table row 7.5.
+A_ROW_UNITS = 0.5
+B_ROW_UNITS = 1.0
+FINAL_HOLD_UNITS = 100.0 / 15.0
 LIFT_ROW_UNITS = 1.0
 # The switch's hold: one success hold of 0.2 s like every other row (the user 11-30: "参考可达也要有0.2s").
 REACH_HOLD_MULTIPLE = 1
@@ -301,7 +303,7 @@ class LadderRow:
         contact: A hold row's interval needs reference S2 at every tick (interval_contact): B0 and the final-hold row.
         thumb_pads: A hold row's interval needs the thumb's distal pad and at least one other finger's distal pad loaded
             at every tick (interval_pads: each elastomer pad's accepted object load at the possession threshold,
-            core/sensing/palmar_contacts.PalmarContactTracker.pad_contacts): A0 (the user 11-30).
+            core/sensing/contact_sensing.ContactSensing.pad_contacts): A0 (the user 11-30).
         node: A finger row: the best-so-far finger quantities open here on the layout's finger rows (best_progress.py).
         shape: The same finger part (the layout sets it with node).
         coupled: The palm and finger payments carry the contact memory's factor 0.1 + 0.9 q (best_progress.py).
@@ -318,8 +320,8 @@ class LadderRow:
         pad_way_m: The pads' worst way limit [m].
         pad_angle_rad: The pads' worst link angle limit [rad].
         depth_m: The D* limit [m] (the s = 0 reference 0.20 m where the row does not judge it).
-        units: The row's payment in units of ROW_PAYMENT (TABLE_ROW_UNITS, FINAL_HOLD_UNITS, LIFT_ROW_UNITS; 0 at the
-            strict row, paid by its spread).
+        units: The row's payment in units of ROW_PAYMENT (A_ROW_UNITS, B_ROW_UNITS, FINAL_HOLD_UNITS, LIFT_ROW_UNITS;
+            0 at the strict row, paid by its spread).
         hold_multiple: The row's hold in success holds (0.2 s each; REACH_HOLD_MULTIPLE at the switch, else 1).
         window_position_m / window_rotation_rad / window_height_m: The lift window's palm band [m, rad] and height
             tolerance |z_obj - T| [m] (airborne_band of the lift row's alpha; the final band and STRICT_HEIGHT_BAND_M at
@@ -627,7 +629,7 @@ class LadderLayout:
                 "hold_intervals": "success_hold_s_in_control_steps",
                 "row_payment": ROW_PAYMENT,
                 "payment_units": {"passed_with_a_deeper_row": "the_rows_units", "deepest": "the_rows_units",
-                                  "anchored_or_held_from_the_start": 0.0, "table_row": TABLE_ROW_UNITS,
+                                  "anchored_or_held_from_the_start": 0.0, "a_row": A_ROW_UNITS, "b_row": B_ROW_UNITS,
                                   "final_hold": FINAL_HOLD_UNITS,
                                   "lift": LIFT_ROW_UNITS, "strict": 0.0,
                                   "strict_spread": {"total": STRICT_ROW_TOTAL, "over": "the_hold_intervals",
@@ -713,7 +715,7 @@ def ladder_layout(name: str, bounds) -> LadderLayout:
     free_palm, free_pads, free_depth = palm(0.0), pads(0.0), _band(DEPTH_FINAL_M, ref_p, 0.0)
     off = dict(completion_contact=False, contact_required=False, lift_active=False, lift_strict=False, kept=False)
 
-    def row(name_, kind, palm_s, pad_s, depth, *, loaded=False, contact=False, thumb_pads=False, reachable=False,
+    def row(name_, kind, palm_s, pad_s, depth, *, units, loaded=False, contact=False, thumb_pads=False, reachable=False,
             fingers=False, coupled=False, recall=False, hold_multiple=1):
         position, rotation = free_palm if palm_s is None else palm(palm_s)
         way, angle = free_pads if pad_s is None else pads(pad_s)
@@ -727,7 +729,7 @@ def ladder_layout(name: str, bounds) -> LadderLayout:
                          level=float(level), window_position_m=final_palm[0],
                          window_rotation_rad=final_palm[1], window_height_m=STRICT_HEIGHT_BAND_M,
                          window_pad_way_m=final_pads[0], window_pad_angle_rad=final_pads[1],
-                         units=TABLE_ROW_UNITS, hold_multiple=hold_multiple, **off)
+                         units=units, hold_multiple=hold_multiple, **off)
 
     final_palm, final_pads = palm(10.0), pads(10.0)
 
@@ -751,13 +753,14 @@ def ladder_layout(name: str, bounds) -> LadderLayout:
                          window_height_m=window[2], window_pad_way_m=pad_window[0],
                          window_pad_angle_rad=pad_window[1], units=units, hold_multiple=1)
 
-    rows = [row("A0", "contact_hold", None, None, None, thumb_pads=True)]
-    rows += [row(f"A{j}", "depth_hold", None, None, _band(DEPTH_FINAL_M, ref_p, float(j)))
+    a, b = A_ROW_UNITS, B_ROW_UNITS
+    rows = [row("A0", "contact_hold", None, None, None, units=a, thumb_pads=True)]
+    rows += [row(f"A{j}", "depth_hold", None, None, _band(DEPTH_FINAL_M, ref_p, float(j)), units=a)
              for j in range(1, DEPTH_ROWS + 1)]
-    rows.append(row(f"A{DEPTH_ROWS + 1}", "reach_hold", None, None, REFERENCE_REACH_MARGIN_M, reachable=True,
+    rows.append(row(f"A{DEPTH_ROWS + 1}", "reach_hold", None, None, REFERENCE_REACH_MARGIN_M, units=a, reachable=True,
                     hold_multiple=REACH_HOLD_MULTIPLE))
-    rows.append(row("B0", "contact_hold", None, None, None, contact=True, fingers=True, recall=True))
-    rows += [row(f"B{j}", "geometric_hold", float(j), float(j), None, loaded=True, fingers=True,
+    rows.append(row("B0", "contact_hold", None, None, None, units=b, contact=True, fingers=True, recall=True))
+    rows += [row(f"B{j}", "geometric_hold", float(j), float(j), None, units=b, loaded=True, fingers=True,
                  coupled=True, recall=True) for j in range(1, 10)]
     rows.append(final_row("B10", "final_hold", 1.0))
     rows += [final_row(lift_name, "lift", FINAL_STAGE_TICK / TICKS_PER_LEVEL, alpha)
@@ -1253,19 +1256,18 @@ def advance_reference(h: torch.Tensor, c: torch.Tensor, confirmed_mask: torch.Te
 
 
 def hold_attempts(h: torch.Tensor, c: torch.Tensor, event: LadderEvent, inputs: LadderStepInputs, table: LadderTable,
-                  hold_steps: int, training: int) -> torch.Tensor:
-    """(K, len(ATTEMPT_FIELDS)) float64, this boundary's hold attempts per hold row over the training lanes (the
-    environments 0 .. ``training`` - 1; ATTEMPT_FIELDS): ``h`` / ``c`` the step-start state, ``event``
-    advance_reference's result. An attempt completes where its row is paid at this boundary."""
+                  hold_steps: int) -> torch.Tensor:
+    """(K, len(ATTEMPT_FIELDS)) float64, this boundary's hold attempts per hold row over every environment
+    (ATTEMPT_FIELDS): ``h`` / ``c`` the step-start state, ``event`` advance_reference's result. An attempt completes
+    where its row is paid at this boundary."""
     K = table.K
     rows = torch.arange(1, K + 1, dtype=h.dtype, device=h.device)
-    lanes = (torch.arange(h.shape[0], device=h.device) < training)[:, None]
     failed, timeout = inputs.failed[:, None], inputs.timeout[:, None]
-    counting, qualified = event.counting & lanes, event.qualified
-    completed = (((event.new_bits[:, None] >> (rows[None] - 1)) & 1) > 0) & (event.deepest > 0)[:, None] & lanes
+    counting, qualified = event.counting, event.qualified
+    completed = (((event.new_bits[:, None] >> (rows[None] - 1)) & 1) > 0) & (event.deepest > 0)[:, None]
     # B0 passed by a deeper B row completes its attempt unpaid (implied; Codex round 7, #5).
     implied = (event.deepest > table.b0_row) & (h < table.b0_row)
-    completed = completed | (implied[:, None] & (rows[None] == table.b0_row) & lanes)
+    completed = completed | (implied[:, None] & (rows[None] == table.b0_row))
     running = counting & ~failed
     # A row paid with a deeper one completes its attempt even where its own interval failed (a non-nested table only).
     broken = running & (c >= 1) & ~qualified & ~completed
@@ -1345,13 +1347,10 @@ class LadderState:
             ended_contact_run_max, ended_geometry_ready, ended_first_paid_finger, ended_first_paid_s2, and the
             boundary's physical S2 at its last tick (ended_last_s2) and whether the memory's S2 run covered the last
             48 ticks (ended_last_s2_full; the b3 diagnostic).
-        training_lanes: int, the training lanes 0 .. training_lanes - 1 (the rest are smoothness lanes,
-            core/rl/smoothness_lanes.py; task_state's ladder step sets it): the logs below count only those, as the
-            episode log's denominators do (Codex PLAN_D code review 1, item 6).
-        attempts: (K, len(ATTEMPT_FIELDS)) float64, the hold attempts of the training lanes since the last drain.
+        attempts: (K, len(ATTEMPT_FIELDS)) float64, the hold attempts of every environment since the last drain.
         lift_holds: (lift rows, len(LIFT_HOLD_FIELDS)) float64, the lift rows' judged intervals, qualifying intervals,
-            passes and passes with a break of the training lanes since the last drain.
-        delta_counts: (K,) float64, the training lanes' boundaries that paid 1 .. K rows, since the last drain.
+            passes and passes with a break since the last drain.
+        delta_counts: (K,) float64, the boundaries that paid 1 .. K rows, since the last drain.
         coupling: (N, len(COUPLING_FIELDS)) float64, each training lane's memory coupling log since the last drain
             (task_state's ladder step adds to it after the row switch's endpoints; the drain sums the environments).
     """
@@ -1416,7 +1415,6 @@ class LadderState:
                                       device=device)
         self.delta_counts = torch.zeros(self.K, dtype=torch.float64, device=device)
         self.coupling = torch.zeros(num_envs, len(COUPLING_FIELDS), dtype=torch.float64, device=device)
-        self.training_lanes = int(num_envs)
         # The control step (env.common_step_counter) whose event was formed: once per step whatever reads it.
         self.last_step: int | None = None
 
@@ -1484,24 +1482,23 @@ class LadderState:
                episode_step: torch.Tensor) -> None:
         """Commit one boundary's event (advance_reference's ``event``; the kernel writes the same): ``target`` (N,) the
         episodes' target ids, ``episode_step`` (N,) their step counter. Writes the state, the attempt and payment-size
-        logs (the training lanes'), the step fields, the first payments, the funnel trackers and the end-of-step
-        snapshot of every environment, then opens the next control interval. The lift rows' counting log (lift_holds)
-        counts the training lanes' judged lift intervals by the step-start row. The payment-size log and the
-        first-payment times count the rows paid for the first time."""
+        logs, the step fields, the first payments, the funnel trackers and the end-of-step snapshot of every
+        environment, then opens the next control interval. The lift rows' counting log (lift_holds) counts the judged
+        lift intervals by the step-start row. The payment-size log and the first-payment times count the rows paid for
+        the first time."""
         delta_paid = event.delta_paid
-        lanes = torch.arange(delta_paid.shape[0], device=delta_paid.device) < self.training_lanes
-        self.attempts += hold_attempts(self.h, self.c, event, inputs, table, self.hold_steps, self.training_lanes)
+        self.attempts += hold_attempts(self.h, self.c, event, inputs, table, self.hold_steps)
         rows = torch.arange(1, self.K + 1, dtype=torch.long, device=self.h.device)
         lift_rows = self.lift_holds.shape[0]
         lift_index = (self.h - (table.lift_row - 1)).clamp(0, lift_rows - 1)
         lift_values = torch.stack((event.lift_counted, event.lift_credit, event.lift_pass,
-                                   event.lift_pass & ~event.lift_contiguous), -1) & lanes[:, None]
+                                   event.lift_pass & ~event.lift_contiguous), -1)
         self.lift_holds.index_add_(0, lift_index, lift_values.to(torch.float64))
         # The rows paid for the first time.
         fresh = (((event.new_bits & ~self.paid_mask)[:, None] >> (rows[None] - 1)) & 1) > 0
         fresh_count = fresh.sum(-1)
         self.delta_counts.index_add_(0, (fresh_count - 1).clamp(0, self.K - 1),
-                                     ((fresh_count > 0) & lanes).to(torch.float64))
+                                     (fresh_count > 0).to(torch.float64))
         self.reach_step.copy_(torch.where(fresh, episode_step.to(self.reach_step.dtype)[:, None], self.reach_step))
         running = ~inputs.failed
         # The funnel (R1): the hand loaded at some tick, the run of clear supported intervals meeting A0's condition
@@ -1673,33 +1670,38 @@ class LadderEpisodeLog:
                  "LadderMemory/loss_paid_rows"]
         self.tags = tuple(tags)
 
-    def add(self, ids: torch.Tensor) -> None:
-        """The ended episodes of the environments ``ids`` (the state's snapshot); no host synchronization."""
+    def add(self, ids: torch.Tensor, weight: torch.Tensor | None = None) -> None:
+        """The ended episodes of the environments ``ids`` (the state's snapshot); ``weight`` (len(ids),) float64 1 for a
+        counted episode, 0 for one the solver fault ended (None: all counted) - it weights every sum and count, and a
+        call without a counted episode adds nothing; no host synchronization."""
         state = self.state
         K = state.K
         h, h0 = state.ended_h[ids], state.ended_h0[ids]
-        paid_mask, paid = state.ended_paid_mask[ids], state.ended_paid[ids].to(torch.float64)
-        final = state.ended_final[ids].to(torch.float64)
+        episodes = (torch.ones(len(h), dtype=torch.float64, device=h.device) if weight is None
+                    else weight.to(device=h.device, dtype=torch.float64))
+        w = episodes[:, None]
+        paid_mask, paid = state.ended_paid_mask[ids], state.ended_paid[ids].to(torch.float64) * episodes
+        final = state.ended_final[ids].to(torch.float64) * episodes
         source = state.ended_source[ids]
         rows = torch.arange(1, K + 1, dtype=h.dtype, device=h.device)
-        reached = (h[:, None] >= rows[None]).to(torch.float64)
+        reached = (h[:, None] >= rows[None]).to(torch.float64) * w
         earned = (((paid_mask[:, None] >> (rows[None] - 1)) & 1) > 0)
-        time_s = torch.where(earned, state.ended_reach_step[ids].to(torch.float64) * self.step_dt, 0.0)
-        episodes = torch.ones(len(h), dtype=torch.float64, device=h.device)
+        time_s = torch.where(earned, state.ended_reach_step[ids].to(torch.float64) * self.step_dt, 0.0) * w
+        earned_count = (earned.to(torch.float64) * w).sum(0)
         total = episodes.sum()
-        per_row = torch.stack((reached.sum(0), earned.sum(0).to(torch.float64), time_s.sum(0)), -1).flatten()
-        row_counts = torch.stack((total.expand(K), total.expand(K), earned.sum(0).to(torch.float64)), -1).flatten()
-        zero = (h == 0).to(torch.float64)
-        means = torch.stack((h0.sum().to(torch.float64), h.sum().to(torch.float64), paid.sum(), final.sum(),
-                             zero.sum()))
+        per_row = torch.stack((reached.sum(0), earned_count, time_s.sum(0)), -1).flatten()
+        row_counts = torch.stack((total.expand(K), total.expand(K), earned_count), -1).flatten()
+        zero = (h == 0).to(torch.float64) * episodes
+        means = torch.stack(((h0.to(torch.float64) * episodes).sum(), (h.to(torch.float64) * episodes).sum(),
+                             paid.sum(), final.sum(), zero.sum()))
         kinds = torch.arange(len(START_SOURCE_NAMES), dtype=source.dtype, device=source.device)
-        of_source = (source[:, None] == kinds[None]).to(torch.float64)
+        of_source = (source[:, None] == kinds[None]).to(torch.float64) * w
         per_source = torch.stack((of_source.sum(0), (of_source * h.to(torch.float64)[:, None]).sum(0),
                                   (of_source * paid[:, None]).sum(0), (of_source * final[:, None]).sum(0)),
                                  -1).flatten()
         source_counts = torch.stack((total.expand(len(kinds)), of_source.sum(0), of_source.sum(0), of_source.sum(0)),
                                     -1).flatten()
-        milestones = (h[:, None] >= self._milestone_rows[None]).to(torch.float64).sum(0)
+        milestones = ((h[:, None] >= self._milestone_rows[None]).to(torch.float64) * w).sum(0)
         row0 = (h >= 1).to(torch.float64)
         seen = state.ended_loaded_seen[ids].to(torch.float64)
         longest = state.ended_contact_run_max[ids].to(torch.float64) * self.step_dt
@@ -1709,7 +1711,7 @@ class LadderEpisodeLog:
         values = torch.stack((episodes, seen, longest, row0, ready, timeout, failed, final * row0), -1)
         funnel = (of_source[:, :, None] * values[:, None, :]).sum(0)
         counts = of_source.sum(0)[:, None].expand(-1, len(self.FUNNEL_TAGS)).clone()
-        counts[:, 0] = 1.0
+        counts[:, 0] = (total > 0).to(torch.float64)
         counts[:, -1] = (of_source * row0[:, None]).sum(0)
         # The diagnostics (b1, b3): per source [sum, count] of each share.
         finger = state.ended_first_paid_finger[ids]
@@ -1723,7 +1725,7 @@ class LadderEpisodeLog:
                              coupled_timeout.to(torch.float64)), -1)
         diagnostic = (of_source[:, :, None] * shares[:, None, :]).sum(0)
         diagnostic_counts = (of_source[:, :, None] * bases[:, None, :]).sum(0)
-        finals = torch.stack((final.sum(), state.ended_final_contiguous[ids].to(torch.float64).sum()))
+        finals = torch.stack((final.sum(), (state.ended_final_contiguous[ids].to(torch.float64) * episodes).sum()))
         self.sums += torch.cat((per_row, means, per_source, milestones, funnel.flatten(), diagnostic.flatten(), finals))
         self.counts += torch.cat((row_counts, total.expand(len(means)), source_counts, total.expand(len(milestones)),
                                   counts.flatten(), diagnostic_counts.flatten(), total.expand(len(finals))))
@@ -1780,8 +1782,9 @@ __all__ = [
     "REACH_HOLD_MULTIPLE", "REFERENCE_REACH_MARGIN_M",
     "DEPTH_FINAL_M", "DEPTH_ROWS", "HOLDING_PALM_BAND", "PHASE_A_KINDS", "PHASE_B_KINDS", "RESTING_ALLOWANCE_M",
     "SEQUENTIAL_HOLD_KINDS", "ROW_KINDS",
-    "ROW_PAYMENT", "START_SOURCE_NAMES", "START_SOURCE_NATIVE_HOVER", "START_SOURCE_NATIVE_NEAR", "START_SOURCE_POOL",
-    "TABLE_ROW_UNITS", "TICKS_PER_LEVEL", "WINDOW_KINDS", "advance_reference", "anchors", "counting_set", "start_top",
+    "A_ROW_UNITS", "B_ROW_UNITS", "ROW_PAYMENT", "START_SOURCE_NAMES", "START_SOURCE_NATIVE_HOVER",
+    "START_SOURCE_NATIVE_NEAR", "START_SOURCE_POOL",
+    "TICKS_PER_LEVEL", "WINDOW_KINDS", "advance_reference", "anchors", "counting_set", "start_top",
     "depth_widths", "final_qualified", "hold_attempts", "holding_palm_band", "interval_qualifies", "ladder_layout",
     "popcount", "progress_tables", "progress_widths", "reach_criterion",
     "row_bits", "within_row", "within_rows",

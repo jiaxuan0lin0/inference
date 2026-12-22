@@ -4,7 +4,6 @@ import torch
 
 from manipulation.robots import SHARPA_JOINT_NAMES
 from manipulation.tasks.functional_grasping.core.scene.scene_cfg import HAND_OBJECT_TABLE_CONTACT_SENSOR_NAMES
-from manipulation.tasks.functional_grasping.core.sensing.partner_forces import contact_partner_force_magnitudes
 
 """Per hand joint: does an object (or the table) need this joint's force? Simulation truth.
 
@@ -51,11 +50,4 @@ def joint_distal_incidence(sensor_names=HAND_OBJECT_TABLE_CONTACT_SENSOR_NAMES,
     return out
 
 
-def distal_contact_load(env, sensor_names, incidence: torch.Tensor) -> torch.Tensor:
-    """(N, J): per joint the Object + Table normal force [N] summed over the sensed bodies distal to it (the sensors'
-    latest data; ``incidence`` from :func:`joint_distal_incidence` of the same sensors)."""
-    forces = contact_partner_force_magnitudes(env, tuple(sensor_names)).sum(dim=-1)   # (N, S): Object + Table
-    return forces @ incidence.T
-
-
-__all__ = ['JOINT_DISTAL_BODIES', 'distal_contact_load', 'joint_distal_incidence']
+__all__ = ['JOINT_DISTAL_BODIES', 'joint_distal_incidence']

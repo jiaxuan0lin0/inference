@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from enum import IntEnum
 from types import SimpleNamespace
 import torch
-from manipulation.tensor_rows import fill_rows, row_index
+from manipulation.tensor_rows import row_index
 from manipulation.tasks.functional_grasping.core.constants import (
     POSE_REFERENCE_CONTACT_COST_RATE,
 )
@@ -70,6 +70,8 @@ def staged_pose_reference_cost_rate(
 
 class TouchLifecycle:
     _kernel = None
+    # The reset's row fills in one launch (core/kernels/row_fills.py), built on first use.
+    _fixed_row_fills = None
     USES_REFERENCE_POSE_REWARDS: ClassVar[bool] = True
 
     def __init__(
@@ -213,46 +215,37 @@ class TouchLifecycle:
         self.prelift_latched = torch.zeros(num_envs, dtype=torch.bool, device=device)
         self.drop_latched = torch.zeros(num_envs, dtype=torch.bool, device=device)
 
+    def reset_rows(self) -> list:
+        """The (buffer, value) row fills of a reset (a subclass extends the list)."""
+        return [
+            (self.grasp_contact_steps, 0), (self.best_grasp_contact_steps, 0), (self.grasp_stable_steps_count, 0),
+            (self.best_grasp_stable_steps, 0), (self.retention_loss_steps, 0), (self.grasp_established, False),
+            (self.contact_ready_latched, False), (self.contact_ready_steps_count, 0),
+            (self.physical_grasp_stable_latched, False), (self.grasp_stable_latched, False),
+            (self.pose_gate_latched, False), (self.object_contact_latched, False),
+            (self.pose_gate_release_counter, 0), (self.phase, int(LifecyclePhase.APPROACH)),
+            (self.thumb_touching, False), (self.other_finger_touching, False), (self.both_groups_touching, False),
+            (self.contact_pose_quality, 1.0), (self.lift_pose_quality, 1.0), (self.pose_within_tolerance, False),
+            (self.terminal_pose_eligible, False), (self.current_lift_score, 0.0),
+            (self.best_thumb_contact_quality, 0.0), (self.best_other_finger_contact_quality, 0.0),
+            (self.best_grasp_confirmation_quality, 0.0), (self.best_contact_ready_quality, 0.0),
+            (self.best_grasp_stable_quality, 0.0), (self.best_lift_quality, 0.0),
+            (self.best_position_approach_quality, 0.0), (self.best_pose_approach_quality, 0.0),
+            (self.cumulative_pose_approach_gain, 0.0), (self.cumulative_pose_reference_cost, 0.0),
+            (self.approach_record_initialized, False), (self.target_pose_eligible, False),
+            (self.prelift_latched, False), (self.drop_latched, False),
+        ]
+
     def reset(
         self, env_ids: Sequence[int] | torch.Tensor | slice | None = None
     ) -> None:
-        ids = row_index(env_ids)
-        fill_rows(self.grasp_contact_steps, ids, 0)
-        fill_rows(self.best_grasp_contact_steps, ids, 0)
-        fill_rows(self.grasp_stable_steps_count, ids, 0)
-        fill_rows(self.best_grasp_stable_steps, ids, 0)
-        fill_rows(self.retention_loss_steps, ids, 0)
-        fill_rows(self.grasp_established, ids, False)
-        fill_rows(self.contact_ready_latched, ids, False)
-        fill_rows(self.contact_ready_steps_count, ids, 0)
-        fill_rows(self.physical_grasp_stable_latched, ids, False)
-        fill_rows(self.grasp_stable_latched, ids, False)
-        fill_rows(self.pose_gate_latched, ids, False)
-        fill_rows(self.object_contact_latched, ids, False)
-        fill_rows(self.pose_gate_release_counter, ids, 0)
-        fill_rows(self.phase, ids, int(LifecyclePhase.APPROACH))
-        fill_rows(self.thumb_touching, ids, False)
-        fill_rows(self.other_finger_touching, ids, False)
-        fill_rows(self.both_groups_touching, ids, False)
-        fill_rows(self.contact_pose_quality, ids, 1.0)
-        fill_rows(self.lift_pose_quality, ids, 1.0)
-        fill_rows(self.pose_within_tolerance, ids, False)
-        fill_rows(self.terminal_pose_eligible, ids, False)
-        fill_rows(self.current_lift_score, ids, 0.0)
-        fill_rows(self.best_thumb_contact_quality, ids, 0.0)
-        fill_rows(self.best_other_finger_contact_quality, ids, 0.0)
-        fill_rows(self.best_grasp_confirmation_quality, ids, 0.0)
-        fill_rows(self.best_contact_ready_quality, ids, 0.0)
-        fill_rows(self.best_grasp_stable_quality, ids, 0.0)
-        fill_rows(self.best_lift_quality, ids, 0.0)
-        fill_rows(self.best_position_approach_quality, ids, 0.0)
-        fill_rows(self.best_pose_approach_quality, ids, 0.0)
-        fill_rows(self.cumulative_pose_approach_gain, ids, 0.0)
-        fill_rows(self.cumulative_pose_reference_cost, ids, 0.0)
-        fill_rows(self.approach_record_initialized, ids, False)
-        fill_rows(self.target_pose_eligible, ids, False)
-        fill_rows(self.prelift_latched, ids, False)
-        fill_rows(self.drop_latched, ids, False)
+        """The reset's row fills (reset_rows) in one launch."""
+        fills = self._fixed_row_fills
+        if fills is None:
+            from manipulation.tasks.functional_grasping.core.kernels.row_fills import RowFills
+
+            fills = self._fixed_row_fills = RowFills(self.grasp_established.device)
+        fills(row_index(env_ids), self.reset_rows())
 
     def enable_kernel(self) -> bool:
         self._kernel = None

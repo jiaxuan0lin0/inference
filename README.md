@@ -184,8 +184,8 @@ Message format: [`inference/zmq_io/protocol.py`](inference/zmq_io/protocol.py). 
 | `inference/zmq_io/` | ZeroMQ protocol, policy server, robot client, operator CLI |
 | `inference/perception/` | OWLv2, SAM3D onboarding, live FoundationPose, pose fusion, mesh alignment, segmentation |
 | `inference/grasp_target/` | grasp target generation |
-| `manipulation/`, `scripts/` | training code, used only by `evalbench/` and the checks against the simulator |
-| `evalbench/` | the MuJoCo test of the policy with the `gt` / `gt_noise` / FoundationPose observation ([`inference/README.md`](inference/README.md)) |
+| `manipulation/`, `scripts/` | training code (not all of it), used only by `evalbench/export.py`, the settings export and the checks against the simulator |
+| `evalbench/` | the MuJoCo test of a checkpoint with the exact or the noisy object pose (`gt` / `gt_noise`), judged by the training's rules ([`inference/README.md`](inference/README.md)) |
 | `assets/` | robot assets (`sharpa_wave` is a submodule); FR3 + Sharpa URDF: `assets/fr3_sharpa/urdf/fr3_sharpa_v3_axialnut.urdf` |
 | `env/` | environment setup and checks |
 | `tests/inference/` | tests |

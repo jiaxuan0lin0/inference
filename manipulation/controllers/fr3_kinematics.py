@@ -10,7 +10,7 @@ manipulation/robots/fr3_sharpa_geometry.py, everything in the FR3 base (link0) f
 
 The table clearance [m] is the smallest of
 - every moving arm collider against the table, exactly (``table_polytopes``: the convex hulls of link1..link7's
-  colliders, assets/fr3_sharpa/fr3_sharpa_collision_hulls.npz, and the adapter's convex pieces,
+  colliders, assets/fr3_sharpa/fr3_sharpa_hifi_newton_collision_hulls.npz, and the adapter's convex pieces,
   fr3_sharpa_geometry.bracket_polytopes_link8): the lowest point of each inside the table footprint above the table top
   (a part hanging past a table edge only has to clear the edge: the minimum over its edges clipped to the footprint and
   the footprint's vertical corner lines inside it), and every vertex above ``outside_floor`` (sweep_v2's rule behind /
@@ -67,7 +67,8 @@ ROTATION_WEIGHT_M = 0.3
 # Self-collision: the smallest distance [m] between colliding pairs a start may have (above PhysX's contact distance,
 # the colliders' contact offsets 2 x 0.2 mm, so no start begins in self contact).
 SELF_COLLISION_MARGIN_M = 1.0e-3
-COLLISION_HULLS_PATH = Path(__file__).resolve().parents[2] / "assets" / "fr3_sharpa" / "fr3_sharpa_collision_hulls.npz"
+COLLISION_HULLS_PATH = (Path(__file__).resolve().parents[2] / "assets" / "fr3_sharpa"
+                        / "fr3_sharpa_hifi_newton_collision_hulls.npz")
 # The body frames of the self-collision shapes: 0..7 = link0..link7, 8 = link8 (the bracket boxes and the palm).
 LINK8_FRAME = 8
 GJK_ITERATIONS = 48
@@ -756,6 +757,60 @@ def fr3_lift_select_kernel(
         ok[n] = 0
 
 
+@wp.kernel
+def fr3_select_kernel(
+    q_all: wp.array2d(dtype=vec7), position_error: wp.array2d(dtype=wp.float32),
+    rotation_error: wp.array2d(dtype=wp.float32), clearance: wp.array2d(dtype=wp.float32), limit_lower: vec7,
+    limit_upper: vec7, position_tolerance: float, rotation_tolerance: float, wrist_singular_margin: float,
+    j6_lower_margin: float, use_home: int, home: wp.array(dtype=vec7),
+    q_out: wp.array(dtype=vec7), ok_out: wp.array(dtype=wp.bool), position_error_out: wp.array(dtype=wp.float32),
+    rotation_error_out: wp.array(dtype=wp.float32), clearance_out: wp.array(dtype=wp.float32),
+    margin_out: wp.array(dtype=wp.float32),
+):
+    """``FR3ArmKinematics.select`` per problem in one thread: the successful seed (pose tolerances, clearance) with the
+    largest joint margin - or, with ``use_home``, the smallest joint-space distance to ``home`` - among the preferred
+    wrists when one has it, else among every successful seed, else the one closest to success; the first such seed on
+    ties (``torch.argmax``)."""
+    n = wp.tid()
+    best = int(0)
+    best_score = float(0.0)
+    best_ok = bool(False)
+    best_margin = float(0.0)
+    for s in range(q_all.shape[1]):
+        q = q_all[n, s]
+        margin = float(1.0e9)
+        distance = float(0.0)
+        for j in range(7):
+            margin = wp.min(margin, wp.min(q[j] - limit_lower[j], limit_upper[j] - q[j]))
+            d = q[j] - home[0][j]
+            distance += d * d
+        pe = position_error[n, s]
+        re = rotation_error[n, s]
+        c = clearance[n, s]
+        success = pe < position_tolerance and re < rotation_tolerance and c >= 0.0
+        preference = margin
+        if use_home != 0:
+            preference = -wp.sqrt(distance)
+        score = float(0.0)
+        if success and wp.abs(q[5] - wp.pi) >= wrist_singular_margin and q[5] >= limit_lower[5] + j6_lower_margin:
+            score = preference + 1.0e2
+        elif success:
+            score = preference
+        else:
+            score = -1.0e3 - (pe / position_tolerance + re / rotation_tolerance + (-wp.min(c, 0.0)) / 0.01)
+        if s == 0 or score > best_score:
+            best = s
+            best_score = score
+            best_ok = success
+            best_margin = margin
+    q_out[n] = q_all[n, best]
+    ok_out[n] = best_ok
+    position_error_out[n] = position_error[n, best]
+    rotation_error_out[n] = rotation_error[n, best]
+    clearance_out[n] = clearance[n, best]
+    margin_out[n] = best_margin
+
+
 @dataclass(frozen=True)
 class IKSettings:
     """The reset IK's numerics and success tolerances."""
@@ -1039,24 +1094,37 @@ class FR3PalmKinematics:
         largest joint margin - or, with ``home`` (7,), the one nearest to it in joint space - among the preferred wrists
         (J6 at least ``wrist_singular_margin_rad`` from pi and ``j6_lower_margin_rad`` above its lower limit) when a
         successful seed has one, else among every successful seed; else the one closest to success."""
-        settings = self.settings
-        margin = torch.minimum(q - self.lower, self.upper - q).amin(dim=-1)
-        ok = ((position_error < settings.position_tolerance_m) & (rotation_error < settings.rotation_tolerance_rad)
-              & (clearance >= 0.0))
-        q6 = q[..., 5]
-        preferred = ok & ((q6 - math.pi).abs() >= settings.wrist_singular_margin_rad) & (
-            q6 >= self.lower[5] + settings.j6_lower_margin_rad)
-        miss = (position_error / settings.position_tolerance_m + rotation_error / settings.rotation_tolerance_rad
-                + clearance.clamp(max=0.0).neg() / 0.01)
-        preference = margin if home is None else -torch.linalg.vector_norm(q - home, dim=-1)
         # Preferred successes above the other successes (|preference| < 1e2: joint-space distances and margins) above
-        # the failures (<= -1e3).
-        score = torch.where(preferred, preference + 1.0e2, torch.where(ok, preference, -1.0e3 - miss))
-        best = score.argmax(dim=-1, keepdim=True)
-        pick = lambda value: value.gather(1, best).squeeze(1)  # noqa: E731
-        return IKResult(q=q.gather(1, best.unsqueeze(-1).expand(-1, 1, 7)).squeeze(1), ok=pick(ok),
-                        position_error_m=pick(position_error), rotation_error_rad=pick(rotation_error),
-                        clearance_m=pick(clearance), margin_rad=pick(margin))
+        # the failures (<= -1e3); one launch (fr3_select_kernel).
+        settings = self.settings
+        count = q.shape[0]
+        q = q.to(self.device, torch.float32).contiguous()
+        position_error, rotation_error, clearance = (value.to(self.device, torch.float32).contiguous()
+                                                     for value in (position_error, rotation_error, clearance))
+        result = IKResult(q=torch.empty(count, 7, dtype=torch.float32, device=self.device),
+                          ok=torch.empty(count, dtype=torch.bool, device=self.device),
+                          position_error_m=torch.empty(count, dtype=torch.float32, device=self.device),
+                          rotation_error_rad=torch.empty(count, dtype=torch.float32, device=self.device),
+                          clearance_m=torch.empty(count, dtype=torch.float32, device=self.device),
+                          margin_rad=torch.empty(count, dtype=torch.float32, device=self.device))
+        if count:
+            wp.launch(fr3_select_kernel, dim=count,
+                      inputs=[wp.from_torch(q, dtype=vec7), wp.from_torch(position_error),
+                              wp.from_torch(rotation_error), wp.from_torch(clearance), self._limit_lower,
+                              self._limit_upper, settings.position_tolerance_m, settings.rotation_tolerance_rad,
+                              settings.wrist_singular_margin_rad, settings.j6_lower_margin_rad,
+                              int(home is not None), wp.from_torch(self._home_row(home), dtype=vec7)],
+                      outputs=[wp.from_torch(result.q, dtype=vec7), wp.from_torch(result.ok, dtype=wp.bool),
+                               wp.from_torch(result.position_error_m), wp.from_torch(result.rotation_error_rad),
+                               wp.from_torch(result.clearance_m), wp.from_torch(result.margin_rad)],
+                      device=self._wp_device, stream=self._stream())
+        return result
+
+    def _home_row(self, home: torch.Tensor | None) -> torch.Tensor:
+        """``home`` (7,) as a (1, 7) float32 device row for the kernel (zeros without one: unused)."""
+        if home is None:
+            return torch.zeros(1, 7, dtype=torch.float32, device=self.device)
+        return home.to(self.device, torch.float32).reshape(1, 7).contiguous()
 
 
 def _quat_mul_xyzw(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:

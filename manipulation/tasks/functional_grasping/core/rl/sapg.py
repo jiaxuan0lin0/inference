@@ -1,13 +1,10 @@
 """Leader-follower SAPG (SimToolReal's split-and-aggregate policy gradient; design agreed 2026-11-03), on-policy rows
 only.
 
-Every rank splits its PPO training lanes - every environment but the few smoothness lanes of the hand mean high-pass
-(core/rl/smoothness_lanes.py) - into contiguous blocks that share one actor and one critic. The last block is the leader
-(the narrowest entropy coefficient; playback's default id). The smoothness lanes are split equally over the blocks
-(contiguous, in block order; 12-07, before: all of them the leader's): each acts with its own block's id and mean
-outside the block's PPO rows and statistics, so the hand mean high-pass trains every block's identity. The target
-sampler pools the hover-start episodes of every block's training lanes (core/mdp/reset.py). The block id (observation
-group POLICY_BLOCK_GROUP) is a constant policy selector, not a sensor.
+Every rank splits its PPO training lanes - every environment - into contiguous blocks that share one actor and one
+critic. The last block is the leader (the narrowest entropy coefficient; playback's default id). The target sampler
+pools the hover-start episodes of every block's training lanes (core/mdp/reset.py). The block id (observation group
+POLICY_BLOCK_GROUP) is a constant policy selector, not a sensor.
 
 The blocks differ through
 - a learned embedding (one row per block) that the actor and the critic each append to their heads' latent after the
@@ -82,8 +79,7 @@ class SapgConfig:
     def contract(self) -> dict:
         return {"kind": "simtoolreal_leader_follower_sapg", **asdict(self),
                 **{name: list(getattr(self, name)) for name in ENTROPY_LADDERS},
-                "leader": self.leader, "layout": "contiguous_blocks_over_the_training_lanes",
-                "smoothness_lanes": "split_equally_over_the_blocks_own_block_identity_no_rows_no_statistics",
+                "leader": self.leader, "layout": "contiguous_blocks_over_every_environment",
                 "embedding": "actor_and_critic_own_tables_after_recurrence_one_memory_stream_per_lane",
                 "std": "one_state_independent_log_std_vector_per_block_full_table_gather_configured_init_capped_at_1",
                 "entropy": "per_sample_sum_over_action_groups_of_the_blocks_channel_coefficient_times_the_group_entropy",
@@ -115,10 +111,12 @@ def sapg_config(train_cfg: dict) -> SapgConfig | None:
 # per-channel initial std and the std cap of 1): one ladder per channel, no zero block, the arm's 7e-4 / 5.4e-4 /
 # 3.7e-4 / 2.6e-4 and the hand's 4e-4 / 3.4e-4 / 2.5e-4 / 1.8e-4 (the old run's effective late push per channel),
 # replacing the shared 1e-3 / 6.7e-4 / 4.5e-4 / 3e-4; a launch sets others through agent.sapg.entropy_ladder_arm /
-# entropy_ladder_hand (recorded in the contract). The SapgConfig field defaults stay the plain configuration the unit
-# tests build on.
-RECIPE = SapgConfig(entropy_ladder_arm=(7e-4, 5.4e-4, 3.7e-4, 2.6e-4),
-                    entropy_ladder_hand=(4e-4, 3.4e-4, 2.5e-4, 1.8e-4))
+# entropy_ladder_hand (recorded in the contract). Since 12-18 (user, the Newton version: blocks 0 / 1 lead
+# and block 3 trails in every run) the ladders are raised and narrowed, the arm's 8.5e-4 / 7e-4 / 5.9e-4 / 5e-4 and the
+# hand's 4.8e-4 / 4e-4 / 3.4e-4 / 2.9e-4. The SapgConfig field defaults stay the plain configuration the unit tests
+# build on.
+RECIPE = SapgConfig(entropy_ladder_arm=(8.5e-4, 7.0e-4, 5.9e-4, 5.0e-4),
+                    entropy_ladder_hand=(4.8e-4, 4.0e-4, 3.4e-4, 2.9e-4))
 
 
 def configure_runner_cfg(cfg, config: SapgConfig | None = None) -> None:
@@ -159,7 +157,7 @@ def check_block_objects(layout: BlockLayout, env) -> None:
     catalog = object_catalog(env)
     if catalog is None:
         return
-    objects = catalog.env_object_index[: layout.training_lanes]
+    objects = catalog.env_object_index
     counts = torch.stack([torch.bincount(objects[layout.train_block == block], minlength=int(objects.max()) + 1)
                           for block in range(layout.config.blocks)]).double()
     share = counts / counts.sum(1, keepdim=True)
@@ -177,36 +175,22 @@ def block_ids(obs) -> torch.Tensor:
 
 
 class BlockLayout:
-    """Contiguous blocks over one rank's PPO training lanes, the environments 0 .. training - 1 (the storage lane is the
-    environment index); the smoothness lanes after them (core/rl/smoothness_lanes.py) split equally over the blocks in
-    the same contiguous order (``lane_sizes``), each with its block's id but outside the block's rows and statistics."""
+    """Contiguous blocks over one rank's environments, every one a PPO training lane (the storage lane is the environment
+    index)."""
 
-    def __init__(self, num_envs: int, config: SapgConfig, device, training: int | None = None) -> None:
-        training = num_envs if training is None else int(training)
-        if not 0 < training <= num_envs:
-            raise ValueError("The SAPG blocks need the training lanes within the environments")
-        sizes = [len(chunk) for chunk in torch.tensor_split(torch.arange(training), config.blocks)]
+    def __init__(self, num_envs: int, config: SapgConfig, device) -> None:
+        sizes = [len(chunk) for chunk in torch.tensor_split(torch.arange(num_envs), config.blocks)]
         if min(sizes) < 1:
             raise ValueError("Every SAPG block needs training lanes")
         self.config = config
         self.num_envs = num_envs
-        self.training_lanes = training
         self.sizes = sizes
         starts = [sum(sizes[:block]) for block in range(config.blocks)]
         # Index ranges of every block.
         self.slices = [slice(start, start + size) for start, size in zip(starts, sizes)]
-        # The training lanes' (storage) block ids.
+        # Every environment's block id (the storage rows' and the POLICY_BLOCK_GROUP observation's).
         self.train_block = torch.repeat_interleave(torch.arange(config.blocks, device=device),
                                                    torch.tensor(sizes, device=device))
-        # The smoothness lanes' blocks: as equal as possible, contiguous in block order.
-        self.lane_sizes = [len(chunk) for chunk in torch.tensor_split(torch.arange(num_envs - training), config.blocks)]
-        lane_block = torch.repeat_interleave(torch.arange(config.blocks, device=device),
-                                             torch.tensor(self.lane_sizes, device=device))
-        # Every environment's block id (the POLICY_BLOCK_GROUP observation): each smoothness lane acts as its block.
-        self.env_block = torch.cat((self.train_block, lane_block))
-        # The training lanes, and the leader block's training lanes.
-        self.training = torch.arange(num_envs, device=device) < training
-        self.leader = (self.env_block == config.leader) & self.training
 
 
 def bind_policy_blocks(env, ids: torch.Tensor) -> None:
@@ -319,8 +303,67 @@ class _SapgActor:
         return log_prob
 
 
+def discarded_episodes(discards: torch.Tensor, dones: torch.Tensor) -> torch.Tensor:
+    """(steps, envs) bool: every buffered step of an episode a discard (``discards``, (steps, envs) bool, each one an
+    ending) ended in this rollout - from the episode's first step in the buffer (after the lane's previous ending, or
+    step 0) through the discard. ``dones`` the storage's (steps, envs, 1) endings. The other episodes of the lane and
+    every other lane keep their steps. One reverse running minimum and one gather, no host synchronization."""
+    steps = discards.shape[0]
+    time = torch.arange(steps, device=discards.device)[:, None].expand_as(discards)
+    ends = torch.where(dones.reshape(discards.shape).to(torch.bool), time, steps)
+    # The index of each step's episode ending in the buffer (steps: past the buffer's end).
+    next_end = ends.flip(0).cummin(0).values.flip(0)
+    return torch.cat((discards, discards.new_zeros(1, discards.shape[1]))).gather(0, next_end)
+
+
+class _ValidActor:
+    """The update's outermost actor view (inside any control or noise wrapper): a discarded episode's steps have zero
+    entropy and bound terms (their advantages are zero: compute_advantages), so they contribute no actor loss."""
+
+    def __init__(self, actor, update: LeaderFollowerUpdate) -> None:
+        self._actor = actor
+        self._update = update
+
+    def __getattr__(self, name):
+        return getattr(self._actor, name)
+
+    def __call__(self, obs, *args, **kwargs):
+        return self._actor(obs, *args, **kwargs)
+
+    @property
+    def output_entropy(self):
+        entropy = self._actor.output_entropy
+        return entropy * self._update.current_valid.reshape(entropy.shape).to(entropy.dtype)
+
+
+class _ValidCritic:
+    """The update's critic view: on a discarded episode's steps the value is the return target itself (detached), so
+    their value loss and gradient are zero (PPO's unclipped value loss)."""
+
+    def __init__(self, critic, update: LeaderFollowerUpdate) -> None:
+        self._critic = critic
+        self._update = update
+
+    def __getattr__(self, name):
+        return getattr(self._critic, name)
+
+    def __call__(self, obs, *args, **kwargs):
+        values = self._critic(obs, *args, **kwargs)
+        update = self._update
+        valid = update.current_valid.reshape(values.shape[:-1])[..., None]
+        return torch.where(valid, values, update.current_returns.reshape(values.shape).to(values.dtype))
+
+
 class LeaderFollowerUpdate:
-    """The PPO side of SAPG for one rank, bound by the runner (FunctionalGraspingPPO.sapg)."""
+    """The PPO side of SAPG for one rank, bound by the runner (FunctionalGraspingPPO.sapg).
+
+    A discarded episode (a solver fault ended it, core/newton/solver_health.py; FunctionalGraspingPPO.discards; user
+    12-20 "故障直接结束这个环境的都不要了啊") is out of every loss with all its steps in the rollout (discarded_episodes;
+    the steps earlier rollouts trained on stay trained): their normalized advantages are 0 and they are left out of the
+    normalization's moments and the advantage scale's fit (compute_advantages), their entropy and bound terms are zero
+    (_ValidActor), the critic's value of them is their target (_ValidCritic), the split teacher and the value
+    normalization's statistics leave them out (``current_valid``, ``valid``). The ending keeps its done, so no other
+    episode's GAE reaches into them."""
 
     def __init__(self, alg, layout: BlockLayout, *, distributed: bool) -> None:
         if alg.entropy_coef != 1.0:
@@ -349,6 +392,11 @@ class LeaderFollowerUpdate:
         # The current minibatch (its generator and begin_minibatch): block labels and stored log-probabilities.
         self.current_blocks: torch.Tensor | None = None
         self.current_old_log_prob: torch.Tensor | None = None
+        # The rollout's (steps, envs) steps outside the discarded episodes (compute_advantages); the current minibatch's
+        # and its return targets (_ValidActor, _ValidCritic, the split teacher).
+        self.valid: torch.Tensor | None = None
+        self.current_valid: torch.Tensor | None = None
+        self.current_returns: torch.Tensor | None = None
 
     def contract(self) -> dict:
         return self.config.contract()
@@ -370,7 +418,7 @@ class LeaderFollowerUpdate:
         copied out as they are (the values, order and fresh allocation that selecting them by their block id gave, so
         the same sum) without the selection's host synchronization."""
         reward = rewards.reshape(-1).double()
-        if reward.shape[0] != self.layout.training_lanes:
+        if reward.shape[0] != self.layout.num_envs:
             raise ValueError("The SAPG reward readouts need one reward per training lane")
         for index, rows in enumerate(self.layout.slices):
             self.metrics.add(f"sapg/reward_block{index}", reward[rows].clone().sum(), self._block_counts[index])
@@ -378,27 +426,29 @@ class LeaderFollowerUpdate:
     @torch.no_grad()
     def compute_advantages(self, weighting) -> dict | None:
         """Every block's own on-policy rows from the raw GAE in storage, weighted by ``weighting`` (AdjustOnTable's
-        conditional advantage scale, None without) and normalized as plain PPO: one mean / std over every rank.
-        Replaces storage.advantages with the normalized rows. Returns the advantage scale's statistics (None without a
-        scale)."""
+        conditional advantage scale, None without) and normalized as plain PPO: one mean / std over every rank's steps
+        outside the discarded episodes, their advantage 0. Replaces storage.advantages with the normalized rows.
+        Returns the advantage scale's statistics (None without a scale)."""
+        from .distributed_normalization import normalize_valid_advantages
+
         alg, st = self.alg, self.alg.storage
         raw = st.advantages.reshape(-1)
+        self.valid = ~discarded_episodes(alg.discards, st.dones)
+        valid = self.valid.reshape(-1)
+        discarded = (~valid).sum()
+        # The discarded episodes' buffered steps, per rank and as a share (the faults themselves: Metrics/solver).
+        self.metrics.add("solver/discarded_steps_per_rank", discarded, 1)
+        self.metrics.add("solver/discarded_step_share", discarded, valid.numel())
         stats = None
         if weighting is not None:
-            weighted, stats = weighting.weights(alg.scale_rows(), raw, torch.ones_like(raw, dtype=torch.bool))
+            weighted, stats = weighting.weights(alg.scale_rows(), raw, valid)
         else:
             weighted = raw
-        normalized = self._normalize_on_policy(weighted)
+        normalized = normalize_valid_advantages(weighted, valid, alg.is_multi_gpu)
         st.advantages = normalized.reshape(st.advantages.shape)
         self.advantages_ready = True
         self._advantage_metrics(raw, weighted, normalized)
         return stats
-
-    def _normalize_on_policy(self, weighted: torch.Tensor) -> torch.Tensor:
-        from .distributed_normalization import normalize_distributed_advantages
-
-        return (normalize_distributed_advantages(weighted) if self.alg.is_multi_gpu
-                else (weighted - weighted.mean()) / (weighted.std() + 1e-8))
 
     def _advantage_metrics(self, raw, weighted, normalized) -> None:
         """RMS and mean of the raw (GAE), scaled and normalized on-policy advantages per block."""
@@ -414,6 +464,12 @@ class LeaderFollowerUpdate:
     def actor_view(self, actor) -> _SapgActor:
         return _SapgActor(actor, self)
 
+    def valid_actor(self, actor) -> _ValidActor:
+        return _ValidActor(actor, self)
+
+    def valid_critic(self, critic) -> _ValidCritic:
+        return _ValidCritic(critic, self)
+
     def _require_advantages(self) -> None:
         if not self.advantages_ready:
             raise RuntimeError("SAPG minibatches need this rollout's normalized advantages (compute_advantages)")
@@ -426,7 +482,8 @@ class LeaderFollowerUpdate:
         rows = {"observations": st.observations.flatten(0, 1), "actions": st.actions.flatten(0, 1),
                 "values": st.values.flatten(0, 1), "returns": st.returns.flatten(0, 1),
                 "advantages": st.advantages.flatten(0, 1), "old_actions_log_prob": st.actions_log_prob.flatten(0, 1),
-                "old_distribution_params": tuple(param.flatten(0, 1) for param in st.distribution_params)}
+                "old_distribution_params": tuple(param.flatten(0, 1) for param in st.distribution_params),
+                "valid": self.valid.flatten(0, 1)}
         size = rows["actions"].shape[0] // num_mini_batches
         indices = torch.randperm(num_mini_batches * size, requires_grad=False, device=self.device)
         for _ in range(num_epochs):
@@ -434,8 +491,9 @@ class LeaderFollowerUpdate:
                 chosen = indices[index * size:(index + 1) * size]
                 fields = {name: (tuple(part[chosen] for part in value) if isinstance(value, tuple) else value[chosen])
                           for name, value in rows.items()}
-                # Read by this minibatch's actor view; rsl_rl consumes one batch at a time.
+                # Read by this minibatch's actor and critic views; rsl_rl consumes one batch at a time.
                 self.current_old_log_prob = fields["old_actions_log_prob"].reshape(-1)
+                self.current_valid, self.current_returns = fields["valid"], fields["returns"]
                 yield RolloutStorage.Batch(
                     observations=fields["observations"], actions=fields["actions"], values=fields["values"],
                     advantages=fields["advantages"], returns=fields["returns"],
@@ -466,10 +524,12 @@ class LeaderFollowerUpdate:
                 # Read by this minibatch's actor view and KL record, in the (steps, lanes) layout of the unpadded output.
                 self.current_blocks = self.layout.train_block[lanes][None].expand(length, -1).clone()
                 self.current_old_log_prob = old_log_prob.reshape(-1)
+                returns = st.returns[times, lanes]
+                self.current_valid, self.current_returns = self.valid[times, lanes], returns
                 yield RolloutStorage.Batch(
                     observations=observations, masks=masks, hidden_states=tuple(hidden),
                     actions=st.actions[times, lanes], values=st.values[times, lanes],
-                    advantages=st.advantages[times, lanes], returns=st.returns[times, lanes],
+                    advantages=st.advantages[times, lanes], returns=returns,
                     old_actions_log_prob=old_log_prob,
                     old_distribution_params=tuple(part[times, lanes] for part in st.distribution_params))
 
@@ -506,8 +566,10 @@ class LeaderFollowerUpdate:
         if not isinstance(old_params, (tuple, list)) or len(old_params) != 2 or self.current_blocks is None:
             return
         kl = per_sample_kl(old_params, new_params).double()
+        valid = self.current_valid.reshape(self.current_blocks.shape)    # the schedule's rows (ppo.py record_kl)
         for name, mask in self._groups():
-            self.metrics.add(f"sapg/kl_{name}", kl[mask].sum(), mask.sum())
+            rows = mask & valid
+            self.metrics.add(f"sapg/kl_{name}", torch.where(rows, kl, 0.0).sum(), rows.sum())
 
     @torch.no_grad()
     def record_std_table(self) -> None:
@@ -529,21 +591,20 @@ class LeaderFollowerUpdate:
     def finish_update(self) -> dict[str, float]:
         self.record_std_table()
         self.advantages_ready = False
-        self.current_blocks = self.current_old_log_prob = None
+        self.current_blocks = self.current_old_log_prob = self.current_valid = self.current_returns = self.valid = None
         self.updates += 1
         return self.metrics.report(self.distributed)
 
     def record_outcomes(self, env_ids: torch.Tensor, success: torch.Tensor,
                         terminations: dict[str, torch.Tensor] | None = None, mask: torch.Tensor | None = None) -> None:
         """Training-lane episode outcomes per block (monitoring only): success and, given the termination manager's
-        terms at the ending step, the share of episodes each term ended (sapg/termination_<term>_block<b>). The
-        smoothness lanes' episodes count in no block, nor do the episodes outside ``mask`` (env_ids' shape; None: every
-        one), so a caller passes its ending episodes without selecting them on the host. Boolean outcomes are summed as
-        0 / 1 over every row (exact in any order: the sums of the selected rows); others over the selected rows."""
-        training = self.layout.training[env_ids]
+        terms at the ending step, the share of episodes each term ended (sapg/termination_<term>_block<b>). The episodes
+        outside ``mask`` (env_ids' shape; None: every one) count in no block, so a caller passes its ending episodes
+        without selecting them on the host. Boolean outcomes are summed as 0 / 1 over every row (exact in any order: the
+        sums of the selected rows); others over the selected rows."""
+        blocks = self.layout.train_block[env_ids]
         if mask is not None:
-            training = training & mask
-        blocks = torch.where(training, self.layout.env_block[env_ids], -1)
+            blocks = torch.where(mask, blocks, -1)
         columns = [("success", success)] + [(f"termination_{name}", flags) for name, flags in (terminations or {}).items()
                                             if name != "success"]
         for index in range(self.config.blocks):

@@ -4,7 +4,7 @@ potentials on their own ledgers), and B3's recall rows (ReferenceRecall: the bes
 ``reference_recall_direction``, the user 11-27; layout R, the user 11-29, has no plain recall).
 
 K (B3's N as B3 ran it at stages 11 / 12, ``side_aware_v1``) on the rows whose LadderRow.kept flag is on (the lift and
-strict rows). Per row r of the target's chosen hand-patch regions (the TargetSet's derived/reference_contact_patches.json,
+strict rows). Per row r of the target's chosen hand-patch regions (the TargetSet's derived/reference_contact_patches.npz,
 v3, 10 mm)::
 
     D_r = d_r + 2 max(0, -sigma_r)                        (d_r to the region's patch, sigma_r its signed offset)
@@ -42,7 +42,7 @@ from ...core.mdp.reference_contact import (FINGERS, PATCH_KIND, PATCH_RADIUS_M, 
                                            patch_distance_angles_torch, read_reference_patches)
 from ...core.mdp.reference_contact_warp import kept_patch_distance_angles, recall_row_distances
 from ...core.sensing.palmar_contacts import ANNOTATION_PATH
-from ...core.targets.reference_contacts import read_reference_table
+from ...core.targets.reference_contacts import reference_table_digest
 from ...core.task_state.tracker import reference_finger_table
 from .hand_nodes import NODE_SEGMENTS
 from .ladder import KEPT_LENGTH_M
@@ -204,15 +204,14 @@ class ReferenceKeptScore:
 
     def __init__(self, env, tracker) -> None:
         target_set_path = env.cfg.events.reset_scene.params["target_set_path"]
-        payload, table_sha256 = read_reference_table(target_set_path)
-        if _sha256(ANNOTATION_PATH) != payload["geometry_sha256"]:
+        table, _ = reference_finger_table(tracker)
+        if _sha256(ANNOTATION_PATH) != table.geometry_sha256:
             raise ValueError("The palmar contact geometry differs from the one the reference table was validated on.")
         distance = ReferenceDistance(ANNOTATION_PATH, env.device)
-        table, _ = reference_finger_table(tracker)
         if tuple(table.body_names) != tuple(distance.body_names):
             raise ValueError("The reference table and the patch geometry name different bodies.")
         _require_selected_targets(env, table)
-        patches = load_reference_patches(table, distance, table_sha256, target_set_path, env.device)
+        patches = load_reference_patches(table, distance, table.digest, target_set_path, env.device)
         links = list(tracker._robot.body_names)
         n, device = env.num_envs, env.device
         self.tracker = tracker
@@ -305,12 +304,10 @@ class ReferenceRecall:
     """
 
     def __init__(self, env, tracker, evaluated_rows: torch.Tensor) -> None:
-        target_set_path = env.cfg.events.reset_scene.params["target_set_path"]
-        payload, _ = read_reference_table(target_set_path)
-        if _sha256(ANNOTATION_PATH) != payload["geometry_sha256"]:
+        table, _ = reference_finger_table(tracker)
+        if _sha256(ANNOTATION_PATH) != table.geometry_sha256:
             raise ValueError("The palmar contact geometry differs from the one the reference table was validated on.")
         model = ReferenceDistance(ANNOTATION_PATH, env.device)
-        table, _ = reference_finger_table(tracker)
         if tuple(table.body_names) != tuple(model.body_names):
             raise ValueError("The reference table and the contact geometry name different bodies.")
         _require_selected_targets(env, table)
@@ -360,7 +357,7 @@ def recall_contract_record() -> dict:
     from ...core.mdp.reference_contact import DIRECTION_DISTANCE
 
     return {"kind": "b3_reference_recall_direction_aware_on_the_recall_rows_no_plain_recall",
-            "row_validity": "d_f=min_over_fs_rows_and_alias_bodies_accepted_triangles_a_NaN_d_or_D_no_value",
+            "row_validity": "d_f=min_over_fs_rows_and_their_links_accepted_triangles_a_NaN_d_or_D_no_value",
             "direction": "Q=mean_F[(0.5+0.25*L_f*(1+c_f))*l/(l+D_f)]; unloaded_or_invalid_score_0p5_branch",
             "point_normal_distance": DIRECTION_DISTANCE,
             "fingers": "F_distinct_validated_reference_fingers; |F|<2:0; uncovered_target_no_value",
@@ -371,15 +368,15 @@ def recall_contract_record() -> dict:
 
 
 def contract_record(env) -> dict:
-    """K's score as the checkpoint contract records it: the formula, the length, the scope, the reference table's sha256
-    and the patch table (its TargetSet-relative path and sha256)."""
+    """K's score as the checkpoint contract records it: the formula, the length, the scope, the reference table's header
+    digest and the patch table (its TargetSet-relative path and header digest)."""
     from ...core.targets.target_set import load
 
     target_set_path = env.cfg.events.reset_scene.params["target_set_path"]
-    _, table_sha256 = read_reference_table(target_set_path)
+    table_digest = reference_table_digest(target_set_path)
     target_set = load(target_set_path)
     patch_path = target_set.derived_path(PATCH_KIND)
-    _, patches_sha256 = read_reference_patches(target_set_path)
+    *_, patches_digest = read_reference_patches(target_set_path)
     return {
         "kind": "worst_reference_finger_hand_patch_side_aware_proximity_and_facing_score",
         "guidance_distance": "side_aware_v1",
@@ -397,8 +394,8 @@ def contract_record(env) -> dict:
         "paid": "best_progress.reference_kept",
         "arithmetic": ARITHMETIC, "patch_schema": PATCH_SCHEMA, "patch_radius_m": PATCH_RADIUS_M,
         "patches": {"kind": PATCH_KIND, "path": Path(patch_path).relative_to(target_set.path).as_posix(),
-                    "sha256": patches_sha256, "target_set_digest": target_set.digest},
-        "reference_table_sha256": table_sha256, "geometry_sha256": _sha256(ANNOTATION_PATH)}
+                    "digest": patches_digest, "target_set_digest": target_set.digest},
+        "reference_table_digest": table_digest, "geometry_sha256": _sha256(ANNOTATION_PATH)}
 
 
 __all__ = ["ARITHMETIC", "DISTAL_NODE_COLUMNS", "KernelLaunch", "RECALL_LENGTH_M", "ReferenceKeptScore",

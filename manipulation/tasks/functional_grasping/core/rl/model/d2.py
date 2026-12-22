@@ -226,8 +226,8 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
                          dim=-1)
 
     def force_terms(self, latent: Tensor, state: Tensor) -> Tensor:
-        """The force heads' addition to the 22 net-drive means [increments per step] in the split state (..., 8 x 22)."""
-        _, f, _, _, f_max, _, _, q = split_features(state)
+        """The force heads' addition to the 22 net-drive means [increments per step] in the split state (..., 6 x 22)."""
+        _, f, _, _, f_max, q = split_features(state)
         out = self.force_head(latent)
         grip = torch.tanh(out[..., :1]) * f / f.abs().amax(dim=-1, keepdim=True).clamp_min(1.0)
         grip = torch.minimum(torch.maximum(grip, -f_max - f), f_max - f)
@@ -262,26 +262,6 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
         self.distribution.update(mean, conditional_log_std=self._log_std(latent, obs), load=load)
         return self.distribution.sample()
 
-    def mean_step(self, obs: TensorDict, state) -> tuple[Tensor, tuple[Tensor, Tensor]]:
-        """One step of the deterministic D2 action ``[mean latents, load estimates]`` from the memory ``state`` (the
-        smoothness lanes' own); the split head reads the same latent as the mean."""
-        out, next_state = self._run_lstm(self._features(obs).unsqueeze(0), state)
-        latent = self._head_latent(self._recurrent_output(out.squeeze(0)), obs)
-        return torch.cat((self.mean_output(latent, obs), self.load_estimate(latent, obs)), dim=-1), next_state
-
-    def policy_stats_sequence(self, obs: TensorDict, hidden_state, valid: Tensor | None = None):
-        """The hand high-pass's view: the deterministic D2 action (mean latents with the gradient, the load estimates
-        detached) and the log std of (steps, lanes) observations."""
-        latent = self.sequence_latent(obs, hidden_state, valid)
-        mean = torch.cat((self.mean_output(latent, obs), self.load_estimate(latent, obs)), dim=-1)
-        return mean, self._log_std(latent, obs)
-
-    def drive_requests(self, actions: Tensor, obs: TensorDict) -> Tensor:
-        """The hand high-pass's drive requests of deterministic D2 actions: the executed bounded commands (u_q, u_f),
-        through the analytic split (the load estimates are detached in the actions)."""
-        u_q, u_f = self.commands(actions, obs)
-        return torch.cat((u_q, u_f), dim=-1)
-
     def env_actions(self, actions: Tensor, obs: TensorDict) -> Tensor:
         """The environment's action format of stored D2 actions: the base latents, then the split commands themselves
         (in [-1, 1], where the environment's clip, the action map's inverse there, is the identity)."""
@@ -296,7 +276,7 @@ class D2RecurrentPointNetModel(RecurrentPointNetModel):
         state = obs[self.split_group].to(actions)
         layout = self.layout
         return split_commands(actions[..., layout.base_dim:layout.position_dim], actions[..., layout.position_dim:],
-                              state, self.split_config.command_ema_weight)
+                              state)
 
     def split_contract(self) -> dict:
         return {"group": self.split_group, "teacher_group": TEACHER_GROUP, "sampled_latents": self.layout.position_dim,

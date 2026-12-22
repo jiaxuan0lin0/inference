@@ -15,26 +15,27 @@ there; inside the box the values are the pack grid's, unchanged.
 
 The data file (format object_sdf/v1, scripts/functional_grasping/adjustontable/build_object_sdf.py; the task state's
 hand_rope_sdf_path, its sha256 in the stage contract): ``spacing`` 1.5 mm, ``clearance_m``, per object (the pack's object
-ids ``object_slot``, the rope value file's) the cropped box's ``origin`` (its first cell's centre), ``shape`` (cells per
-axis) and ``offset`` into ``data`` (float32, C order), and the source grids' sha256. A rank loads only the objects of its
-rows (hand_rope.HandRopeValue.object_slot), read in place through a memory map.
+ids ``object_slot``, the rope field lookup's) the cropped box's ``origin`` (its first cell's centre), ``shape`` (cells
+per axis) and ``offset`` into ``data`` (float32, C order), and the source grids' sha256. A rank loads only the objects of
+its rows (hand_rope.HandRopeField.object_slot), read in place through a memory map.
 """
 
 from __future__ import annotations
 
+import struct
+import zipfile
 from pathlib import Path
 
 import numpy as np
 import torch
 import warp as wp
 
-from .hand_rope import ROPE_VALUE_DIR, stored_array
-
 wp.init()
 wp.set_module_options({"fuse_fp": False, "enable_backward": False})
 
 OBJECT_SDF_FORMAT = "object_sdf/v1"
-OBJECT_SDF_PATH = str(ROPE_VALUE_DIR / "object_sdf_1p5mm_v1.npz")
+# The SDF file: a prop-mass target set binds its own (core/env_cfg._configure_set_inputs); no default for other sets.
+OBJECT_SDF_PATH = ""
 OBJECT_SDF_KEYS = ("format", "spacing", "clearance_m", "object_slot", "origin", "shape", "offset", "source",
                    "source_sha256")
 BEAD_DEPTH_RULE = {
@@ -45,6 +46,31 @@ BEAD_DEPTH_RULE = {
                "with_their_own_radii, S_f_charge_free, D_f=a_f*(C_f+kappa*E_f), Xc=max_f(D_f-a_f*S_f)_includes_the_"
                "charge"),
 }
+
+
+def stored_array(path, name: str) -> np.memmap:
+    """A read-only memory map of the array ``name`` of the npz file ``path``, stored uncompressed (np.savez): nothing
+    is read until it is indexed."""
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo(f"{name}.npy")
+    if info.compress_type != zipfile.ZIP_STORED:
+        raise ValueError(f"The file {path} stores {name} compressed; it is read in place (np.savez).")
+    with open(path, "rb") as handle:
+        handle.seek(info.header_offset)
+        local = handle.read(30)
+        if local[:4] != b"PK\x03\x04":
+            raise ValueError(f"The file {path} has no local header for {name}.")
+        name_length, extra_length = struct.unpack("<HH", local[26:30])
+        handle.seek(info.header_offset + 30 + name_length + extra_length)
+        version = np.lib.format.read_magic(handle)
+        if version == (1, 0):
+            shape, fortran, dtype = np.lib.format.read_array_header_1_0(handle)
+        elif version == (2, 0):
+            shape, fortran, dtype = np.lib.format.read_array_header_2_0(handle)
+        else:
+            raise ValueError(f"The file {path} stores {name} in npy format {version}.")
+        offset = handle.tell()
+    return np.memmap(path, dtype=dtype, mode="r", offset=offset, shape=shape, order="F" if fortran else "C")
 
 
 @wp.func

@@ -4,9 +4,7 @@ from manipulation.tasks.functional_grasping.core.task_state.lifecycle import (
     LifecycleStep,
 )
 import math
-from collections.abc import Sequence
 import torch
-from manipulation.tensor_rows import fill_rows, row_index
 from manipulation.tasks.functional_grasping.core.constants import (
     POSE_REFERENCE_CONTACT_COST_RATE,
 )
@@ -129,29 +127,18 @@ class AdjustOnTableLifecycle(TouchLifecycle):
         )
         self.target_blend = torch.zeros(num_envs, dtype=torch.float32, device=device)
 
-    def reset(
-        self, env_ids: Sequence[int] | torch.Tensor | slice | None = None
-    ) -> None:
-        super().reset(env_ids)
-        ids = row_index(env_ids)
-        fill_rows(self.hold_steps, ids, 0)
-        fill_rows(self.best_hold_steps, ids, 0)
-        fill_rows(self.best_hold_reward_quality, ids, 0.0)
-        fill_rows(self.lift_target_reached_latched, ids, False)
-        fill_rows(self.target_record_initialized, ids, False)
-        fill_rows(self.best_target_quality, ids, 0.0)
-        fill_rows(self.cumulative_target_gain, ids, 0.0)
-        fill_rows(self.cumulative_target_cost, ids, 0.0)
-        fill_rows(self.best_hand_quality, ids, 0.0)
-        fill_rows(self.cumulative_hand_gain, ids, 0.0)
-        fill_rows(self.cumulative_hand_cost, ids, 0.0)
-        fill_rows(self.success_hold_steps_count, ids, 0)
-        fill_rows(self.best_success_hold_steps, ids, 0)
-        fill_rows(self.best_success_hold_fraction, ids, 0.0)
-        fill_rows(self.prelift_steps_count, ids, 0)
-        fill_rows(self.best_prelift_hold_fraction, ids, 0.0)
-        fill_rows(self.target_active_latched, ids, False)
-        fill_rows(self.target_blend, ids, float(False))
+    def reset_rows(self) -> list:
+        return [
+            *super().reset_rows(),
+            (self.hold_steps, 0), (self.best_hold_steps, 0), (self.best_hold_reward_quality, 0.0),
+            (self.lift_target_reached_latched, False), (self.target_record_initialized, False),
+            (self.best_target_quality, 0.0), (self.cumulative_target_gain, 0.0), (self.cumulative_target_cost, 0.0),
+            (self.best_hand_quality, 0.0), (self.cumulative_hand_gain, 0.0), (self.cumulative_hand_cost, 0.0),
+            (self.success_hold_steps_count, 0), (self.best_success_hold_steps, 0),
+            (self.best_success_hold_fraction, 0.0), (self.prelift_steps_count, 0),
+            (self.best_prelift_hold_fraction, 0.0), (self.target_active_latched, False),
+            (self.target_blend, float(False)),
+        ]
 
     def enable_kernel(self) -> bool:
         self._kernel = None

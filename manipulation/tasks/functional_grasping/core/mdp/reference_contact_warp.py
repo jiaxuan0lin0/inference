@@ -1,6 +1,5 @@
 """Warp kernel of the reference-contact distance: one thread per environment and reference point, the closest point of
-the point's link (and, for a DP annotation, the same finger's elastomer pad) over the link's accepted (palmar / side)
-triangles. Ported unchanged from the r16e2 line's arm B/D (reference_distance_warp.py). exp/side-lift-20261115: N's
+the point's link over its accepted (palmar / side) triangles (a DP's include its pad's). Ported unchanged from the r16e2 line's arm B/D (reference_distance_warp.py). exp/side-lift-20261115: N's
 patch kernel also writes the closest patch point's signed offset (side-aware N). exp/way-potential-20261122: the
 way-excess lookup (the detour excess of a per-(target, ball) grid in the object frame; outside the grid's box at the
 point where the segment to the field's centre enters it) that the AdjustOnTable finger-node term reads
@@ -46,61 +45,58 @@ def closest(p: wp.vec3, a: wp.vec3, b: wp.vec3, c: wp.vec3):
 @wp.kernel
 def contact_distances(
     slots: wp.array(dtype=int), points: wp.array2d(dtype=wp.vec3),
-    bodies: wp.array3d(dtype=int), valid: wp.array2d(dtype=int),
+    bodies: wp.array2d(dtype=int), valid: wp.array2d(dtype=int),
     poses: wp.array3d(dtype=float), objects: wp.array2d(dtype=float),
     triangles: wp.array2d(dtype=wp.vec3), ranges: wp.array2d(dtype=int),
     output: wp.array2d(dtype=float)):
     n, k = wp.tid()
     s = slots[n]
     best = float(wp.inf)
-    if valid[s, k] != 0:
+    body = bodies[s, k]
+    if valid[s, k] != 0 and body >= 0:
         oq = wp.quat(objects[n, 3], objects[n, 4], objects[n, 5], objects[n, 6])
         world = wp.quat_rotate(oq, points[s, k]) + wp.vec3(objects[n, 0], objects[n, 1], objects[n, 2])
-        for alias in range(2):
-            body = bodies[s, k, alias]
-            if body >= 0:
-                bq = wp.quat(poses[n, body, 3], poses[n, body, 4], poses[n, body, 5], poses[n, body, 6])
-                local = wp.quat_rotate_inv(bq, world - wp.vec3(poses[n, body, 0], poses[n, body, 1], poses[n, body, 2]))
-                start = ranges[body, 0]
-                count = ranges[body, 1]
-                for offset in range(count):
-                    j = start + offset
-                    delta = local - closest(local, triangles[j, 0], triangles[j, 1], triangles[j, 2])
-                    best = wp.min(best, wp.dot(delta, delta))
+        bq = wp.quat(poses[n, body, 3], poses[n, body, 4], poses[n, body, 5], poses[n, body, 6])
+        local = wp.quat_rotate_inv(bq, world - wp.vec3(poses[n, body, 0], poses[n, body, 1], poses[n, body, 2]))
+        start = ranges[body, 0]
+        count = ranges[body, 1]
+        for offset in range(count):
+            j = start + offset
+            delta = local - closest(local, triangles[j, 0], triangles[j, 1], triangles[j, 2])
+            best = wp.min(best, wp.dot(delta, delta))
     output[n, k] = wp.sqrt(best)
 
 
 @wp.kernel
 def contact_point_normal_distances(
     slots: wp.array(dtype=int), points: wp.array2d(dtype=wp.vec3), row_normals: wp.array2d(dtype=wp.vec3),
-    bodies: wp.array3d(dtype=int), valid: wp.array2d(dtype=int),
+    bodies: wp.array2d(dtype=int), valid: wp.array2d(dtype=int),
     poses: wp.array3d(dtype=float), objects: wp.array2d(dtype=float),
     triangles: wp.array2d(dtype=wp.vec3), triangle_normals: wp.array(dtype=wp.vec3), ranges: wp.array2d(dtype=int),
     lengths: wp.array(dtype=float), output: wp.array2d(dtype=float)):
-    """The direction-aware recall's D (reference_contact.py, AdjustOnTable): min over the row's alias bodies and their
-    accepted triangles of sqrt(d(p_r, triangle)^2 + l^2 (1 + n_r . h) / 2), the distance and the normal term of the SAME
-    triangle (h its outward normal; n_r the row's outward object normal, rotated into the body frame like the point)."""
+    """The direction-aware recall's D (reference_contact.py, AdjustOnTable): min over the accepted triangles of the
+    row's link (a DP's include its pad's) of sqrt(d(p_r, triangle)^2 + l^2 (1 + n_r . h) / 2), the distance and the
+    normal term of the SAME triangle (h its outward normal; n_r the row's outward object normal, rotated into the body
+    frame like the point)."""
     n, k = wp.tid()
     s = slots[n]
     best = float(wp.inf)
-    if valid[s, k] != 0:
+    body = bodies[s, k]
+    if valid[s, k] != 0 and body >= 0:
         oq = wp.quat(objects[n, 3], objects[n, 4], objects[n, 5], objects[n, 6])
         world = wp.quat_rotate(oq, points[s, k]) + wp.vec3(objects[n, 0], objects[n, 1], objects[n, 2])
         normal_world = wp.quat_rotate(oq, row_normals[s, k])
         scale = 0.5 * lengths[n] * lengths[n]
-        for alias in range(2):
-            body = bodies[s, k, alias]
-            if body >= 0:
-                bq = wp.quat(poses[n, body, 3], poses[n, body, 4], poses[n, body, 5], poses[n, body, 6])
-                local = wp.quat_rotate_inv(bq, world - wp.vec3(poses[n, body, 0], poses[n, body, 1], poses[n, body, 2]))
-                normal = wp.quat_rotate_inv(bq, normal_world)
-                start = ranges[body, 0]
-                count = ranges[body, 1]
-                for offset in range(count):
-                    j = start + offset
-                    delta = local - closest(local, triangles[j, 0], triangles[j, 1], triangles[j, 2])
-                    value = wp.dot(delta, delta) + scale * wp.max(1.0 + wp.dot(normal, triangle_normals[j]), 0.0)
-                    best = wp.min(best, value)
+        bq = wp.quat(poses[n, body, 3], poses[n, body, 4], poses[n, body, 5], poses[n, body, 6])
+        local = wp.quat_rotate_inv(bq, world - wp.vec3(poses[n, body, 0], poses[n, body, 1], poses[n, body, 2]))
+        normal = wp.quat_rotate_inv(bq, normal_world)
+        start = ranges[body, 0]
+        count = ranges[body, 1]
+        for offset in range(count):
+            j = start + offset
+            delta = local - closest(local, triangles[j, 0], triangles[j, 1], triangles[j, 2])
+            value = wp.dot(delta, delta) + scale * wp.max(1.0 + wp.dot(normal, triangle_normals[j]), 0.0)
+            best = wp.min(best, value)
     output[n, k] = wp.sqrt(best)
 
 
@@ -240,7 +236,7 @@ def recall_row_distances(
     goals: wp.array(dtype=wp.int64), target_ids: wp.array(dtype=wp.int64), covered: wp.array(dtype=wp.bool),
     level: wp.array(dtype=wp.int64), evaluated_rows: wp.array(dtype=wp.bool), include: wp.array(dtype=wp.bool),
     install: int, points: wp.array2d(dtype=wp.vec3), row_normals: wp.array2d(dtype=wp.vec3),
-    bodies: wp.array3d(dtype=int), valid: wp.array2d(dtype=wp.bool), body_links: wp.array(dtype=int),
+    bodies: wp.array2d(dtype=int), valid: wp.array2d(dtype=wp.bool), body_links: wp.array(dtype=int),
     poses: wp.array3d(dtype=float), objects: wp.array2d(dtype=float), triangles: wp.array2d(dtype=wp.vec3),
     triangle_normals: wp.array(dtype=wp.vec3), ranges: wp.array2d(dtype=int), length: float,
     distance: wp.array2d(dtype=float), normal_distance: wp.array2d(dtype=float), active: wp.array(dtype=int)):
@@ -249,9 +245,9 @@ def recall_row_distances(
     bound ladder row ``level`` (1-based) whose ``evaluated_rows`` flag is on (a row where a recall quantity's gate is
     open or opens later) of a target in the table with at least two validated reference fingers (``covered``) - and,
     at an install (``install`` != 0), only if ``include``. Thread k = 0 writes ``active`` (1 / 0); an inactive
-    environment's rows are left untouched (nothing reads them). A validated row takes, in ONE pass over its alias
-    bodies (its link, a DP's pad; ``body_links`` their articulation links in ``poses`` (n, links, 7)) and their
-    accepted triangles, the plain distance d = min sqrt(|p_r - x|^2) (contact_distances) and the point-normal distance
+    environment's rows are left untouched (nothing reads them). A validated row takes, in ONE pass over its link's
+    accepted triangles (a DP's include its pad's; ``body_links`` the geometry bodies' articulation links in ``poses``
+    (n, links, 7)), the plain distance d = min sqrt(|p_r - x|^2) (contact_distances) and the point-normal distance
     D = min sqrt(|p_r - x|^2 + l^2 max(1 + n_r . h, 0) / 2) of the same triangle candidate
     (contact_point_normal_distances, l = ``length``); an invalid row +inf; a non-finite object or body pose NaN."""
     n, k = wp.tid()
@@ -271,30 +267,28 @@ def recall_row_distances(
     plain = float(wp.inf)
     best = float(wp.inf)
     bad = False
-    if valid[slot, k]:
+    body = bodies[slot, k]
+    if valid[slot, k] and body >= 0:
         oq = wp.quat(objects[n, 3], objects[n, 4], objects[n, 5], objects[n, 6])
         world = wp.quat_rotate(oq, points[slot, k]) + wp.vec3(objects[n, 0], objects[n, 1], objects[n, 2])
         normal_world = wp.quat_rotate(oq, row_normals[slot, k])
         scale = 0.5 * length * length
-        for alias in range(2):
-            body = bodies[slot, k, alias]
-            if body >= 0:
-                link = body_links[body]
-                bq = wp.quat(poses[n, link, 3], poses[n, link, 4], poses[n, link, 5], poses[n, link, 6])
-                local = wp.quat_rotate_inv(bq, world - wp.vec3(poses[n, link, 0], poses[n, link, 1], poses[n, link, 2]))
-                normal = wp.quat_rotate_inv(bq, normal_world)
-                if not (wp.isfinite(local) and wp.isfinite(normal)):
-                    bad = True
-                else:
-                    start = ranges[body, 0]
-                    count = ranges[body, 1]
-                    for offset in range(count):
-                        j = start + offset
-                        delta = local - closest(local, triangles[j, 0], triangles[j, 1], triangles[j, 2])
-                        squared = wp.dot(delta, delta)
-                        plain = wp.min(plain, squared)
-                        value = squared + scale * wp.max(1.0 + wp.dot(normal, triangle_normals[j]), 0.0)
-                        best = wp.min(best, value)
+        link = body_links[body]
+        bq = wp.quat(poses[n, link, 3], poses[n, link, 4], poses[n, link, 5], poses[n, link, 6])
+        local = wp.quat_rotate_inv(bq, world - wp.vec3(poses[n, link, 0], poses[n, link, 1], poses[n, link, 2]))
+        normal = wp.quat_rotate_inv(bq, normal_world)
+        if not (wp.isfinite(local) and wp.isfinite(normal)):
+            bad = True
+        else:
+            start = ranges[body, 0]
+            count = ranges[body, 1]
+            for offset in range(count):
+                j = start + offset
+                delta = local - closest(local, triangles[j, 0], triangles[j, 1], triangles[j, 2])
+                squared = wp.dot(delta, delta)
+                plain = wp.min(plain, squared)
+                value = squared + scale * wp.max(1.0 + wp.dot(normal, triangle_normals[j]), 0.0)
+                best = wp.min(best, value)
     if bad:
         distance[n, k] = float(wp.nan)
         normal_distance[n, k] = float(wp.nan)

@@ -5,9 +5,8 @@ joints j, no host read); it reads only the arm joint reading the actor sees (``q
 real policy process does:
 
 - the latent clipped to [-1, 1], ``a = clip(x)`` (the hand's one-dimensional action map, since 12-11; the square-root
-  map before), is the step's request; the command filter (core/control/command_filter.py, weight ``w_ema``, state ``e``: the previous executed
-  request) executes ``e <- lerp(e, a, w_ema)`` (torch.lerp's two-sided form), which requests the joint velocity
-  ``e v_max_j``;
+  map before), is the step's request: the joint velocity ``a v_max_j`` (no command filter since 2026-12-18, the user's
+  group B; an EMA of the requests from 11-23);
 - the request is acceleration limited against the previous executed velocity, ``|v - v_prev| <= A dt``;
 - the held target moves by ``v dt`` and is projected (anti-windup) into ``q_meas +- w_j``, the windup bound
   ``w_j = b_j + v_max_j (d_arm + d_proprio) dt_tick`` with ``b_j = tau_windup_j / K_j`` (the nominal drive stiffness)
@@ -31,11 +30,12 @@ envelope (libfranka 0.15.0 ``computeUpper/LowerLimitsJointVelocity``, the lab's 
 ends of the ramp, the stricter applies; where it limits the rate, the ramp ends short of the target), and then holds
 its end until the next target arrives. With no delay, no missed command and the envelope not binding, a target arrives
 on every control step's first tick and the ramp position at the arrival is ``q*_{k-1}``: the ramp is the linear
-interpolation from ``q*_{k-1}`` to ``q*_k`` and its rate the executed velocity. The joint control is PhysX's implicit
-joint drive (robots/fr3_sharpa_cfg.py; SimToolReal's arm), a joint PD ``K (q_d - q) + D (qd_d - qd)`` the solver
-integrates implicitly, its force within the joint effort limits: the kernel writes the drive's position target ``q_d``
-(the ramp position), its velocity target ``qd_d`` (the ramp's rate, zero once the ramp has ended) and the joint effort
-(PhysX's gravity compensation ``tau_g`` of the arm joints - the robot's own model in the real loop).
+interpolation from ``q*_{k-1}`` to ``q*_k`` and its rate the executed velocity. The joint control is the implicit joint
+drive (robots/fr3_sharpa_cfg.py; SimToolReal's arm), a joint PD ``K (q_d - q) + D (qd_d - qd)`` the solver integrates
+implicitly (MuJoCo Warp position + velocity actuators), their sum within the joint effort limit: the kernel writes
+the drive's position target ``q_d`` (the ramp position), its velocity target ``qd_d`` (the ramp's rate, zero once the
+ramp has ended) and the joint effort (the gravity compensation ``tau_g`` of the arm joints, Newton's inverse dynamics -
+the robot's own model in the real loop).
 """
 
 from __future__ import annotations
@@ -51,21 +51,13 @@ def fr3_joint_command_kernel(
     actions: wp.array2d(dtype=wp.float32), column0: int,
     measured_pos: wp.array2d(dtype=wp.float32), joint_ids: wp.array(dtype=wp.int32),
     lower: wp.array(dtype=wp.float32), upper: wp.array(dtype=wp.float32), max_speed: wp.array(dtype=wp.float32),
-    windup: wp.array(dtype=wp.float32), acceleration_step: float, dt: float, filter_weight: float,
-    held: wp.array2d(dtype=wp.float32), velocity: wp.array2d(dtype=wp.float32),
-    executed: wp.array2d(dtype=wp.float32), discard: wp.array2d(dtype=wp.float32),
+    windup: wp.array(dtype=wp.float32), acceleration_step: float, dt: float,
+    held: wp.array2d(dtype=wp.float32), velocity: wp.array2d(dtype=wp.float32), discard: wp.array2d(dtype=wp.float32),
 ):
     n = wp.tid()
     joints = held.shape[1]
     for j in range(joints):
-        bounded = wp.min(wp.max(actions[n, column0 + j], -1.0), 1.0)
-        # The command filter before the acceleration limiter: torch.lerp(executed, bounded, w) in its two-sided form
-        # (the hand's filter and the high-pass replay use torch.lerp; w = 1 returns the bounded request unchanged).
-        origin_request = executed[n, j]
-        request = bounded - (bounded - origin_request) * (1.0 - filter_weight)
-        if filter_weight < 0.5:
-            request = origin_request + filter_weight * (bounded - origin_request)
-        executed[n, j] = request
+        request = wp.min(wp.max(actions[n, column0 + j], -1.0), 1.0)
         center = measured_pos[n, joint_ids[j]]
         origin = held[n, j]
         previous = velocity[n, j]
@@ -78,20 +70,18 @@ def fr3_joint_command_kernel(
         velocity[n, j] = wp.min(wp.max((target - origin) / dt, -max_speed[j]), max_speed[j])
 
 
-def reference_joint_command(actions, measured_pos, held, velocity, executed, lower, upper, max_speed, windup,
-                            acceleration_step: float, dt: float, filter_weight: float):
-    """Torch reference of ``fr3_joint_command_kernel`` on arm columns: returns (held, velocity, executed request,
-    discard in full steps). Differentiable in ``actions`` inside the clip (the bounds loss's arm chain,
-    core/control/command_chain.py)."""
-    bounded = actions.clamp(-1.0, 1.0)
-    request = torch.lerp(executed, bounded, filter_weight)
+def reference_joint_command(actions, measured_pos, held, velocity, lower, upper, max_speed, windup,
+                            acceleration_step: float, dt: float):
+    """Torch reference of ``fr3_joint_command_kernel`` on arm columns: returns (held, velocity, discard in full
+    steps). Differentiable in ``actions`` inside the clip (the bounds loss's arm chain, core/control/command_chain.py)."""
+    request = actions.clamp(-1.0, 1.0)
     speed = torch.minimum(torch.maximum(request * max_speed, velocity - acceleration_step), velocity + acceleration_step)
     requested = held + speed * dt
     target = torch.minimum(torch.maximum(requested, measured_pos - windup), measured_pos + windup)
     target = torch.minimum(torch.maximum(target, lower), upper)
     realized = torch.minimum(torch.maximum((target - held) / dt, -max_speed), max_speed)
     discard = (requested - target).abs() / (max_speed * dt)
-    return target, realized, request, discard
+    return target, realized, discard
 
 
 @wp.func

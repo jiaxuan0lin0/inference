@@ -10,6 +10,7 @@ from collections.abc import Sequence
 import torch
 from manipulation.tensor_checks import require
 from manipulation.tensor_rows import fill_rows, row_index
+from manipulation.tasks.functional_grasping.core.newton.solver_health import SOLVER_FAULT_TERM
 
 
 def log_potential(error: torch.Tensor, *, scale: float, epsilon: float) -> torch.Tensor:
@@ -134,11 +135,12 @@ class AbsolutePotentialCredit:
 
 
 def failure_term_names(termination_manager) -> tuple[str, ...]:
-    """The failure endings: every active termination that is neither ``success`` nor a time-out. (Until 11-22
-    AdjustOnTable's lift_drop was a neutral ending - stopped, potentials kept, no failure settlement; the drop ending is
-    gone, stages/adjustontable/lift.py.)"""
+    """The failure endings: every active termination that is neither ``success``, a time-out nor the solver fault (an
+    ending without a task outcome, core/newton/solver_health.solver_fault). (Until 11-22 AdjustOnTable's lift_drop was
+    a neutral ending - stopped, potentials kept, no failure settlement; the drop ending is gone,
+    stages/adjustontable/lift.py.)"""
     return tuple(name for name in termination_manager.active_terms
-                 if name != "success" and not termination_manager.get_term_cfg(name).time_out)
+                 if name not in ("success", SOLVER_FAULT_TERM) and not termination_manager.get_term_cfg(name).time_out)
 
 
 def failure_terminations(env: ManagerBasedRLEnv) -> torch.Tensor:

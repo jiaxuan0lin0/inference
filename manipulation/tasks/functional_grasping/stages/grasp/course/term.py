@@ -3,7 +3,6 @@ import math
 import os
 from typing import TYPE_CHECKING
 import torch
-from manipulation.tasks.functional_grasping.core.rl.smoothness_lanes import training_lanes
 from manipulation.tasks.functional_grasping.core.task_state.tracker import get_task_state
 from manipulation.tasks.functional_grasping.stages.grasp.course.course import ToleranceCourse
 DEFAULT_TRAINING_EMA_ALPHA = 0.5
@@ -130,8 +129,7 @@ class ToleranceCourseTerm(ManagerTermBase):
         valid = target_ids > 0
         self._episode_target[ids[~valid]] = -1
         self._bind_difficulty(env, ids[valid], target_ids[valid])
-        # The smoothness lanes (core/rl/smoothness_lanes.py) run at their target's difficulty but are no gate rows.
-        mask = self._outcome_ready[ids] & valid & training_lanes(env)[ids]
+        mask = self._outcome_ready[ids] & valid
         replay = self.continuation_pool
         if replay is not None:
             mask &= replay.curriculum_eligible[ids]

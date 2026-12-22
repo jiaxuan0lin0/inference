@@ -215,7 +215,9 @@ S2_V3_AXIALNUT_MOUNT = HandMount(
     plate_mass_kg=0.0,
     sharpa_boxes_palm=(),
     adapter="assets/fr3_sharpa/fr3_w01_pla_p4_v3_axialnut_adapter.npz",
-    usd="assets/fr3_sharpa/fr3_sharpa_arm_v3_axialnut.usda",
+    # The Newton composition (scripts/functional_grasping/build_fr3_sharpa_hifi_newton_asset.py): the same FR3, bracket
+    # and mount transform, the hand converted from the official high-fidelity MJCF.
+    usd="assets/fr3_sharpa/fr3_sharpa_hifi_newton.usda",
 )
 # The S2 mount's adapters by the name FR3_ADAPTER takes; every process of a run (the training workers, the offline
 # table and asset tools) reads the same variable.

@@ -15,13 +15,14 @@ from manipulation.tasks.functional_grasping.core.scene.object_cloud import (
 
 """TargetSet objects: scene spawn configuration and per-environment runtime tables.
 
-The scene spawns one USD per object under the single ``{ENV_REGEX_NS}/Object`` prim path and
-Isaac Lab's heterogeneous cloner assigns each environment one of them for the whole run. Each USD is its (object,
-scale) pair's physical-size asset with the printed solid's mass, centre of mass and inertia authored
-(core/scene/object_mass_properties.py), spawned at scale 1. :func:`object_catalog` reads the assignment from the clone
-plan once, checks every environment's PhysX mass properties against its object's authored ones and holds the
-per-object rest poses, volumes, mass properties and geometry that resets, observations, the tracker and the mass event
-(object_density.py) share.
+The scene spawns one USD per object under the single ``{ENV_REGEX_NS}/Object`` prim path as the variants of one Newton
+body. Each USD is its (object, scale) pair's physical-size asset with the printed solid's mass, centre of mass and
+inertia authored (core/scene/object_mass_properties.py), spawned at scale 1. The clone strategy sets every
+environment's initial object; a reset may switch it (:meth:`ObjectCatalog.assign`, the AdjustOnTable reset's object
+swap). :func:`object_catalog` reads the initial assignment from the clone plan once, checks every environment's Newton
+mass properties against its object's authored ones and holds the per-object rest poses, volumes, mass properties and
+geometry that resets, observations, the tracker and the mass event (object_density.py) share, and the live
+per-environment object index they read.
 """
 
 
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
     )
 
 
-# Each environment's spawned PhysX mass properties against its object's authored ones (float32 storage in PhysX:
+# Each environment's spawned Newton mass properties against its object's authored ones (float32 storage:
 # relative errors ~1e-7): mass relative, centre of mass [m], inertia relative to the object's largest element.
 OBJECT_MASS_RELATIVE_TOLERANCE = 1.0e-5
 OBJECT_COM_TOLERANCE_M = 1.0e-6
@@ -81,25 +82,20 @@ def dataset_object_cfgs(objects: Sequence[TargetObject]) -> tuple[DatasetObjectC
     )
 
 
-def dataset_object_spawn_cfg(specs: Sequence[DatasetObjectCfg], rigid_props):
-    """One USD per object, spawned at scale 1 (each USD is its pair's physical-size asset), sharing the task's
-    rigid-body properties.
+def dataset_object_spawn_cfg(specs: Sequence[DatasetObjectCfg]):
+    """One USD per object, spawned at scale 1 (each USD is its pair's physical-size asset), as the variants of one
+    Newton body (``MultiUsdFileCfg(static=False)``): geometry stored once, each world holding the shape rows of the
+    largest variant, the variant selectable per world at reset (``RigidObject.write_mesh_variant_to_sim``). The clone
+    strategy (core/scene/clone_strategy.py) sets each world's initial variant; the AdjustOnTable reset switches it to the
+    drawn target's object (core/mdp/reset.py, ObjectCatalog.assign).
 
-    The spawned mass properties are the USD's authored ones; the startup mass event (object_density.py) sets each
-    environment's mass and scales its inertia. Each object's physics material becomes one scene-global copy keyed by
-    its object key (shared_materials.py), not one PhysX material per environment.
+    The spawned mass properties are the USD's authored ones (a variant selection restores them); the startup mass event
+    (object_density.py) sets each environment's mass and scales its inertia after the selection.
     """
 
     import isaaclab.sim as sim_utils
 
-    from manipulation.tasks.functional_grasping.core.scene.materials import (
-        SharedMaterialUsdFileCfg,
-    )
-
-    return sim_utils.MultiAssetSpawnerCfg(
-        assets_cfg=[SharedMaterialUsdFileCfg(usd_path=spec.usd_path, material_key=spec.object_key) for spec in specs],
-        rigid_props=rigid_props,
-    )
+    return sim_utils.MultiUsdFileCfg(usd_path=[spec.usd_path for spec in specs], static=False)
 
 
 def object_catalog_contract(specs: Sequence[DatasetObjectCfg]) -> list[dict]:
@@ -135,7 +131,11 @@ def up_axis_object(quaternion_xyzw: torch.Tensor) -> torch.Tensor:
 
 
 class ObjectCatalog:
-    """Per-object tables and the fixed per-environment object index of a dataset-object scene."""
+    """Per-object tables and the live per-environment object index of a dataset-object scene.
+
+    ``env_object_index`` (N,) int64 (catalog index), ``global_env_object_index`` (N,) int64 (configured catalog slot) and
+    their int32 mirrors are written in place by :meth:`assign` only: their readers (kernels, observations, the reset,
+    the mass event) hold these tensors and read them at each use."""
 
     def __init__(
         self,
@@ -168,14 +168,15 @@ class ObjectCatalog:
         index = torch.as_tensor(env_object_index, dtype=torch.long, device=device)
         if index.ndim != 1 or (index.numel() and (index.min() < 0 or index.max() >= self.count)):
             raise ValueError("env_object_index must be a 1-D tensor of valid object indices.")
-        self.env_object_index = index
+        self.env_object_index = index.clone()
+        # Each catalog object's configured slot (K,) int64.
+        self.global_slot = torch.tensor(self.global_slots, dtype=torch.long, device=device)
         # Every environment's object as its configured catalog slot (the policy's object-index input, the same on every
         # rank whatever its catalog holds).
-        self.global_env_object_index = torch.tensor(self.global_slots, dtype=torch.long, device=device)[index]
-        self.active_slots = tuple(int(k) for k in index.unique(sorted=True).cpu().tolist())
-        self.env_ids_by_object = tuple(
-            torch.nonzero(index == k, as_tuple=False).flatten() for k in range(self.count)
-        )
+        self.global_env_object_index = self.global_slot[self.env_object_index]
+        # int32 mirrors for the Warp kernels that take the index (the pad reach, the hand-object tokens).
+        self.env_object_index_int32 = self.env_object_index.to(torch.int32)
+        self.global_env_object_index_int32 = self.global_env_object_index.to(torch.int32)
         hulls, surfaces = [], []
         for spec in specs:
             geometry_path = Path(spec.geometry_path)
@@ -209,9 +210,21 @@ class ObjectCatalog:
                                           device=device).reshape(-1, 3, 3)
 
     def per_env(self, values: torch.Tensor) -> torch.Tensor:
-        """Gather a per-object table (K, ...) into a per-environment one (N, ...)."""
+        """Gather a per-object table (K, ...) into a per-environment one (N, ...) at the current assignment."""
 
         return values.index_select(0, self.env_object_index)
+
+    def assign(self, env_ids: torch.Tensor, objects: torch.Tensor) -> None:
+        """The environments ``env_ids`` (n,) int64 now hold the catalog objects ``objects`` (n,) int64: the live index,
+        the configured slots and both int32 mirrors, in place, and the kinematic orientation cache of those rows
+        invalidated. The caller selects the simulator's variants (the reset's swap). Device work, no host access."""
+        self.env_object_index.index_copy_(0, env_ids, objects)
+        slots = self.global_slot.index_select(0, objects)
+        self.global_env_object_index.index_copy_(0, env_ids, slots)
+        self.env_object_index_int32.index_copy_(0, env_ids, objects.to(torch.int32))
+        self.global_env_object_index_int32.index_copy_(0, env_ids, slots.to(torch.int32))
+        if self._fixed_orientation_cache is not None:
+            self._fixed_orientation_cache[0].index_fill_(0, env_ids, math.nan)
 
     def _set_hulls(self, hulls) -> None:
         self.hull_sizes = tuple(len(hull) for hull in hulls)
@@ -259,6 +272,20 @@ class ObjectCatalog:
         points, excluded = self._hull_tables()
         return (rz @ points.T).masked_fill_(excluded, math.inf).amin(dim=-1)
 
+    def lowest_point_offset_rows(self, rows: torch.Tensor, quaternion_xyzw: torch.Tensor) -> torch.Tensor:
+        """:meth:`lowest_point_offset` of the environments ``rows`` (M,) int64 only at their orientations (M, 4): on
+        CUDA the same kernel per row, so each row's value is the one the all-environment call gives it (the reset's
+        start scan reads a few rows)."""
+        if quaternion_xyzw.is_cuda and quaternion_xyzw.dtype == self.hull_points_m.dtype == torch.float32:
+            from .hull_support import object_minimum
+            return object_minimum(quaternion_xyzw.contiguous(), self.env_object_index[rows], self.hull_points_m,
+                                  self._hull_sizes_device)
+        q = quaternion_xyzw / torch.linalg.vector_norm(quaternion_xyzw, dim=-1, keepdim=True).clamp_min(1.0e-12)
+        x, y, z, w = q.unbind(-1)
+        rz = torch.stack((2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)), -1)
+        points, excluded = self._hull_tables()
+        return (rz @ points.T).masked_fill_(excluded[rows], math.inf).amin(dim=-1)
+
 
     def hull_z_range_of(self, objects: torch.Tensor, quaternion_xyzw: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Lowest and highest hull points' heights relative to the origin of objects ``objects`` (n,) at orientations
@@ -284,18 +311,17 @@ class ObjectCatalog:
 
 
     def _hull_tables(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """Every object's hull vertices in one (V, 3) table and, per environment, the columns of the other objects
-        (N, V); built once (the environment-to-object index is fixed for the run)."""
+        """Every object's hull vertices in one (V, 3) table (built once) and, per environment, the columns of the other
+        objects (N, V) at the current assignment (the CPU path's mask)."""
         tables = getattr(self, "_hull_tables_cache", None)
         if tables is None:
-            active = getattr(self, "active_slots", tuple(range(len(self.hull_sizes))))
-            hulls = tuple(self.hull_points(index) for index in active)
+            hulls = tuple(self.hull_points(index) for index in range(len(self.hull_sizes)))
             points = torch.cat(hulls)
             owner = torch.cat([torch.full((len(hull),), k, dtype=torch.long, device=points.device)
-                               for k, hull in zip(active, hulls)])
-            excluded = owner.unsqueeze(0) != self.env_object_index.to(points.device).unsqueeze(1)
-            tables = self._hull_tables_cache = (points, excluded)
-        return tables
+                               for k, hull in enumerate(hulls)])
+            tables = self._hull_tables_cache = (points, owner)
+        points, owner = tables
+        return points, owner.unsqueeze(0) != self.env_object_index.to(points.device).unsqueeze(1)
 
 
     def max_extent_m(self) -> torch.Tensor:
@@ -306,30 +332,25 @@ class ObjectCatalog:
         return self._max_extent_m
 
 
-def env_object_indices_from_clone_plan(env, asset_name: str = "object") -> torch.Tensor:
-    """Each environment's spawn variant of ``asset_name``, read from the scene's heterogeneous clone plan; with a single
-    variant every environment holds it (IsaacLab clones such a scene homogeneously: its plan holds only the
-    environment root, no row for the asset)."""
+def spawn_variant_count(asset) -> int:
+    """The number of spawn variants of an asset (a ``MultiUsdFileCfg``'s USDs; 1 for a plain spawn)."""
+    paths = getattr(getattr(asset.cfg, "spawn", None), "usd_path", None)
+    return len(paths) if isinstance(paths, (list, tuple)) else 1
 
-    scene = env.scene
-    asset = scene[asset_name]
-    if len(getattr(getattr(asset.cfg, "spawn", None), "assets_cfg", ()) or ()) == 1:
-        return torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
-    clone_plan = getattr(scene, "clone_plan", None)
-    if clone_plan is None:
-        raise RuntimeError("A dataset-object scene needs the scene's heterogeneous clone plan.")
-    destination = asset.cfg.prim_path.replace(scene.env_regex_ns, scene.env_fmt)
-    rows = [row for row, value in enumerate(clone_plan.destinations) if value == destination]
-    mask = clone_plan.clone_mask[rows].to(device=env.device, dtype=torch.long)
-    if mask.ndim != 2 or mask.shape[1] != env.num_envs or not torch.all(mask.sum(dim=0) == 1).item():
-        raise RuntimeError("Every environment must hold exactly one object variant.")
-    return torch.argmax(mask, dim=0)
+
+def env_object_indices_from_clone_plan(env) -> torch.Tensor:
+    """Each environment's object variant: the clone strategy's layout the environment recorded before building its
+    scene (core/env.py ``object_variant_layout``). The environment selects these variants in ``init_solver`` (its first
+    solver-init hook; the scene is built in sorted order, clone_strategy.ObjectBalancedClone), after Isaac Lab has
+    built the class event terms that already need the catalog (PHYSICS_READY), so the model's ``body_variant`` still
+    reads 0 everywhere then; the environment checks it against this layout after construction."""
+    return torch.as_tensor(env.object_variant_layout, dtype=torch.long, device=env.device).clone()
 
 
 def spawned_mass_property_errors(catalog: ObjectCatalog, mass: torch.Tensor, center_of_mass: torch.Tensor,
                                  inertia: torch.Tensor) -> dict[str, torch.Tensor]:
     """Per environment (N,): the relative mass error, the centre-of-mass distance [m] and the largest inertia element
-    error relative to the object's largest element, of the spawned PhysX values ``mass`` (N,) [kg],
+    error relative to the object's largest element, of the spawned Newton values ``mass`` (N,) [kg],
     ``center_of_mass`` (N, 3) [m] in the body frame and ``inertia`` (N, 3, 3) [kg m^2] about it against each
     environment's object's authored values."""
 
@@ -376,35 +397,43 @@ def object_catalog(env) -> ObjectCatalog | None:
         setattr(env, CATALOG_ATTRIBUTE, False)
         return None
     asset = env.scene["object"]
-    spawn = getattr(asset.cfg, "spawn", None)
-    variants = len(getattr(spawn, "assets_cfg", ()) or ())
+    variants = spawn_variant_count(asset)
     catalog = scene_catalog(env.cfg, env_object_indices_from_clone_plan(env), device=env.device, variants=variants)
-    # The assignment and the USDs against PhysX: every environment's spawned mass, centre of mass and inertia are its
-    # object's authored ones (read before the startup mass draw sets the masses, object_density.py) - a swapped clone
-    # assignment, a scaled body or a principal-frame mix-up fails here.
+    # The assignment and the USDs against Newton: every environment's spawned mass, centre of mass and inertia are its
+    # object's authored ones - a swapped clone assignment, a scaled body or a principal-frame mix-up fails here. Read
+    # once the variants are selected (init_solver: the environment's solver-init hook runs first, core/env.py) and before
+    # the startup mass draw sets the masses (object_density.py, a startup event of load_managers, after sim.reset).
     data = asset.data
 
     def spawned(value):
         return (value.torch if hasattr(value, "torch") else torch.as_tensor(value)).to(env.device)
 
-    errors = spawned_mass_property_errors(catalog, spawned(data.body_mass)[:, 0],
-                                          spawned(data.body_com_pose_b)[:, 0, :3],
-                                          spawned(data.body_inertia)[:, 0].reshape(-1, 3, 3))
-    limits = {"mass": OBJECT_MASS_RELATIVE_TOLERANCE, "center_of_mass": OBJECT_COM_TOLERANCE_M,
-              "inertia": OBJECT_INERTIA_RELATIVE_TOLERANCE}
-    stacked = torch.stack(tuple(errors[name] for name in limits))
-    worst, worst_env = (values.tolist() for values in stacked.max(dim=1))
-    for (name, limit), value, env_id in zip(limits.items(), worst, worst_env):
-        if not math.isfinite(value) or value > limit:
-            key = catalog.keys[int(catalog.env_object_index[env_id])]
-            raise RuntimeError(f"Environment {env_id}'s spawned PhysX {name} differs from its object {key!r}'s "
-                               f"authored one ({value:.3g} > {limit:g}).")
-    counts = ", ".join(f"{catalog.keys[k]} {catalog.env_ids_by_object[k].numel()}" for k in catalog.active_slots)
-    print(f"[INFO] Dataset objects per environment: {counts}; spawned mass properties are the authored ones (mass "
-          f"{worst[0]:.1e}, centre of mass {worst[1]:.1e} m, inertia {worst[2]:.1e}).")
+    def verify() -> None:
+        errors = spawned_mass_property_errors(catalog, spawned(data.body_mass)[:, 0],
+                                              spawned(data.body_com_pose_b)[:, 0, :3],
+                                              spawned(data.body_inertia)[:, 0].reshape(-1, 3, 3))
+        limits = {"mass": OBJECT_MASS_RELATIVE_TOLERANCE, "center_of_mass": OBJECT_COM_TOLERANCE_M,
+                  "inertia": OBJECT_INERTIA_RELATIVE_TOLERANCE}
+        stacked = torch.stack(tuple(errors[name] for name in limits))
+        worst, worst_env = (values.tolist() for values in stacked.max(dim=1))
+        for (name, limit), value, env_id in zip(limits.items(), worst, worst_env):
+            if not math.isfinite(value) or value > limit:
+                key = catalog.keys[int(catalog.env_object_index[env_id])]
+                raise RuntimeError(f"Environment {env_id}'s spawned Newton {name} differs from its object {key!r}'s "
+                                   f"authored one ({value:.3g} > {limit:g}).")
+        held = torch.bincount(catalog.env_object_index, minlength=catalog.count).tolist()
+        counts = ", ".join(f"{key} {n}" for key, n in zip(catalog.keys, held) if n)
+        print(f"[INFO] Dataset objects per environment: {counts}; spawned mass properties are the authored ones (mass "
+              f"{worst[0]:.1e}, centre of mass {worst[1]:.1e} m, inertia {worst[2]:.1e}).")
+
+    backend = env.sim.backend_manager.backend
+    if backend.solver is None:
+        backend.solver_init_callbacks.append(verify)
+    else:
+        verify()
     setattr(env, CATALOG_ATTRIBUTE, catalog)
     return catalog
 
 
-__all__ = ['DatasetObjectCfg', 'ObjectCatalog', 'dataset_object_cfgs', 'dataset_object_spawn_cfg', 'env_object_indices_from_clone_plan', 'object_catalog', 'scene_catalog', 'up_axis_object', 'object_catalog_contract', 'spawned_mass_property_errors']
+__all__ = ['DatasetObjectCfg', 'ObjectCatalog', 'dataset_object_cfgs', 'dataset_object_spawn_cfg', 'env_object_indices_from_clone_plan', 'object_catalog', 'scene_catalog', 'spawn_variant_count', 'up_axis_object', 'object_catalog_contract', 'spawned_mass_property_errors']
 

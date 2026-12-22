@@ -1,10 +1,9 @@
 """The right Sharpa Wave hand (MIT mode) on a Franka FR3 through the 90-degree L-bracket.
 
-The composed asset (the mount's, fr3_sharpa_geometry.HAND_MOUNT.usd: for the default V3 AxialNut adapter
-assets/fr3_sharpa/fr3_sharpa_arm_v3_axialnut.usda; built by scripts/functional_grasping/build_fr3_sharpa_asset.py)
-keeps every hand joint, MIT gain, collider, material and body name of the floating asset (FLOATING_SHARPA_RUBBER_USD_PATH)
-and replaces the six virtual base joints by the FR3's seven. The hand's actuator, contact offsets and articulation
-solver settings are the floating configuration's.
+The composed Newton asset (the mount's, fr3_sharpa_geometry.HAND_MOUNT.usd: for the default V3 AxialNut adapter
+assets/fr3_sharpa/fr3_sharpa_hifi_newton.usda; built by scripts/functional_grasping/build_fr3_sharpa_hifi_newton_asset.py)
+is one articulation of 29 DOF: the FR3's seven joints and the hand converted from the official high-fidelity MJCF, with
+the official MIT USD's fixed Kp / Kd, effort and velocity limits as its angular drives.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ import math
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import IdealPDActuatorCfg, ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg
+from isaaclab_newton.sim.schemas import NewtonArticulationCfg
 
 from .fr3_sharpa_geometry import (
     FR3_ARMATURE_KG_M2,
@@ -53,22 +53,11 @@ FR3_SHARPA_CFG = ArticulationCfg(
     prim_path="{ENV_REGEX_NS}/Robot",
     spawn=sim_utils.UsdFileCfg(
         usd_path=str(FR3_SHARPA_USD_PATH),
-        # The floating hand's TacMap collision margins, on every collider of the composed articulation.
-        collision_props=sim_utils.CollisionPropertiesCfg(
-            collision_enabled=True,
-            contact_offset=2.0e-4,
-            rest_offset=-1.0e-4,
-            # The hand's torsional friction (user 12-15/16: a fixed 5 mm patch on every hand collider, nothing else)
-            # is authored on its hulls (scripts/functional_grasping/build_sharpa_hifi_colliders.py); applying it here
-            # would reach every collider of the articulation.
-        ),
+        # Contact margin, gap, stiffness and friction are the Newton scene's (the asset's authored values and the
+        # scene's NewtonShapeCfg); the per-contact friction is written by the pair-table kernel.
         # Self-collisions on: the asset filters only the FR3 link pairs Franka's SRDF disables and the bracket against
-        # link7 (fr3_sharpa_geometry); the floating hand's solver settings.
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
-            enabled_self_collisions=True,
-            solver_position_iteration_count=8,
-            solver_velocity_iteration_count=1,
-        ),
+        # link7 (fr3_sharpa_geometry).
+        articulation_props=[NewtonArticulationCfg(self_collision_enabled=True)],
         activate_contact_sensors=False,
     ),
     init_state=ArticulationCfg.InitialStateCfg(
@@ -78,18 +67,18 @@ FR3_SHARPA_CFG = ArticulationCfg(
         joint_vel={".*": 0.0},
     ),
     actuators={
-        # The joint PD: PhysX's implicit joint drive at the calibrated K / D (fr3_sharpa_geometry), its force within
-        # the effort limits; the arm action (core/control/arm_actions.py) writes its position and velocity targets (the
-        # controller's ramp) and the gravity compensation as the joint effort every physics tick.
+        # The joint PD: an implicit MuJoCo position actuator at the calibrated K / D (fr3_sharpa_geometry), its force
+        # within the effort limits; the arm action (core/control/arm_actions.py) writes its position and velocity
+        # targets (the controller's ramp) and the gravity compensation as the joint effort every physics tick. MJWarp
+        # does not enforce joint velocity limits; the action's speed limits stay the task-level ones.
         "fr3_arm": ImplicitActuatorCfg(
             joint_names_expr=list(FR3_JOINT_NAMES),
             stiffness=_per_joint(FR3_STIFFNESS_NM_RAD),
             damping=_per_joint(FR3_DAMPING_NM_S_RAD),
             armature=_per_joint(FR3_ARMATURE_KG_M2),
             friction=_per_joint(FR3_FRICTION_NM),
-            dynamic_friction=_per_joint(FR3_FRICTION_NM),
-            effort_limit_sim=_per_joint(FR3_EFFORT_LIMITS_NM),
-            velocity_limit_sim=_per_joint(FR3_VELOCITY_LIMITS_RAD_S),
+            joint_effort_limit=_per_joint(FR3_EFFORT_LIMITS_NM),
+            joint_velocity_limit=_per_joint(FR3_VELOCITY_LIMITS_RAD_S),
         ),
         "sharpa_hand": IdealPDActuatorCfg(
             joint_names_expr=list(SHARPA_JOINT_NAMES),

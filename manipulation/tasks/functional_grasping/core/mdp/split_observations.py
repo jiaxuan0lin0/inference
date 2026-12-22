@@ -5,13 +5,15 @@ actor's task head chooses the net drive and a private split head chooses how the
 share it (u_q = m_v + m_n, u_f = m_v - m_n); the head is trained only by a supervised ownership target.
 
 * ``hand_split`` (actor, real-readable): ``SharpaMITAction.split_state()`` - the PD offset p, the held feed-forward f, the
-  PD offsets of the command bounds and the feed-forward bound, in full increments; the command filter's two states and
-  the joint reading [rad]. The analytic split reads the first seven, the force heads f, the bound and the reading
+  PD offsets of the command bounds and the feed-forward bound, in full increments; the joint reading [rad] (the command
+  filter's two states left with the filter, 2026-12-18). The analytic split reads the first five, the force heads f,
+  the bound and the reading
   (core/rl/model/d2.py), the split head's network only p and f (core/rl/split_head.HEAD_FEATURES, the user 12-08); it
   is not fused into the trunk.
 * ``split_teacher`` (simulation truth, never an actor or critic input): per joint the summed Object + Table normal force
-  [N] on the bodies distal to that joint (the links the joint moves; core/sensing/joint_contact_load.py). Only the
-  teacher loss reads it, as the load label.
+  [N] on the bodies distal to that joint (the links the joint moves; core/sensing/joint_contact_load.py);
+  NO_LABEL_N on a tick with a contact fault (no label). Only the teacher loss reads it, as the load label (masked where
+  negative).
 """
 
 from __future__ import annotations
@@ -32,7 +34,6 @@ from manipulation.tasks.functional_grasping.core.sensing.joint_contact_load impo
     JOINT_DISTAL_BODIES,
     joint_distal_incidence,
 )
-from manipulation.tasks.functional_grasping.core.sensing.partner_forces import contact_partner_force_magnitudes
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -40,14 +41,16 @@ if TYPE_CHECKING:
 HAND_SPLIT_KEY = "hand_split"
 SPLIT_TEACHER_KEY = "split_teacher"
 HAND_SPLIT_FEATURES = ("p_increments", "f_increments", "p_lo_increments", "p_hi_increments", "f_max_increments",
-                       "filter_position_request", "filter_feedforward_request", "joint_reading_rad")
+                       "joint_reading_rad")
 HAND_SPLIT_DIM = len(HAND_SPLIT_FEATURES) * len(SHARPA_JOINT_NAMES)
 SPLIT_TEACHER_DIM = len(SHARPA_JOINT_NAMES)
+NO_LABEL_N = -1.0
+"""The split teacher's label on a tick with a contact fault: no label (a load is never negative)."""
 
 
 class HandSplitObservation(ManagerTermBase):
-    """(N, 8 x 22): ``SharpaMITAction.split_state()`` flattened feature-major (all joints' p, then f, p_lo, p_hi, f_max,
-    the two command-filter states, the joint reading)."""
+    """(N, 6 x 22): ``SharpaMITAction.split_state()`` flattened feature-major (all joints' p, then f, p_lo, p_hi, f_max,
+    the joint reading)."""
 
     feature_dim = HAND_SPLIT_DIM
     COLUMNS = tuple(f"{feature}_{joint}" for feature in HAND_SPLIT_FEATURES for joint in SHARPA_JOINT_NAMES)
@@ -81,31 +84,24 @@ class SplitTeacherObservation(ManagerTermBase):
     COLUMNS = tuple(f"distal_object_table_force_n_{joint}" for joint in SHARPA_JOINT_NAMES)
 
     def __init__(self, cfg: ObsTerm, env: ManagerBasedEnv) -> None:
+        from manipulation.tasks.functional_grasping.core.task_state.tracker import TASK_STATE_ACTION_TERM_NAME
+
         super().__init__(cfg, env)
         self._sensors = tuple(HAND_OBJECT_TABLE_CONTACT_SENSOR_NAMES)
+        self._tracker = env.action_manager.get_term(TASK_STATE_ACTION_TERM_NAME)
+        if tuple(self._tracker.cfg.hand_contact_sensor_names) != self._sensors:
+            raise ValueError("The split teacher's rows must be the task state's hand contact rows.")
         self._incidence = joint_distal_incidence(self._sensors).to(env.device)
 
     def __call__(self, env: ManagerBasedEnv) -> torch.Tensor:
-        # joint_contact_load.distal_contact_load, its per-sensor forces read through the combined view where it exists.
-        return hand_partner_force_magnitudes(env, self._sensors).sum(dim=-1) @ self._incidence.T
-
-
-def hand_partner_force_magnitudes(env: ManagerBasedEnv, sensor_names) -> torch.Tensor:
-    """``contact_partner_force_magnitudes`` of these hand sensors: from the task state's combined hand contact view
-    (core/sensing/hand_contact_view.py) once it exists and covers exactly these sensors - one PhysX force-matrix call
-    instead of two tensor-API calls and a copy per sensor, the same per-(body, filter) forces, zero for environments not
-    stepped since their reset as in the sensors' buffers - else sensor by sensor."""
-    from manipulation.tasks.functional_grasping.core.sensing.hand_contact_view import HandContactView
-    from manipulation.tasks.functional_grasping.core.task_state.tracker import TASK_STATE_ACTION_TERM_NAME
-
-    names = tuple(sensor_names)
-    manager = getattr(env, "action_manager", None)
-    tracker = (manager.get_term(TASK_STATE_ACTION_TERM_NAME)
-               if manager is not None and TASK_STATE_ACTION_TERM_NAME in manager.active_terms else None)
-    view = getattr(tracker, "_hand_contact_view", None)
-    if isinstance(view, HandContactView) and view.sensor_names == names:
-        return view.force_magnitudes()
-    return contact_partner_force_magnitudes(env, names)
+        # The distal loads (joint_contact_load.py) of the task state's contact rows (core/sensing/contact_sensing.py: per
+        # row the magnitude of the summed Object / Table normal force) of the latest physics tick. A tick whose contacts
+        # are incomplete or invalid (contact_fault) has no label: NO_LABEL_N (negative; the rollout's NaN guard reads
+        # every group), masked by the teacher (core/rl/split_teacher.py).
+        self._tracker.sync_latest()
+        sensing = self._tracker.contact_sensing
+        load = sensing.hand_force_n.sum(dim=-1) @ self._incidence.T
+        return torch.where(sensing.contact_fault.any(dim=1, keepdim=True), NO_LABEL_N, load)
 
 
 @configclass

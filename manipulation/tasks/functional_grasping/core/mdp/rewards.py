@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 import torch
 from collections.abc import Sequence
 from isaaclab.managers import ManagerTermBase
+from manipulation.controllers.projected_joint_force import projected_joint_forces
 from manipulation.tensor_rows import fill_rows, row_index
 from manipulation.tasks.functional_grasping.core.control.joint_index import (
     joint_effort_limits,
@@ -79,10 +80,11 @@ class TableContactCost(ManagerTermBase):
 
 
 class HandJointLoadCost(ManagerTermBase):
-    """The squared effort-limit share of every hand joint's projected joint force, summed over the joints and sampled at
-    the end of the control step, as a cost rate per second (the reward manager integrates it over the step). A rate
-    since the 60 Hz line (2026-11-15): the term returned it per transition before, so the stages' weight -0.011 per 20 Hz
-    step is -0.22 per second now, the same physical cost at any control rate."""
+    """The squared effort-limit share of every hand joint's projected joint force (the generalized force through the joint:
+    actuator, applied, passive, stop and dry-friction forces, manipulation/controllers/projected_joint_force.py), summed
+    over the joints and sampled at the end of the control step, as a cost rate per second (the reward manager integrates
+    it over the step). A rate since the 60 Hz line (2026-11-15): the term returned it per transition before, so the
+    stages' weight -0.011 per 20 Hz step is -0.22 per second now, the same physical cost at any control rate."""
 
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv) -> None:
         super().__init__(cfg, env)
@@ -97,16 +99,7 @@ class HandJointLoadCost(ManagerTermBase):
         self._fixed_scale = scale
 
     def __call__(self, env: ManagerBasedRLEnv) -> torch.Tensor:
-        forces = self._hand._asset.root_view.get_dof_projected_joint_forces()
-        if not isinstance(forces, torch.Tensor):
-            import warp as wp
-
-            forces = (
-                wp.to_torch(forces)
-                if isinstance(forces, wp.array)
-                else torch.as_tensor(forces)
-            )
-        forces = forces.reshape(self._fixed_scale.shape[0], -1).to(self._fixed_scale)
+        forces = projected_joint_forces(self._hand._asset).to(self._fixed_scale)
         load = select_joints(forces, self._hand, "_joint_ids") / self._fixed_scale
         return torch.square(load).sum(dim=-1)
 

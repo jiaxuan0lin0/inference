@@ -9,11 +9,9 @@ zmq:
   control_port: 5559        # REP: run_grasp, cancel, status
 
 policy:
-  # This published checkpoint (aot_fr3_padfric model_4900, block 1) belongs to the earlier line: the runtime here refuses
-  # it. Until a checkpoint of schema 211 is published, set checkpoint_path to a local one, and block to its best SAPG block.
   checkpoint_repo_id: GayunLam/functional-grasping-checkpoints
-  checkpoint_file: aot_fr3_padfric/model_4900.pt
-  checkpoint_revision: 18799b6b202696aec91d64b14ef91fe490b2a1a9
+  checkpoint_file: aot_newton_b9cap/model_16800.pt
+  checkpoint_revision: 4c6df368039a8c7668d946a5c47b59d4ef3c5303
   # A local file instead (non-empty: used). The runtime plays checkpoints of schema 211 only, with block = the
   # checkpoint's best SAPG block (inference/README.md).
   checkpoint_path: ""
@@ -22,7 +20,7 @@ policy:
   shape_encoder_file: shape_encoder/frozen_shape_encoder_v2_local.pt
   shape_encoder_revision: 10a162a4e7a8a17f8b937df66e8e7549ae7c85cc
   shape_encoder_path: ""              # a local file instead (non-empty: used)
-  block: 1
+  block: 2
   episode_length_s: 15.0
   # The oldest object pose training's actor reads: the 150 ms delay range + two 30 Hz frame periods (a dropped frame).
   object_age_training_max_s: 0.2167

@@ -6,11 +6,12 @@ The surface is the object's convex hull (the scene catalog's hull vertices, obje
 the exact support of the union of its convex collision pieces; its facets' planes n . x + c <= 0 inside, from
 scipy.spatial.ConvexHull at the setup), the distance of a point x in the object frame d(x) = max(0, max_f n_f . x + c_f)
 - the facets' plane bound: exact where the nearest hull point lies inside a facet, a lower bound at its edges and
-vertices, 0 inside the hull (a concave pocket counts as filled). Each pad's point is a point of its elastomer body's
-palmar surface (pad_points: the palmar triangle centroid nearest the area-weighted centre of the reviewed palmar faces,
+vertices, 0 inside the hull (a concave pocket counts as filled). Each pad's point is a point of its pad's palmar
+surface in its DP body's frame (core/sensing/pad_points: the point of the reviewed palmar pad surface closest to its area-weighted
+centroid - triangulation-independent since the Newton port, 12-18; until then the nearest palmar triangle centroid,
 core/sensing/palmar_contacts' annotation; on a 2 mm contact it caught 63 % of the exp2 loaded-pad samples, the DP ball
 centre 5.9 %, Codex round 4), and a pad carrying the possession threshold of accepted object load at the boundary tick
-(PalmarContactTracker.pad_contacts) is at distance 0. One Warp launch per control step (_pad_distance; its torch
+(contact_sensing.ContactSensing.pad_contacts) is at distance 0. One Warp launch per control step (_pad_distance; its torch
 reference pad_distance_reference, bit for bit on the CPU), no host synchronisation. A pose is validated before its
 quaternion is normalised (Codex review of 7e296ca9, #6: Warp's normalize maps a NaN or zero quaternion to the
 identity): a non-finite position or quaternion, or a zero-length quaternion, of the object or a pad's body gives NaN
@@ -24,37 +25,16 @@ import numpy as np
 import torch
 import warp as wp
 
+from manipulation.tasks.functional_grasping.core.sensing.pad_points import pad_points
+
 wp.init()
 wp.set_module_options({"fuse_fp": False, "enable_backward": False})
 
-FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 OBJECT_REACH_RULE = {
     "surface": "the_objects_convex_hull_facet_planes_max_over_facets_of_n_dot_x_plus_c_clamped_at_0",
-    "pads": ("each_fingers_elastomer_palmar_triangle_centroid_nearest_the_area_weighted_palmar_centre_0_where_the_pad_"
+    "pads": ("each_fingers_pad_palmar_surface_point_closest_to_its_area_weighted_centroid_0_where_the_pad_"
              "carries_the_possession_threshold"),
 }
-
-
-def pad_points() -> tuple[tuple[str, ...], np.ndarray]:
-    """The five pads' bodies (right_<finger>_elastomer) and their points (5, 3) float32 in the body frames: per pad the
-    centroid of the reviewed palmar triangle nearest the area-weighted centre of its palmar triangles' centroids."""
-    from manipulation.tasks.functional_grasping.core.sensing.palmar_contacts import PALMAR, load_annotation_geometry
-
-    geometry = load_annotation_geometry()
-    mesh_of = {body.body_name: body.mesh for body in geometry.bodies}
-    names = tuple(f"right_{finger}_elastomer" for finger in FINGERS)
-    points = []
-    for name in names:
-        start, count = geometry.mesh_ranges[mesh_of[name]]
-        triangles = geometry.triangles[start:start + count].astype(np.float64)
-        triangles = triangles[geometry.labels[start:start + count] == PALMAR]
-        if not len(triangles):
-            raise ValueError(f"The pad {name} has no reviewed palmar face.")
-        centroids = triangles.mean(1)
-        areas = np.linalg.norm(np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]), axis=-1)
-        centre = np.average(centroids, axis=0, weights=areas)
-        points.append(centroids[np.argmin(np.linalg.norm(centroids - centre, axis=-1))])
-    return names, np.asarray(points, dtype=np.float32)
 
 
 @wp.func
@@ -120,17 +100,18 @@ class ObjectReach:
             raise RuntimeError("A0's pad reach needs the scene's dataset-object catalog (its convex hulls).")
         device = tracker.ladder.h.device
         self.device = device
-        slots = tuple(getattr(catalog, "active_slots", range(len(catalog.hull_sizes))))
-        tables = [hull_planes(catalog.hull_points(k).detach().cpu().numpy()) for k in slots]
+        # Every catalog object's hull planes, in catalog order (a reset's object swap may give an environment any of
+        # them): an environment's row is its live catalog index (the catalog's int32 mirror).
+        tables = [hull_planes(catalog.hull_points(k).detach().cpu().numpy()) for k in range(len(catalog.hull_sizes))]
         faces = max(len(table) for table in tables)
         planes = np.zeros((len(tables), faces, 4), dtype=np.float32)
         for row, table in enumerate(tables):
             planes[row, :len(table)] = table
         self.planes = torch.from_numpy(planes).to(device)
         self.plane_count = torch.tensor([len(table) for table in tables], dtype=torch.int32, device=device)
-        lookup = torch.full((int(max(slots)) + 1,), -1, dtype=torch.int32)
-        lookup[torch.tensor(slots, dtype=torch.long)] = torch.arange(len(slots), dtype=torch.int32)
-        self.env_row = lookup[catalog.env_object_index.cpu().long()].to(device).contiguous()
+        self.env_row = catalog.env_object_index_int32
+        if self.env_row.device != torch.device(device):
+            raise ValueError("The pad reach and the object catalog must be on one device.")
         names, points = pad_points()
         bodies = list(tracker._robot.body_names)
         self.pad_body = torch.tensor([bodies.index(name) for name in names], dtype=torch.int32, device=device)
@@ -168,4 +149,4 @@ def pad_distance_reference(points_object: torch.Tensor, row: torch.Tensor, plane
     return torch.where(finite, distance, torch.full_like(distance, float("nan")))
 
 
-__all__ = ["OBJECT_REACH_RULE", "ObjectReach", "hull_planes", "pad_distance_reference", "pad_points"]
+__all__ = ["OBJECT_REACH_RULE", "ObjectReach", "hull_planes", "pad_distance_reference"]

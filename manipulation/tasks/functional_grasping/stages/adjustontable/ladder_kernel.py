@@ -15,7 +15,7 @@ guidance flags, recall / K length, contact flags, lift active / strict) and star
 (lift.LiftState.start_lift: the rise T - z_obj, the tilt reference and the time). ``_memory_coupling_log`` then logs the contact memory's coupling on
 the bound row (task_state._log_memory_coupling: the new row's flag; Codex PLAN_D code review 1 item 4; no potential
 endpoints since the best-so-far shaping, 11-27, best_progress.py). The attempt, payment-size and coupling logs
-count the training lanes only (``training`` the first lanes; the smoothness lanes are no episode metric).
+count every environment.
 
 Every value is the torch steps' (task_state._ladder_step_reference): comparisons and boolean algebra, int64 counters and
 bit masks (the counting set and the qualified rows as int64 bit masks over the K <= 62 rows), the attempt and payment
@@ -87,7 +87,6 @@ def _ladder_step(
     interval_contact: wp.array(dtype=wp.bool),
     interval_pads: wp.array(dtype=wp.bool),
     hold_steps: wp.int64,
-    training: int,
     interval_hold: wp.array(dtype=wp.bool),
     failed_in: wp.array(dtype=wp.bool),
     timeout_in: wp.array(dtype=wp.bool),
@@ -228,8 +227,6 @@ def _ladder_step(
     failed = failed_in[n]
     timeout = timeout_in[n]
     one = wp.int64(1)
-    # The logs (attempts, payment sizes) count the training lanes only.
-    logged = n < training
     clear = interval_clear[n]
     loaded = interval_loaded[n]
     contact = interval_contact[n]
@@ -400,7 +397,7 @@ def _ladder_step(
             a0_run[n] = old
         # An attempt completes where its row is paid at this boundary (ladder.hold_attempts).
         paid_now = held and ((new_bits & bit) != wp.int64(0) or (implied and row == b0_row))
-        if logged and in_set and (not failed):
+        if in_set and (not failed):
             if old == wp.int64(0) and qualified:
                 wp.atomic_add(attempts, k, 0, unit)
             if old >= one and (not qualified) and (not paid_now):
@@ -413,9 +410,9 @@ def _ladder_step(
                     wp.atomic_add(attempts, k, 4, unit)
             if timeout and new >= one and new < hold_steps * table_hold_multiple[k]:
                 wp.atomic_add(attempts, k, 5, unit)
-        if logged and paid_now and table_hold[k]:
+        if paid_now and table_hold[k]:
             wp.atomic_add(attempts, k, 1, unit)
-        if logged and in_set and failed and old >= one and old < hold_steps * table_hold_multiple[k]:
+        if in_set and failed and old >= one and old < hold_steps * table_hold_multiple[k]:
             wp.atomic_add(attempts, k, 6, unit)
         if table_hold[k] and qualified and row > confirmed:
             d = row
@@ -434,20 +431,19 @@ def _ladder_step(
         c_d = c_io[n, int(after) - 1]
     d_out[n] = d
     c_d_out[n] = c_d
-    if logged and fresh_count > wp.int64(0):
+    if fresh_count > wp.int64(0):
         wp.atomic_add(delta_counts, int(fresh_count) - 1, unit)
     # The lift rows' counting log (LadderState.lift_holds) by the step-start row, and the streak: kept on a failure
     # step and off the lift rows, restarted by a pass.
     if lift_counted:
         j = int(h - (lift_row - one))
-        if logged:
-            wp.atomic_add(lift_holds, j, 0, unit)
-            if credit:
-                wp.atomic_add(lift_holds, j, 1, unit)
-            if lift_pass:
-                wp.atomic_add(lift_holds, j, 2, unit)
-                if not contiguous:
-                    wp.atomic_add(lift_holds, j, 3, unit)
+        wp.atomic_add(lift_holds, j, 0, unit)
+        if credit:
+            wp.atomic_add(lift_holds, j, 1, unit)
+        if lift_pass:
+            wp.atomic_add(lift_holds, j, 2, unit)
+            if not contiguous:
+                wp.atomic_add(lift_holds, j, 3, unit)
         if lift_pass:
             streak = wp.int64(0)
         lift_streak[n] = streak
@@ -573,19 +569,17 @@ def _ladder_step(
 
 @wp.kernel
 def _memory_coupling_log(
-    training: int,
     coupled: wp.array(dtype=wp.bool),
     memory_qualified: wp.array(dtype=wp.bool),
     memory_q_previous: wp.array(dtype=wp.bool),
     step_fresh_paid: wp.array(dtype=wp.int64),
     coupling: wp.array2d(dtype=wp.float64),
 ):
-    """The contact memory's coupling log (task_state._log_memory_coupling) on the bound row - its coupled flag -; the
-    training lanes only."""
+    """The contact memory's coupling log (task_state._log_memory_coupling) on the bound row - its coupled flag."""
     n = wp.tid()
     qualified_now = memory_qualified[n]
     previous = memory_q_previous[n]
-    is_coupled = coupled[n] and n < training
+    is_coupled = coupled[n]
     gained = is_coupled and qualified_now and (not previous)
     lost = is_coupled and (not qualified_now) and previous
     paid_rows = wp.float64(step_fresh_paid[n])
@@ -673,12 +667,16 @@ class LadderKernel:
         K = ladder.K
         table_lift_row = t._ladder_table.lift_row
         body_pose = t._robot.data.body_link_pose_w.torch
+
+        def is_pose(value, ndim):
+            # Any strides: the launch packs them (Newton's body pose views are strided rows of the model's body_q).
+            return (isinstance(value, torch.Tensor) and value.dtype == torch.float32 and value.ndim == ndim
+                    and value.shape[0] == count and value.shape[-1] == 7 and value.device == self.device)
+
         return (all(ok(value, torch.float32) for value in floats) and all(ok(value, torch.bool) for value in flags)
                 and all(ok(value, torch.int64) for value in longs)
-                and ok(lift.reference_quat, torch.float32, 4) and ok(t._asset.data.root_link_pose_w.torch, torch.float32, 7)
-                and isinstance(body_pose, torch.Tensor) and body_pose.dtype == torch.float32 and body_pose.ndim == 3
-                and body_pose.shape[0] == count and body_pose.shape[2] == 7 and body_pose.device == self.device
-                and body_pose.is_contiguous()
+                and ok(lift.reference_quat, torch.float32, 4) and is_pose(t._asset.data.root_link_pose_w.torch, 2)
+                and is_pose(body_pose, 3)
                 and ok(ladder.c, torch.int64, K)
                 and ok(ladder.reach_step, torch.int64, K) and ok(ladder.ended_reach_step, torch.int64, K)
                 and ok(ladder.interval_max, torch.float32, len(INTERVAL_COLUMNS))
@@ -699,7 +697,6 @@ class LadderKernel:
         _launch(_ladder_step, self._step, count, (
             ladder.interval_max, ladder.interval_clear, ladder.interval_loaded, ladder.interval_loaded_any,
             ladder.interval_supported, ladder.interval_contact, ladder.interval_pads, ladder.hold_steps,
-            int(ladder.training_lanes),
             lift.interval_hold, failed, timeout, t.episode_goal_index, t._env.episode_length_buf,
             table.K, table.geometric_rows[0] - 1, self._reach_margin, table.lift_row,
             table.strict_from_h, table.contact_rows[0], table.b0_row, table.depth_rows[0], table.depth_rows[-1],
@@ -739,7 +736,7 @@ class LadderKernel:
         t = self._tracker
         ladder = t.ladder
         _launch(_memory_coupling_log, self._coupling, ladder.h.shape[0], (
-            int(ladder.training_lanes), t.episode_coupled, t.contact_memory.qualified, t.memory_q_previous,
+            t.episode_coupled, t.contact_memory.qualified, t.memory_q_previous,
             ladder.step_fresh_paid, ladder.coupling), self.device)
 
 

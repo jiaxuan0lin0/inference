@@ -117,6 +117,14 @@ def read_sidecar(stem: str | Path, kind: str, payload: Any, *, target_set: str |
     return header
 
 
+def read_bound_sidecar(stem: str | Path, kind: str, *, target_set: str | None = None) -> ArtifactHeader:
+    """``stem``'s sidecar header, refused unless it is of ``kind`` (and bound to ``target_set``): the binding alone, the
+    payload unread - its digest is the offline check's (read_sidecar)."""
+    header = ArtifactHeader.from_dict(json.loads(Path(str(stem) + SIDECAR_SUFFIX).read_text()))
+    require_kind(header, kind, target_set=target_set)
+    return header
+
+
 def require_kind(header: ArtifactHeader, kind: str, *, target_set: str | None = None) -> None:
     if type(header.schema_version) is not int or header.schema_version != ARTIFACT_SCHEMA_VERSION:
         raise ValueError(f"Artifact schema {header.schema_version!r} differs from {ARTIFACT_SCHEMA_VERSION}")
@@ -133,6 +141,7 @@ __all__ = [
     "ArtifactHeader",
     "content_digest",
     "read_artifact",
+    "read_bound_sidecar",
     "read_sidecar",
     "require_kind",
     "write_artifact",

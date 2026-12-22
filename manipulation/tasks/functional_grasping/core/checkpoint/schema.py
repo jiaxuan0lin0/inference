@@ -476,10 +476,141 @@ from dataclasses import dataclass
 # the gray rest in convex pieces (147 hand colliders). Fresh training only.
 # 178 (exp/next-20261218, user 12-18): every dataset object's static and dynamic friction is 0.5 (the dataset USDs
 # author 0.6; core/scene/materials.OBJECT_FRICTION), the friction randomization scales it. Fresh training only.
-CHECKPOINT_SCHEMA_VERSION = 178
+# 179 (port-p2d, Newton port 12-18): physics DR on Newton. Friction factors are drawn continuous U(0.5, 2) per
+# surface and written into the pair-friction kernel's class factors (no 64 levels, no material budget); mass / inertia,
+# arm drive gains, hand PD gains and arm joint friction (MuJoCo frictionloss, N m) through the Newton model writers;
+# static_com dropped. The friction, PD-gain and arm-friction contracts name the Newton writers. Fresh training only.
+# 180 (port-p2d, user 12-18): the pad stiffness randomization: one factor per environment, log-uniform in [0.5, 2],
+# on all five pads' contact stiffness (nominal 5800 N/m, damping fixed); the critic's physics context gains
+# log_pad_stiffness_factor (6 columns) and the continuation-pool rows carry the factor. Fresh training only.
+# 181 (port-p2d, user 12-18): the continuation pool records on every always-original training lane (no recording_envs
+# subset of 2048) and stages one candidate per recording lane (no candidates_per_update); pool v21. Fresh training only.
+# 182 (port-p2d, 12-18): the contact-physics contract records MuJoCo's noslip post-pass (iterations, tolerance); the
+# FR3 arm starts are drawn and their IK seed selected in Warp kernels (ArmStartTable float columns float32). Fresh
+# training only.
+# 183 (exp/next-20261218 179, the user's group B 12-18): no command filter (schema 60 to here): the hand and FR3 arm
+# action terms execute the bounded requests unchanged; the split state is (p, f, p_lo, p_hi, f_max, q), 6 x 22, without
+# the filter states z_q / z_f; rule B on the w = 1 case; the command_chain group without the filter columns; the
+# continuation codec v35 without the filter states; no command_filter contract entry; the hand / wrist mean high-pass a
+# monitor (weights 0, scored on the executed requests). Fresh training only.
+# 184 (exp/next-20261218 180, the user's speed x0.8 of 12-17): the hand's commanded joint speed 1.2 rad/s (position
+# step 0.02 rad at 60 Hz, the feed-forward step Kp s x0.8), the FR3 arm's 0.64 / 0.96 rad/s and 4 rad/s^2; the hand's
+# held-state cost unit s0 stays 0.075 rad (a fixed constant, no longer velocity limit x 0.05 s); the feed-forward
+# scales contract records the position step. Fresh training only.
+# 185 (exp/next-20261218 181, user 12-18): the arm start table v7 - per (orientation, level) a held-up near start's
+# initial hand feed-forward scale, per target its reference squeeze torque; the FR3 reset holds scale x torque, clamped
+# per joint to the feed-forward bound, from a written held-up near start's reset (zero for every other start). Fresh
+# training only; the v6 tables are regenerated (feed-forward columns float32, gathered on the device with the Warp start
+# draw's rows, port-p2 182).
+# 186 (Newton version, user 12-18): the SAPG entropy ladders raised and narrowed (blocks 0 / 1 lead, block
+# 3 trails in every run): sapg.entropy_ladder_arm 8.5e-4 / 7e-4 / 5.9e-4 / 5e-4, entropy_ladder_hand 4.8e-4 / 4e-4 /
+# 3.4e-4 / 2.9e-4 by default (core/rl/sapg.RECIPE, still launch-overridable). Fresh training only.
+# 187 (Newton port, P2-D 12-18): the continuation codec v36 - the FR3 sensor model no longer carries the floating base's
+# command FIFO (only a BaseDeltaPoseAction robot allocates it), so an FR3 pool state of codec v35 is refused by the
+# layout check; a frame is captured and restored in one launch each (state_gather.py). Fresh pools only.
+# 188 (Newton port, user 12-18): torsional friction on the pads only - a pad contact (the DP shell under the pad
+# included) r_t = clamp(g_f (F / ke)^0.258, 1.32 mm, 4.65 mm), g = (0.0170, 0.0147, 0.0143, 0.0143, 0.0149); every
+# other pair (skin, metal, arm, object-table) none (MuJoCo's floor) in place of mu x 5 mm on every classified pair; the
+# friction contract records the pad rule and the per-pair radii. Fresh training only.
+# 189 (Newton port, start choice v8, user 12-18): the arm start table v8 - per (orientation, level) and physics bin (3
+# mass x 3 hand-object friction bins, core/mdp/start_bins.py) a held-up near start's feed-forward rung into the table's
+# ladder, NO_RUNG where it is not drawn; every environment's bin from its own draws (not a donor's), computed at each
+# start draw; a near draw takes only the pairs usable in it (rule 甲's near rows per bin); the start window's held-up
+# counts per bin and SAPG block. Fresh training only; the v7 tables are regenerated.
+# 190 (Newton port, user 12-18): the object-table pair's torsional radius 1 mm (PairFrictionCfg.torsion_pairs entries,
+# was none); the pads keep their depth rule, every other pair none. Fresh training only.
+# 191 (Newton port, user 12-18): no smoothness lanes and no hand command smoothness loss - every environment of a rank
+# is a PPO training lane (no 256 reserved noise-free lanes, no fixed targets or rows, no lane filters in the sampler,
+# course, pools, balanced failure or episode logs; the clone strategy v6 without the training-lane reservation); the
+# hand / wrist high-pass is a monitor only (core/rl/command_highpass.py: every lane's executed requests over the
+# rollout, one Warp kernel per update, its sums riding the update's one KL transfer); no hand_command_smoothness
+# runner state section, actor replay or runner configuration. Fresh training only.
+# 192 (Newton port, P2-H, user 12-18 "按照成功率切换物体练习"; 191 is the smoothness deletion): the object swap at
+# reset - rule 甲 draws the grasp among all of the rank's grasps by the sampler's probabilities and the environment
+# takes its object (the catalog's live index, the Newton body variant, its mass from the environment's own mass place,
+# then its physics bin); the mass record is a per-episode draw (refreshed at every native reset), the place
+# u ~ U[0, 1) stays the environment's. Fresh training only.
+# 193 (Newton port, P2-H, user 12-18): the ladder sampler (version 3) draws by rule Q over the rank's grasps -
+# x = (1 - s)^2 of the final reach, a centred linear map with a floor of 0.55 and a cap of 5 times the uniform share, no
+# progress term, no mastered share, normalized over the rank - and keeps the easy cohort (the first 32 grasps of the
+# rank to be mastered, kept for good: the forgetting watch). Fresh training only.
+# 194 (Newton port, user 12-19): no command high-pass monitor (core/rl/command_highpass.py deleted; no
+# Loss/hand_highpass_l1_* or wrist_* readouts; the D2 teacher keeps its own trajectory FIR in core/rl/split_teacher.py);
+# the AdjustOnTable runner's default is the big-net recipe - 1024-1024-512-512 actor and critic heads, the epoch-mean KL
+# schedule (threshold 0.016, rate cap 1e-2), the actor's LSTM square decay 0.04, the std at the actor's rate, no
+# conditional advantage scale. Fresh training only.
+# 195 (Newton port, user 12-19 / 20): the finger chains' per-node excess from the whole-hand rope field R21
+# (stages/adjustontable/hand_rope.py: field.ts on the chains' 24 valid points, the episode target's grasp row from
+# lookup.pt, a standard-normal noise per environment drawn at every reset and held over the episode, not stored by the
+# pool) instead of the per-chain rope v3 query (rope_chain_value/v3, hand_rope_cuda.py deleted); the chain definition
+# (roots, fingertips, radii) as constants; the composition unchanged. Fresh training only.
+# 196 (Newton port, user 12-20): the rope field's noise eps = sigma x N(0, 1) with sigma the configuration's
+# hand_rope_noise_std (1 by default; 0: eps = 0, the Newton step-0 run), recorded in the stage contract. Fresh training
+# only.
+# 197 (Newton port, user 12-20): the actor's and the critic's MLP head as a model configuration (core/rl/model/heads.py:
+# "plain" rsl_rl's MLP - the default, unchanged -, "layernorm" Linear -> LayerNorm -> ELU per hidden layer, "residual"
+# the pre-LN residual head; the output layer's initial weight times head_readout_gain), recorded in the recurrent
+# contract's mlp_head. Fresh training only.
+# 198 (Newton port, user 12-20): the rope field's forward once per control step - at its last physics substep over every
+# environment, the earlier substep ticks and the observation refreshes composing their own s_k, depth_k and w_k with the
+# held e, a reset's or restore's rows recomputed (padded to powers of two from 16); ROPE_FIELD_RULE["evaluation"] in the
+# stage contract. Fresh training only.
+# 199 (Newton port, user 12-20 "故障终止了这个不计入这一个环境不就行了", "故障直接结束这个环境的都不要了啊"): a solver fault
+# discards its episode - the endings before it are dropped for the faulted environments (no failure, no time-out,
+# success masked), the fault keeps its done, and SAPG leaves every step of the episode in the rollout out of every loss
+# (zero advantage outside the normalization's moments and the advantage scale's fit, zero entropy and bound terms, the
+# critic's value its target, no split-teacher label, outside the value normalization's statistics); njmax 2048 per world
+# (measured peak demand 1056 rows, 12-20).
+# Fresh training only.
+# 200 (user 12-20): agent.critic_lstm_square_decay - the critic's LSTM matrices under the actor's square decay
+# W <- W * (1 - kappa * (lr / r0)^2) at the critic's fixed rate and r0 of its LSTM (configure_lstm_square_decay per role;
+# the recurrent PPO contract's lstm_square_decay gains critic_kappa when set). Fresh training only.
+# 201 (user 12-20): agent.mlp_head - one head structure for the actor and the critic (core/rl/model/heads.py:
+# plain / layernorm / residual, the residual head RESIDUAL_LAYOUT = 512 wide, 2 blocks of inner width 1152, both roles'
+# readout gain READOUT_GAINS[mlp_head]); the models' own head / residual_blocks / head_readout_gain arguments are gone.
+# Fresh training only.
+# 202 (user 12-20): agent.mlp_head=residual_plain - the plain head's Linear layers and hidden_dims with a LayerNorm before
+# every ELU and an identity skip where a hidden layer keeps its width (heads.PreNormLayer), readout gain 0.10; the
+# head contract records its form. Fresh training only.
+# 203 (Newton port, 12-20, P3's startup branch merged; its own bump was 199 on a parallel line): the contracts and the
+# pool codec record the derived tables by their header digests (checked offline; a training start reads no table whole
+# to hash it): the reference table's (reference_table_digest, table_digest), the hand-patch table's (v5 arrays:
+# patches_digest, patches.digest) and the arm start / grasp-height tables' (their file sha256s, from the headers).
+# Fresh training only.
+# 204 (user 12-20, approved for the next launch): agent.mlp_head=resnet replaces residual_plain (202) - a staged pre-LN
+# residual stream from LayerNorm(h_t) over hidden_dims without an input Linear (heads.StreamLayer: identity skips within
+# a run of equal widths, a bias-free projection at a width change, the block embedding into layer 1's branch Linear, a
+# final LayerNorm, no activation before the output Linear), readout gain 0.08; the head contract records the stream
+# start, the skips and the form. Fresh training only.
+# 206 (user 12-20, step 6): agent.actor_head_square_decay / critic_head_square_decay - each hidden Linear weight of a
+# role's MLP head in its own optimizer group <role>_head_<k> under the LSTM's square decay, W <- W * (1 - kappa * (lr /
+# r0)^2) with r0 = 1 / sqrt(3 * fan_in) the initialization's rms from the tensor's shape, the same on every rank (the
+# training contract's head_square_decay records kappa, the tensors and their r0; the optimizer's groups gain the head
+# groups). 205 is skipped: the abandoned readout reparameterization (head-fix branch) and the first step-6 launch, which
+# measured each rank's own draw and stopped at the setup agreement, used it; no 205 checkpoint exists. Fresh training
+# only.
+# 208 (user 12-20, the head diagnosis): agent.actor_mlp_head / agent.critic_mlp_head - each role's own head structure
+# replaces the one agent.mlp_head of both roles (each role's recurrent contract records its head's kind, readout gain
+# and widths); the head kind "postln" (the resnet stages and shortcuts with an affine LayerNorm after every addition,
+# no extra final LayerNorm, readout gain 0.08). 207 is skipped: step 7's normalized-projection head (branch
+# port-p2/head-projnorm-20261220, unmerged) used it. Fresh training only.
+# 209 (user 12-20): agent.actor_readout_gain / agent.critic_readout_gain - each role's readout gain (the output Linear's
+# initial weight times it) is an explicit configured value in place of the per-kind lookup (heads.READOUT_GAINS, gone);
+# the defaults are the plain heads' 1.0, so a resnet / postln / residual run sets 0.08 and a layernorm run 0.10 to start
+# as before; each role's head contract records the configured gain. Fresh training only.
+# 210 (user 12-21, the table B phase doubled): the B rows B0 .. B9 pay 15 each (ladder.B_ROW_UNITS; the A rows keep 7.5,
+# ladder.A_ROW_UNITS), the final hold B10 100 (was 50); every ladder-B guidance rate of best_progress.QUANTITIES twice
+# its value (the palm, the recall, the finger families, the joints, the live depth, the approach excess, the contact
+# hold), the ladder-A rates, the lift rows, row 12 and the height record unchanged. Fresh training only.
+# 211 (user 12-21): the top-row cap of the native near starts - among a (physics bin, grasp) group's near pairs those
+# starting at the top B row (B9) hold at most arm_starts.NEAR_TOP_ROW_SHARE_CAP = 0.18802 of its near weight (global B9
+# share 0.20 with the top-only groups; the near start row table per (orientation, level) pair,
+# near_start_row_table_path), every other pair in proportion; the continuation
+# pool's original share back to 0.7 (30 % continuation lanes). Fresh training only.
+CHECKPOINT_SCHEMA_VERSION = 211
 INFOS_KEY = "functional_grasping"
 UPSTREAM_KEYS = ("actor_state_dict", "critic_state_dict", "optimizer_state_dict", "iter", "infos")
-CORE_STATE_SECTIONS = ("target_sampler", "hand_command_smoothness")
+CORE_STATE_SECTIONS = ("target_sampler",)
 
 
 class IncompatibleCheckpoint(ValueError):

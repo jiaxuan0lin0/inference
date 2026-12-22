@@ -18,8 +18,11 @@ from manipulation.tasks.functional_grasping.core.constants import POST_LIFT_CLEA
 from manipulation.tasks.functional_grasping.core.kernels.warp_math import f32
 from manipulation.robots.fr3_sharpa_geometry import FR3_FLANGE_BODY_NAME
 from manipulation.tasks.functional_grasping.core.sensing.object_clearance import (
+    box_table_clearance,
+    hull_table_clearance,
     object_table_recovery_costs,
 )
+from manipulation.tasks.functional_grasping.core.kernels.launch import KernelLaunch
 from manipulation.tasks.functional_grasping.core.control.joint_index import (
     select_joints,
 )
@@ -56,8 +59,8 @@ from manipulation.tasks.functional_grasping.stages.adjustontable.hand_nodes impo
     HAND_NODE_WAY_TABLE_PATH, HAND_NODES_PATH, HAND_TIP_WAY_TABLE_PATH, NODE_COUNT)
 from manipulation.tasks.functional_grasping.stages.adjustontable.hand_rope import (
     DETOUR_WEIGHT,
+    NOISE_STD,
     NORMALISATION,
-    ROPE_VALUE_PATH,
 )
 from manipulation.tasks.functional_grasping.stages.adjustontable.object_sdf import OBJECT_SDF_PATH
 from manipulation.tasks.functional_grasping.stages.adjustontable.reference_depth import (effective_depth_reference,
@@ -79,17 +82,22 @@ from manipulation.tasks.functional_grasping.stages.adjustontable.table_support i
     object_supported_reference,
 )
 from manipulation.tasks.functional_grasping.stages.adjustontable.palm_points import (
+    PALM_POINTS_M,
     PalmPointError,
     validated_palm_points,
 )
+from manipulation.tasks.functional_grasping.stages.adjustontable.start_kernel import BIND_ROW, START_TAIL
 from manipulation.tasks.functional_grasping.core.mdp.potential import failure_terminations
+from manipulation.tasks.functional_grasping.core.mdp.balanced_failure import policy_blocks
+from manipulation.tasks.functional_grasping.core.mdp.start_bins import START_BINS
 from manipulation.tasks.functional_grasping.core.task_state.tracker import (
     duration_to_physics_steps,
     reference_finger_table,
 )
-from .arm_contacts import ArmContactMonitor
+from .arm_contacts import ArmContactMonitor, arm_contact_rows
 from .table_force_cost import TableForceExcess
-from .start_window import START_WINDOW_S, StartWindowLog
+from .safety_tick import SafetyTick
+from .start_window import NOT_HELD_CHECK_S, NOT_HELD_RUN_S, START_WINDOW_S, StartWindowLog
 from manipulation.tasks.functional_grasping.core.task_state.final_band import FinalBandReference
 
 DROP_GRACE_TIME_S = 0.15
@@ -308,6 +316,8 @@ class AdjustOnTableTaskState(TaskStateTracker):
     _fixed_lift_tick_kernel = None
     _fixed_target_metrics_kernel = None
     _fixed_tick_kernels = None
+    # The fused episode metrics at a reset (episode_metrics_kernel.py; built on first use on CUDA).
+    _fixed_episode_metrics_kernel = None
     # The reference possession of the physics tick being processed (None outside _tick), and its identity-witness twin
     # (the loaded validated fingers whatever the semantics: the final hold's interval S2 and the contact-gated rows' old
     # hold record, Codex round 3 item 5).
@@ -587,10 +597,9 @@ class AdjustOnTableTaskState(TaskStateTracker):
         # The best-so-far ledger (best_progress.py; a plain object, built by the first best-so-far reward term or the
         # critic's gap observation).
         self.best_progress = None
-        # The FR3's arm and bracket bodies (arm_contacts.py): their table forces join the hand's table safety.
-        self.arm_contacts = ArmContactMonitor(env, object_column=cfg.object_partner_column,
-                                              table_column=cfg.table_partner_column,
-                                              detection_force_n=cfg.hand_table_allowance_n)
+        # The FR3's arm and bracket bodies (arm_contacts.py, rows of the contact sensing): their table forces join the
+        # hand's table safety.
+        self.arm_contacts = ArmContactMonitor(self.contact_sensing)
         # The table force cost's per-tick excess and the step's mean over the hand and arm/bracket bodies' table forces
         # (table_force_cost.py; the reward term table_force_excess_cost, its log in the runner).
         self.table_force_excess = TableForceExcess(env.num_envs, env.device, cfg.table_force_excess_cap_n,
@@ -598,17 +607,22 @@ class AdjustOnTableTaskState(TaskStateTracker):
                                                    cfg.hand_table_instant_limit_n)
         # The first 0.5 s of each native episode per start kind (start_window.py; the runner logs it): fed after every
         # physics tick's safety update with the forces the safety judged, closed at the resets before the safety's.
+        # The held-up starts per physics bin and SAPG block (start choice v8).
         self.start_window = StartWindowLog(
             env.num_envs, env.device, window_ticks=duration_to_physics_steps(START_WINDOW_S, env.physics_dt),
-            table_limit_n=cfg.hand_table_allowance_n, gravity=env.cfg.sim.gravity[2])
+            table_limit_n=cfg.hand_table_allowance_n, gravity=env.cfg.sim.gravity[2],
+            check_ticks=duration_to_physics_steps(NOT_HELD_CHECK_S, env.physics_dt),
+            run_ticks=duration_to_physics_steps(NOT_HELD_RUN_S, env.physics_dt), bins=START_BINS,
+            blocks=policy_blocks(env))
+        # The physics step's health counters (core/newton/solver_health.py; its startup event term is built with the
+        # event manager, before this) read with the contact sensing's health.
+        self.contact_sensing.health_sources.append(env.solver_health_source)
         # Its source of the start kinds and the pool plan: the reset event term (core/mdp/arm_reset.py ``start_kind``,
         # its ``continuation_pool``), built before the action terms - resolved here once.
         self._start_window_term = env.event_manager.get_term_cfg("reset_scene").func
         if not isinstance(getattr(self._start_window_term, "start_kind", None), torch.Tensor):
             raise ValueError("The start window reads the reset_scene term's start_kind (core/mdp/arm_reset.py), which "
                              f"{type(self._start_window_term).__name__} does not provide.")
-        self._tick_safety_forces = None
-        self._fixed_table_forces = None
         # The latest tick's contact direction (core/sensing/reference_direction.py): per finger the accepted load, the
         # direction score c_f and its validity - B3's direction-aware recall reads them (best_progress.py); stored with
         # every continuation snapshot (the restored recall baseline). Until 12-02 also the direction condition and the
@@ -663,6 +677,9 @@ class AdjustOnTableTaskState(TaskStateTracker):
         )
 
     def _after_object_reset_state(self, env, dtype):
+        # The tick's safety readers in one launch (safety_tick.py; the safety exists from here on).
+        self._safety_tick = SafetyTick(self.contact_sensing, self.safety, self.table_force_excess, self.start_window,
+                                       self.first_contact_latched, self.cfg.possession_finger_force_n)
         # One success-hold threshold per environment for every band (0.2 s; the lifecycle kernel reads it per row).
         self._final_hold_steps = duration_to_physics_steps(self.cfg.final_certificate_hold_s, self.lifecycle.physics_dt)
         self.lifecycle.success_hold_steps_by_env = torch.full(
@@ -684,16 +701,22 @@ class AdjustOnTableTaskState(TaskStateTracker):
         self.final_band_nodes = FinalBandNodeReference(env.num_envs, env.device, dtype=dtype)
 
     def _reset_after_lifecycle(self, ids) -> None:
+        self._bind_contact_references()
+        # The rope field's noise of the new episodes (native starts and the pool's restores: before the episode's
+        # first values, hand_rope.HandRopeField.reset).
+        term = self._node_term()
+        if term is not None:
+            term.reset(ids, self.target_chain_value_m.shape[0])
         self.final_band_reference.reset(ids)
         self.final_band_nodes.reset(ids)
         # Before the safety's reset (TaskStateTracker.reset): the ended windows read its latches. The reset event has
         # written the new episodes' start kinds (exp/fr3-tablenear-20261126), object poses and pool plan.
         term = self._start_window_term
-        pool, lanes = term.continuation_pool, getattr(self._env, "smoothness_lanes", None)
+        pool = term.continuation_pool
         self.start_window.reset(ids, term.start_kind, None if pool is None else pool.kind,
-                                self._env.num_envs if lanes is None else lanes.first,
                                 self._asset.data.root_link_pose_w.torch, self._asset.data.body_mass.torch,
-                                self.safety.severe_table_collision_latched, self.safety.excessive_object_contact_latched)
+                                self.safety.severe_table_collision_latched, self.safety.excessive_object_contact_latched,
+                                term.start_held_up, term.native_start_bin, self._env.policy_block_ids)
 
     def set_episode_goal(
         self,
@@ -716,14 +739,12 @@ class AdjustOnTableTaskState(TaskStateTracker):
         fill_rows(self._reference_valid, env_ids, False)
         fill_rows(self._initial_pose_pending, env_ids, True)
         fill_rows(self._reference_lift_applied, env_ids, False)
-        self._initial_capture_required = True
 
     def _initialize_discrete_episode_state(self) -> None:
         template = self.episode_course_lambda
         self.episode_course_level = torch.ones_like(template, dtype=torch.long)
         self._reference_valid = torch.zeros_like(template, dtype=torch.bool)
         self._initial_pose_pending = torch.ones_like(template, dtype=torch.bool)
-        self._initial_capture_required = True
         self._reference_lift_applied = torch.zeros_like(template, dtype=torch.bool)
         self.episode_initial_position_error_m = torch.zeros_like(template)
         self.episode_initial_rotation_error_rad = torch.zeros_like(template)
@@ -740,13 +761,13 @@ class AdjustOnTableTaskState(TaskStateTracker):
 
 
     def hand_node_way(self):
-        """The finger-node term (hand_nodes.HandNodeWay: its way tables, the rope value and the objects' signed
+        """The finger-node term (hand_nodes.HandNodeWay: its way tables, the rope field and the objects' signed
         distance) for the rank's targets (the reset's TargetSet and selected targets - stage 2: this rank's own, so
         only its objects load - their reference joints, palm poses and grasps), built once on first use (_node_term)
-        from the configured node file, way tables, rope value and signed-distance file (env.actions.task_state.
-        hand_node_way_table_path / hand_tip_way_table_path / hand_rope_value_path / hand_rope_sdf_path; required). A
-        failure to build it - a grasp the rope value file lacks, an object without a grid, a file that does not load -
-        is raised here at every call: the runner's after_smoothness calls this inside the stage-2 setup agreement, so
+        from the configured node file, way tables, rope field and signed-distance file (env.actions.task_state.
+        hand_node_way_table_path / hand_tip_way_table_path / hand_rope_field_path / hand_rope_sdf_path; required). A
+        failure to build it - a target the rope field lacks, an object without a grid, a file that does not load -
+        is raised here at every call: the runner's build_stage_runtime calls this inside the stage-2 setup agreement, so
         such a rank fails there together with every other rank. Its first use is earlier (the observation manager's
         probe and the environment's first reset read the node buffers through _node_term), where a failure is only
         recorded and the node buffers hold no values (NaN) until that agreement raises it."""
@@ -771,34 +792,35 @@ class AdjustOnTableTaskState(TaskStateTracker):
         from .hand_nodes import HandNodeWay, load_hand_nodes
 
         cfg = self.cfg
-        paths = (cfg.hand_node_way_table_path, cfg.hand_tip_way_table_path, cfg.hand_rope_value_path,
+        paths = (cfg.hand_node_way_table_path, cfg.hand_tip_way_table_path, cfg.hand_rope_field_path,
                  cfg.hand_rope_sdf_path)
         if not all(paths):
             raise ValueError("The finger-node hand term needs env.actions.task_state.hand_node_way_table_path (the "
                              "PP / MP nodes' way table), hand_tip_way_table_path (the fingertip way table), "
-                             "hand_rope_value_path (the finger chains' rope value) and hand_rope_sdf_path (the objects' "
+                             "hand_rope_field_path (the rope field's directory) and hand_rope_sdf_path (the objects' "
                              "signed distance).")
         params = self._env.cfg.events.reset_scene.params
         target_set = load_target_set(params["target_set_path"])
         targets = list(target_set.select(params["selected_target_ids"]))
         term = HandNodeWay(load_hand_nodes(cfg.hand_nodes_path), *paths[:2], targets, target_set.grasp_ids(),
-                           self._robot, self.target_position_error_m.device, *paths[2:],
-                           detour_weight=cfg.hand_rope_detour_weight, normalisation=cfg.hand_rope_normalisation,
-                           node_excess_weight=cfg.hand_rope_node_excess_weight)
+                           self._robot, self.target_position_error_m.device, *paths[2:], target_set.digest,
+                           target_set.metadata.get("parent_digest"), detour_weight=cfg.hand_rope_detour_weight,
+                           normalisation=cfg.hand_rope_normalisation,
+                           node_excess_weight=cfg.hand_rope_node_excess_weight, noise_std=cfg.hand_rope_noise_std)
         rope, sdf = term.rope, term.sdf
         print(f"[INFO] Finger-node hand term: {len(targets)} targets x {NODE_COUNT} nodes, "
               f"{term.data.numel() / 1e6:.0f} M way cells from {cfg.hand_node_way_table_path} and "
-              f"{cfg.hand_tip_way_table_path}; rope value d {rope.config['d']} x {rope.config['layers']} blocks, "
-              f"{rope.object_count} object volumes ({rope.volume.numel() * 4 / 2 ** 20:.1f} MiB) from "
-              f"{cfg.hand_rope_value_path}; their signed distance {sdf.nbytes / 2 ** 20:.1f} MiB from "
-              f"{cfg.hand_rope_sdf_path}.")
+              f"{cfg.hand_tip_way_table_path}; rope field {rope.checks['name']} ({rope.checks['steps']} steps, noise "
+              f"{rope.checks['uses_noise']}, noise std {rope.noise_std}) of {rope.object_count} objects from {cfg.hand_rope_field_path}; their "
+              f"signed distance {sdf.nbytes / 2 ** 20:.1f} MiB from {cfg.hand_rope_sdf_path}.")
         return term
 
-    def _refresh_hand_nodes(self) -> None:
+    def _refresh_hand_nodes(self, rows: torch.Tensor | None = None) -> None:
         """This tick's node term of every environment (three launches: hand_nodes.hand_node_terms, the rope value's
-        fused query and composition, hand_rope.py): W_k, theta_k, their maxima, the chain values D_f, Xc and the
-        reference depth into the target_node_* / target_chain_value_m buffers. A term that could not be built (its failure raises at the
-        setup agreement, hand_node_way) leaves no values: NaN."""
+        fused query and composition, hand_rope.py), or of the environments ``rows`` only (HandNodeWay.rows): W_k,
+        theta_k, their maxima, the chain values D_f, Xc and the reference depth into the target_node_* /
+        target_chain_value_m buffers. A term that could not be built (its failure raises at the setup agreement,
+        hand_node_way) leaves no values: NaN."""
         term = self._node_term()
         if term is None:
             for buffer in (self.target_node_way_m, self.target_node_angle_rad, self.target_node_way_max_m,
@@ -807,7 +829,10 @@ class AdjustOnTableTaskState(TaskStateTracker):
                            self.target_reference_height_m):
                 buffer.fill_(float("nan"))
             return
-        term(self)
+        if rows is None:
+            term(self)
+        else:
+            term.rows(self, rows)
 
     # -- the in-episode row ladder (ladder.py) ---------------------------------------------------------------------
     def start_ladder(self, env_ids: torch.Tensor, source, donor_h: torch.Tensor | None = None) -> None:
@@ -868,36 +893,63 @@ class AdjustOnTableTaskState(TaskStateTracker):
         object_clearance_now - the tracker's own clearance is zeroed at a reset; D* reference_depth.effective_depth of
         the live depth D = max(0, -h) and the seated depth D_s = max(0, clearance - h)), and the live-state validity with finite palm errors - the target metrics'
         quantities (their reference capture aside) from the link poses the simulator's getters give after a joint write
-        (computed on access): the critic's first observation reads them."""
-        object_pose = self._asset.data.root_link_pose_w.torch[env_ids]
-        body_pose = self._robot.data.body_link_pose_w.torch[env_ids]
+        (computed on access): the critic's first observation reads them. The torch steps keep the gathers, transforms
+        and reductions; one launch evaluates the rest (start_kernel.START_TAIL: the live-state mask, m6 on the six-point
+        arm, the clearance of these rows, the depths and the stack - the torch steps' bits)."""
+        ids = row_index(env_ids)
+        object_pose = self._asset.data.root_link_pose_w.torch[ids]
+        body_pose = self._robot.data.body_link_pose_w.torch[ids]
         palm_pose = body_pose[:, self._grasp_palm_body_id]
-        hand_q = select_joints(self._robot.data.joint_pos.torch, self, "_hand_joint_ids")[env_ids]
+        hand_q = select_joints(self._robot.data.joint_pos.torch, self, "_hand_joint_ids")[ids]
         palm_position_object, palm_quaternion_object = subtract_frame_transforms(
             object_pose[:, :3], object_pose[:, 3:7], palm_pose[:, :3], palm_pose[:, 3:7])
-        position = self._palm_position_error(palm_position_object, palm_quaternion_object,
-                                             self._final_target_palm_position_object[env_ids],
-                                             self._final_target_palm_quaternion_object[env_ids])
-        rotation = quaternion_geodesic_error_rad(palm_quaternion_object,
-                                                 self._final_target_palm_quaternion_object[env_ids],
+        target_position = self._final_target_palm_position_object[ids]
+        target_quaternion = self._final_target_palm_quaternion_object[ids]
+        rotation = quaternion_geodesic_error_rad(palm_quaternion_object, target_quaternion,
                                                  validate_quaternion_values=False)
+        six = self._palm_point_error is not None
+        # The wrist's distance (the wrist arm's palm position error; unread on the six-point arm, whose m6 the launch
+        # evaluates).
+        wrist = rotation if six else torch.linalg.vector_norm(palm_position_object - target_position, dim=-1)
         term = self._node_term()
         if term is None:                    # its failure raises at the setup agreement (hand_node_way): no values
-            way = angle = height = torch.full_like(position, float("nan"))
+            way = angle = height = torch.full_like(rotation, float("nan"))
         else:
             way, angle, height = term.gate_errors(
-                self.episode_goal_index[env_ids], body_pose, object_pose, self._env.scene.env_origins[env_ids],
+                self.episode_goal_index[ids], body_pose, object_pose, self._env.scene.env_origins[ids],
                 self.cfg.table_surface_height_m)
-        valid = (_live_state_valid(object_pose, palm_pose, hand_q,
-                                   torch.linalg.vector_norm(object_pose[:, 3:7], dim=-1),
-                                   torch.linalg.vector_norm(palm_pose[:, 3:7], dim=-1))
-                 & torch.isfinite(position) & torch.isfinite(rotation))
-        clearance = self.object_clearance_now()[env_ids].to(position.dtype)
-        seated = seated_depth_reference(clearance, height.to(position.dtype))
-        live = live_depth_reference(height.to(position.dtype))
-        effective = self.effective_depth_of(position, rotation, live, seated)
-        return torch.stack((position, rotation, way.to(position.dtype), angle.to(position.dtype), effective, clearance),
-                           -1), valid
+        # The object's clearance of these rows (object_clearance_now's value per row): the catalog hull's lowest point
+        # offset (the launch adds the origin's height and subtracts the table top), or a box object's clearance.
+        origins = self._env.scene.env_origins
+        catalog = self._object_catalog
+        if catalog is not None:
+            clearance = catalog.lowest_point_offset_rows(ids, object_pose[:, 3:7]).to(object_pose.dtype)
+        else:
+            clearance = box_table_clearance(object_pose, origins[ids, 2] + self.cfg.table_surface_height_m,
+                                            self.cfg.cube_half_extents_m)
+        launch, _, points = self._start_kernels()
+        errors = torch.empty(len(ids), 6, dtype=object_pose.dtype, device=object_pose.device)
+        valid = torch.empty(len(ids), dtype=torch.bool, device=object_pose.device)
+        holding_position, holding_rotation, allowance = self.effective_depth_constants
+        launch(len(ids), (
+            object_pose, body_pose, self._grasp_palm_body_id, hand_q,
+            torch.linalg.vector_norm(object_pose[:, 3:7], dim=-1), torch.linalg.vector_norm(palm_pose[:, 3:7], dim=-1),
+            f32(0.001), wrist, palm_position_object, palm_quaternion_object, target_position, target_quaternion, points,
+            int(six), rotation, way.to(object_pose.dtype), angle.to(object_pose.dtype), height.to(object_pose.dtype),
+            int(catalog is not None), clearance, ids, origins, f32(self.cfg.table_surface_height_m), f32(1.0e-12),
+            holding_position, holding_rotation, allowance, errors, valid))
+        return errors, valid
+
+    def _start_kernels(self):
+        """(START_TAIL, BIND_ROW launches, the palm points) of the episode start (start_kernel.py), built at first
+        use on the task state's device."""
+        kernels = self.__dict__.get("_start_kernel_launches")
+        if kernels is None:
+            device = self.ladder.h.device
+            kernels = self._start_kernel_launches = (
+                KernelLaunch(START_TAIL, device), KernelLaunch(BIND_ROW, device),
+                torch.tensor(PALM_POINTS_M, dtype=torch.float32, device=device))
+        return kernels
 
     def effective_depth_of(self, position, rotation, live, seated) -> torch.Tensor:
         """D* (reference_depth.effective_depth_reference) of the palm errors ``position`` / ``rotation`` and the depths
@@ -929,17 +981,14 @@ class AdjustOnTableTaskState(TaskStateTracker):
         """Bind the current row min(h + 1, K) of ``env_ids``: its regime level (only final_stage_mask and the side
         witnesses read it), its id (episode_course_level), the palm and pad limits, the finger-part weights, the gates
         and guidance flags, the recall / K length, the contact flags and the lift's active / strict flags
-        (ladder.LadderTable)."""
+        (ladder.LadderTable). One launch (start_kernel.BIND_ROW)."""
         ids = row_index(env_ids)
-        r = self.ladder.band[ids] - 1
         table = self._ladder_table
-        for name, column in self._ROW_BINDINGS:
-            buffer = getattr(self, name)
-            buffer[ids] = getattr(table, column)[r].to(buffer.dtype)
-        self.episode_course_level[ids] = r + 1
-        self.episode_completion_contact[ids] = table.completion_contact[r] | table.contact_gate[r]
-        self.lift.active[ids] = table.lift_active[r]
-        self.lift.strict[ids] = table.lift_strict[r]
+        self._start_kernels()[1](len(ids), (
+            ids, self.ladder.h, table.K, *(getattr(table, column) for _, column in self._ROW_BINDINGS),
+            table.completion_contact, table.lift_active, table.lift_strict,
+            *(getattr(self, name) for name, _ in self._ROW_BINDINGS), self.episode_course_level,
+            self.episode_completion_contact, self.lift.active, self.lift.strict))
 
     def _bind_switched(self, switched: torch.Tensor) -> None:
         """bind_row for the environments whose row advanced at this boundary (``switched`` (N,) bool; masked writes over
@@ -997,9 +1046,6 @@ class AdjustOnTableTaskState(TaskStateTracker):
             self.sync_latest()
             failed = failure_terminations(env).to(torch.bool)
             timeout = env.termination_manager.get_term("time_out").to(torch.bool).contiguous()
-            # The logs count the training lanes 0 .. first - 1 (core/rl/smoothness_lanes.py; a host int, no sync).
-            lanes = getattr(env, "smoothness_lanes", None)
-            ladder.training_lanes = ladder.h.shape[0] if lanes is None else int(lanes.first)
             # The step's interval maxima for the best-so-far frontier's first entry (the event restarts them).
             ladder.step_interval_max.copy_(ladder.interval_max)
             kernel = self._ladder_kernel()
@@ -1044,11 +1090,9 @@ class AdjustOnTableTaskState(TaskStateTracker):
     def _log_memory_coupling(self) -> None:
         """The contact memory's coupling log of this boundary (plan C 5.2; ladder_kernel._memory_coupling_log), after the
         row binding: on the coupled rows (the bound row's flag; Codex PLAN_D code review 1, item 4) the q gains and
-        losses since the previous boundary and the rows paid at those boundaries, the training lanes only; then the
-        previous q."""
+        losses since the previous boundary and the rows paid at those boundaries; then the previous q."""
         q, previous = self.contact_memory.qualified, self.memory_q_previous
-        lanes = torch.arange(q.shape[0], device=q.device) < self.ladder.training_lanes
-        coupled = self.episode_coupled & lanes
+        coupled = self.episode_coupled
         gained, lost = coupled & q & ~previous, coupled & ~q & previous
         paid = self.ladder.step_fresh_paid.to(torch.float64)
         values = torch.stack((gained.double(), lost.double(), torch.where(gained, paid, 0.0),
@@ -1071,7 +1115,14 @@ class AdjustOnTableTaskState(TaskStateTracker):
             raise ValueError(f"{len(missing)} selected targets have fewer than {POSSESSION_MIN_FINGERS} validated "
                              f"reference fingers (the ladder's S2 gate needs them): {missing[:8]}")
 
-    def refresh_target_cache(self) -> None:
+    def refresh_target_cache(self, env_ids=None) -> None:
+        """The target cache at the current state: every environment (the observation pass, after which the ledger's
+        seed reads it), or only the environments ``env_ids`` (a restore: the rows its ladder start, seated depth and
+        ledger install read before the observation pass refreshes every row; on CUDA the other rows stay as they are,
+        and the ledger's cache flag is the observation pass's)."""
+        if env_ids is not None:
+            self._target_metrics(row_index(env_ids))
+            return
         self._target_metrics()
         if self.best_progress is not None:
             self.best_progress.cache_refreshed()
@@ -1080,15 +1131,19 @@ class AdjustOnTableTaskState(TaskStateTracker):
         """A restore's object clearance and the reference hand's effective depth D* at the restored pose (after its
         forward and refresh_target_cache, so the reference hand's height h is the pose's): the tick buffers that the
         critic's first observation reads before the episode's first physics tick (a native start publishes its staged
-        values instead, _reset_stage). The catalog hull's support over every environment (one launch on CUDA), the
-        restored rows written; no host read."""
+        values instead, _reset_stage). The clearance of the restored rows only (object_clearance_now's value per row: the
+        catalog hull's support on these rows, one launch on CUDA); no host read."""
         ids = row_index(env_ids)
-        clearance = self.object_clearance_now()
-        self.object_clearance_m[ids] = clearance[ids]
+        pose = self._asset.data.root_link_pose_w.torch[ids]
+        table_z = self._env.scene.env_origins[ids, 2] + self.cfg.table_surface_height_m
+        catalog = self._object_catalog
+        clearance = (hull_table_clearance(pose, table_z, catalog, rows=ids) if catalog is not None
+                     else box_table_clearance(pose, table_z, self.cfg.cube_half_extents_m))
+        self.object_clearance_m[ids] = clearance
         height = self.target_reference_height_m[ids]
         self.target_effective_depth_m[ids] = self.effective_depth_of(
             self.target_position_error_m[ids], self.target_rotation_error_rad[ids], live_depth_reference(height),
-            seated_depth_reference(clearance[ids], height))
+            seated_depth_reference(clearance, height))
 
     def _target_metrics_kernel(self):
         kernel = self._fixed_target_metrics_kernel
@@ -1149,24 +1204,29 @@ class AdjustOnTableTaskState(TaskStateTracker):
         eligible &= reference_possession
         return eligible
 
-    def _target_metrics(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def _target_metrics(self, rows: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """(quality, bounded penalty cost, eligible) of the current state, the tracker's target buffers written: every
+        environment, or on CUDA only the environments ``rows`` (M,) int64 (the node term and the launch over those
+        rows; only those rows of the returned tensors are written). The torch steps evaluate every environment."""
+        hand_q = select_joints(
+            self._robot.data.joint_pos.torch, self, "_hand_joint_ids"
+        )
+        kernel = self._target_metrics_kernel()
+        if kernel is not None and kernel.applies(hand_q):
+            # This state's finger nodes, then one launch (target_metrics_kernel.py: the steps below, the episode's
+            # first valid state captured in it).
+            self._refresh_hand_nodes(rows)
+            return kernel(hand_q, rows)
         object_pose_w = self._asset.data.root_link_pose_w.torch
         palm_pose_w = self._robot.data.body_link_pose_w.torch[
             :, self._grasp_palm_body_id
         ]
-        hand_q = select_joints(
-            self._robot.data.joint_pos.torch, self, "_hand_joint_ids"
-        )
         target_position = self._final_target_palm_position_object
         target_quaternion = self._final_target_palm_quaternion_object
         target_hand_q = self._final_target_hand_q
         object_quaternion_norm = torch.linalg.vector_norm(object_pose_w[:, 3:7], dim=-1)
         palm_quaternion_norm = torch.linalg.vector_norm(palm_pose_w[:, 3:7], dim=-1)
-        # The fused tail (target_metrics_kernel.py) evaluates the masks, the normalisations and the eligibilities below
-        # after the same torch reductions and transforms; the validity mask is then needed here only for a capture.
-        kernel = self._target_metrics_kernel()
-        fused = kernel is not None and kernel.applies(hand_q)
-        live_state_valid = None if fused else _live_state_valid(
+        live_state_valid = _live_state_valid(
             object_pose_w, palm_pose_w, hand_q, object_quaternion_norm, palm_quaternion_norm)
         palm_position_object, palm_quaternion_object = subtract_frame_transforms(
             object_pose_w[:, :3],
@@ -1174,45 +1234,37 @@ class AdjustOnTableTaskState(TaskStateTracker):
             palm_pose_w[:, :3],
             palm_pose_w[:, 3:7],
         )
-        if self._initial_capture_required:
-            if live_state_valid is None:
-                live_state_valid = _live_state_valid(
-                    object_pose_w, palm_pose_w, hand_q, object_quaternion_norm, palm_quaternion_norm)
-            initial_position = self._palm_position_error(palm_position_object, palm_quaternion_object,
-                                                         target_position, target_quaternion)
-            initial_rotation = quaternion_geodesic_error_rad(
-                palm_quaternion_object,
-                target_quaternion,
-                validate_quaternion_values=False,
+        # The episode's first valid state (device-side: no host flag).
+        initial_position = self._palm_position_error(palm_position_object, palm_quaternion_object,
+                                                     target_position, target_quaternion)
+        initial_rotation = quaternion_geodesic_error_rad(
+            palm_quaternion_object,
+            target_quaternion,
+            validate_quaternion_values=False,
+        )
+        ready = self._initial_pose_pending & live_state_valid
+        ready &= torch.isfinite(initial_position) & torch.isfinite(initial_rotation)
+        self.episode_initial_position_error_m.copy_(
+            torch.where(
+                ready, initial_position, self.episode_initial_position_error_m
             )
-            ready = self._initial_pose_pending & live_state_valid
-            ready &= torch.isfinite(initial_position) & torch.isfinite(initial_rotation)
-            self.episode_initial_position_error_m.copy_(
-                torch.where(
-                    ready, initial_position, self.episode_initial_position_error_m
-                )
+        )
+        self.episode_initial_rotation_error_rad.copy_(
+            torch.where(
+                ready, initial_rotation, self.episode_initial_rotation_error_rad
             )
-            self.episode_initial_rotation_error_rad.copy_(
-                torch.where(
-                    ready, initial_rotation, self.episode_initial_rotation_error_rad
-                )
-            )
-            # The episode's first valid state is captured (its start errors above; the bands read the course's constant
-            # references, so nothing else binds here - until 11-24 the per-episode reference errors, always 0.2 m / pi).
-            self._reference_valid |= ready
-            self._initial_pose_pending &= ~ready
-            self._initial_capture_required = bool(
-                self._initial_pose_pending.any().item()
-            )
+        )
+        # The episode's first valid state is captured (its start errors above; the bands read the course's constant
+        # references, so nothing else binds here - until 11-24 the per-episode reference errors, always 0.2 m / pi).
+        self._reference_valid |= ready
+        self._initial_pose_pending &= ~ready
         # The finger nodes of this state.
         self._refresh_hand_nodes()
-        # The palm position errors (palm_points.py): the wrist's distance, and m6 - before the cost only on the six-point
-        # arm (its target quality reads the selected metric: one launch); the fused tail evaluates m6 itself.
+        # The palm position errors (palm_points.py): the wrist's distance, and m6 (one launch; the six-point arm's target
+        # quality reads it).
         wrist_error = torch.linalg.vector_norm(palm_position_object - target_position, dim=-1)
-        six_error = None
-        if self._palm_point_error is not None or not fused:
-            six_error = self._palm_six_point_error(palm_position_object, palm_quaternion_object, target_position,
-                                                   target_quaternion)
+        six_error = self._palm_six_point_error(palm_position_object, palm_quaternion_object, target_position,
+                                               target_quaternion)
         cost, hand_cost = normalized_target_pose_cost_components(
             palm_position_object,
             target_position,
@@ -1228,19 +1280,7 @@ class AdjustOnTableTaskState(TaskStateTracker):
             validate_quaternion_values=False,
             position_error_m=six_error if self._palm_point_error is not None else None,
         )
-        if fused:
-            rotation_error = quaternion_geodesic_error_rad(
-                palm_quaternion_object, target_quaternion, validate_quaternion_values=False)
-            hand_abs_error = torch.abs(hand_q - target_hand_q)
-            hand_rms_error = torch.sqrt(torch.mean(torch.square(hand_abs_error), dim=-1))
-            hand_max_error = torch.amax(hand_abs_error, dim=-1)
-            goal_position_palm, goal_quaternion_palm = subtract_frame_transforms(
-                palm_position_object, palm_quaternion_object, target_position, target_quaternion)
-            return kernel(object_pose_w, hand_q, object_quaternion_norm, palm_quaternion_norm, cost, hand_cost,
-                          wrist_error, palm_position_object, palm_quaternion_object, target_position, target_quaternion,
-                          rotation_error, hand_abs_error, hand_rms_error, hand_max_error, goal_position_palm,
-                          axis_angle_from_quat(goal_quaternion_palm))
-        # The torch tail: the configured metric is the gates' position, the other one the alternative final eligibility.
+        # The configured metric is the gates' position, the other one the alternative final eligibility.
         six_error = six_error.to(wrist_error.dtype)
         position_error, other_error = ((six_error, wrist_error) if self._palm_point_error is not None
                                        else (wrist_error, six_error))
@@ -1335,14 +1375,6 @@ class AdjustOnTableTaskState(TaskStateTracker):
         self.goal_position_palm.copy_(goal_position_palm)
         self.goal_rotation_vector_palm.copy_(goal_rotation_vector_palm)
         return (quality, bounded_penalty_cost, eligible)
-
-    def _after_partner_forces(self, object_body_forces_n):
-        self.first_contact_latched |= (
-            object_body_forces_n >= self.cfg.possession_finger_force_n
-        ).any(dim=1) | self.safety.current_table_contacting
-        table, obj = self._tick_safety_forces
-        self.start_window.tick(table, obj, self._asset.data.root_link_pose_w.torch, self._asset.data.body_mass.torch,
-                               self.safety.severe_table_collision_latched, self.safety.excessive_object_contact_latched)
 
     def _tick(self, sample):
         # Physical S2 drives the contact memory and the lifecycle; only the lifecycle's contact-required
@@ -1583,11 +1615,19 @@ class AdjustOnTableTaskState(TaskStateTracker):
         ids = slice(None) if env_ids is None else env_ids
         return (self._asset.data.root_link_pose_w.torch[ids, :2] - self._env.scene.env_origins[ids, :2])
 
-    def _object_table_force(self) -> torch.Tensor:
-        """(N, 1, 1, 3) the object-table sensor's filtered force matrix of the latest physics tick [N, world frame; the
-        clearance sample's reading] (until 11-30 also the object's support's |F_z|; the support is geometric since)."""
-        force = self._env.scene.sensors[self.cfg.object_table_contact_sensor_name].data.force_matrix_w
-        return force.torch if hasattr(force, "torch") else force
+    def _record_episode_metrics(self, ids, counted: torch.Tensor) -> None:
+        """The ending episodes' metrics (of the episodes ``counted``): the fused launches (episode_metrics_kernel.py,
+        the mask on the device) where they apply - the training layout with the runner's per-target accumulator -, the
+        torch steps otherwise."""
+        kernel = self._fixed_episode_metrics_kernel
+        if kernel is None and self._fused_tick_kernels and self.final_pose_eligible.is_cuda:
+            from .episode_metrics_kernel import EpisodeMetricsKernel
+
+            kernel = self._fixed_episode_metrics_kernel = EpisodeMetricsKernel(self)
+        if kernel is not None and kernel.applies(ids):
+            kernel(ids, counted)
+            return
+        super()._record_episode_metrics(ids, counted)
 
     def _ended_out_of_bounds(self, ids) -> torch.Tensor:
         """Episodes ending now by the object_out_of_bounds termination. The tracker's reset (the action manager's,
@@ -1880,31 +1920,33 @@ class AdjustOnTableTaskState(TaskStateTracker):
         per_target = (self._episode_metrics_goal_index[ids], target_values)
         return per_target
 
+    def _reset_rows(self) -> list:
+        """The stage's row fills of every reset and restore (the pool never stores the memory, the lift, the H
+        samples or the logs: every window starts again from fresh physics); the best-so-far ledger pending until the
+        episode's first values (a restore installs them after this reset); the course state. The palm errors staged
+        by the episode start are published by _reset_stage after these fills."""
+        best = [] if self.best_progress is None else self.best_progress.reset_rows()
+        return [
+            *self.contact_memory.reset_rows(), (self.memory_q_previous, False), (self.fall_clawback_balance, 0.0),
+            *best, *self.lift.reset_rows(),
+            *((getattr(self, name), 0) for name in (
+                "current_finger_loads_n", "current_direction_score", "current_direction_valid",
+                "current_side_realized", "current_pad_pair", "object_table_contact_after_prelift_time_s",
+                "airborne_time_s", "post_lift_time_s", "post_lift_object_table_contact",
+                "post_lift_hand_table_contact", "_reference_lift_applied", "first_contact_latched")),
+            (self.pad_reach_best, -1.0),
+            *((getattr(self, name), 0.0) for name in (
+                "target_hand_rms_error_rad", "target_hand_max_error_rad", "target_hand_abs_error_rad",
+                "target_node_way_m", "target_node_angle_rad", "target_chain_value_m", "target_quality",
+                "target_cost", "hand_quality", "hand_cost", "goal_position_palm", "goal_rotation_vector_palm")),
+            (self.final_hold_steps_count, 0), (self.final_hold_steps_count_alt, 0), (self.final_pose_eligible, False),
+            (self.final_pose_eligible_alt, False), (self.target_metrics_valid, False),
+            (self.boundary_reference_possession, False), (self._initial_pose_pending, True),
+        ]
+
     def _reset_stage(self, ids):
-        ids = row_index(ids)
-        # Every reset and restore (the pool never stores the memory, the lift, the H samples or the logs: every window
-        # starts again from fresh physics).
-        self.contact_memory.reset(ids)
-        fill_rows(self.memory_q_previous, ids, False)
-        fill_rows(self.fall_clawback_balance, ids, 0.0)
-        # The best-so-far ledger: pending until the episode's first values (a restore installs them after this reset).
         if self.best_progress is not None:
-            self.best_progress.reset(ids)
-        self.lift.reset(ids)
-        for name in ("current_finger_loads_n", "current_direction_score", "current_direction_valid",
-                     "current_side_realized", "current_pad_pair"):
-            fill_rows(getattr(self, name), ids, 0)
-        for name in (
-            "object_table_contact_after_prelift_time_s",
-            "airborne_time_s",
-            "post_lift_time_s",
-            "post_lift_object_table_contact",
-            "post_lift_hand_table_contact",
-            "_reference_lift_applied",
-            "first_contact_latched",
-        ):
-            fill_rows(getattr(self, name), ids, 0)
-        fill_rows(self.pad_reach_best, ids, -1.0)
+            self.best_progress.restart()
         # The palm errors, the pads' worst way / angle, the effective depth and the object's clearance: a native start's
         # staged values (start_ladder; the critic's first ladder_context reads them; the
         # clearance after the core reset's zero), published now that the ending episode's metrics are recorded; a
@@ -1916,28 +1958,6 @@ class AdjustOnTableTaskState(TaskStateTracker):
                                          self.target_effective_depth_m, self.object_clearance_m)):
             buffer[rows] = torch.where(pending, self._start_values[rows, column].to(buffer.dtype), buffer[rows])
         fill_rows(self._start_values_pending, rows, False)
-        fill_rows(self.target_hand_rms_error_rad, ids, 0.0)
-        fill_rows(self.target_hand_max_error_rad, ids, 0.0)
-        fill_rows(self.target_hand_abs_error_rad, ids, 0.0)
-        for name in ("target_node_way_m", "target_node_angle_rad", "target_chain_value_m"):
-            fill_rows(getattr(self, name), ids, 0.0)
-        fill_rows(self.target_quality, ids, 0.0)
-        fill_rows(self.target_cost, ids, 0.0)
-        fill_rows(self.hand_quality, ids, 0.0)
-        fill_rows(self.hand_cost, ids, 0.0)
-        fill_rows(self.goal_position_palm, ids, 0.0)
-        fill_rows(self.goal_rotation_vector_palm, ids, 0.0)
-
-    def _reset_course_state(self, ids):
-        ids = row_index(ids)
-        fill_rows(self.final_hold_steps_count, ids, 0)
-        fill_rows(self.final_hold_steps_count_alt, ids, 0)
-        fill_rows(self.final_pose_eligible, ids, False)
-        fill_rows(self.final_pose_eligible_alt, ids, False)
-        fill_rows(self.target_metrics_valid, ids, False)
-        fill_rows(self.boundary_reference_possession, ids, False)
-        fill_rows(self._initial_pose_pending, ids, True)
-        self._initial_capture_required = True
 
     def goal_pose_error(self):
         self.sync_latest()
@@ -1971,21 +1991,14 @@ class AdjustOnTableTaskState(TaskStateTracker):
             hand_object_sustained_limit_n=cfg.hand_object_sustained_limit_n,
             table_force_ema_limit_n=cfg.table_force_ema_limit_n, table_force_ema_alpha=cfg.table_force_ema_alpha)
 
-    def _safety_partner_forces(self, table_body_forces_n, object_body_forces_n):
-        """The hand bodies' and the arm/bracket bodies' table forces under the same table safety; the arm/bracket
-        object contacts are allowed (zero object columns: no hand/object overload, logged by ``arm_contacts``)."""
-        arm_table, arm_object = self.arm_contacts.sample()
-        # Kept for the start window, fed after the safety's update (_after_partner_forces), in one buffer (the hand
-        # bodies' sensors, then the arm/bracket bodies').
-        if self._fixed_table_forces is None:
-            self._fixed_table_forces = table_body_forces_n.new_zeros(
-                table_body_forces_n.shape[0], table_body_forces_n.shape[1] + arm_table.shape[1])
-        table = self._fixed_table_forces
-        torch.cat((table_body_forces_n, arm_table.to(table_body_forces_n.dtype)), dim=1, out=table)
-        self.table_force_excess.sample(table)
-        self._tick_safety_forces = (table,
-                                    torch.cat((object_body_forces_n, arm_object.to(object_body_forces_n.dtype)), dim=1))
-        return self._tick_safety_forces
+    def _sample_partner_forces(self):
+        """The tick's safety readers in one launch (safety_tick.py): core's table part and the hand/object part of the
+        safety over the hand and arm/bracket bodies (their table forces under the same table safety; their object
+        contacts allowed: zero object columns, the summed force in the backstop, logged by ``arm_contacts``), the table
+        force cost, the start window and the first measured contact (a non-finite reading is a contact fault, latched by
+        the safety, not a contact)."""
+        self.arm_contacts.tick()
+        return self._safety_tick(self._asset.data.root_link_pose_w.torch, self._asset.data.body_mass.torch)
 
     def _on_control_step_begin(self) -> None:
         # The table force cost's step mean and the lift's return / drop charge restart with the step's first sampled tick.
@@ -1996,30 +2009,36 @@ class AdjustOnTableTaskState(TaskStateTracker):
             self.best_progress.seed()
 
     # -- the contact directions (core/sensing/reference_direction.py) -------------------------------------------------
-    def _get_palmar_contact_tracker(self):
-        """The shared palmar contact walk, bound to the reference table's rows and the object: it also reduces each
-        finger's contact direction (no host copy, no extra pass)."""
-        palmar = super()._get_palmar_contact_tracker()
-        if not palmar._directions_bound:
-            table = self.reference_table()
-            palmar.bind_reference_directions(table.normals, torch.where(table.valid, table.fingers,
-                                                                        torch.full_like(table.fingers, -1)), self._asset)
-            # The side test of the same contacts (exp/side-lift-20261115), in every arm: the witness gates need it and
-            # every arm logs the side-realized fingers.
-            palmar.bind_reference_sides(table.points, offset_m=REFERENCE_SIDE_OFFSET_M, cone_rad=REFERENCE_SIDE_CONE_RAD)
-        return palmar
+    def _contact_arm_rows(self):
+        """The FR3 link 4-7 and bracket bodies (arm_contacts.py): extra rows of the contact sensing."""
+        return arm_contact_rows()
 
-    def _sample_inner_finger_forces(self) -> torch.Tensor:
-        palmar = self._get_palmar_contact_tracker()
+    def _arm_contact_detection_force_n(self) -> float:
+        return self.cfg.hand_table_allowance_n
+
+    def _bind_contact_references(self) -> None:
+        """Bind the palmar walk's reference rows once, at the first reset (cold setup before any physics tick: the
+        reference table's construction and the binding's host checks stay out of the sampled ticks): the reference
+        table's rows and their object points, so the same pass reduces each finger's contact direction and side test."""
+        sensing = self.contact_sensing
+        if sensing.directions_bound:
+            return
+        table = self.reference_table()
+        sensing.bind_reference_directions(table.normals, torch.where(table.valid, table.fingers,
+                                                                     torch.full_like(table.fingers, -1)))
+        # The side test of the same contacts (exp/side-lift-20261115), in every arm: the witness gates need it and
+        # every arm logs the side-realized fingers.
+        sensing.bind_reference_sides(table.points, offset_m=REFERENCE_SIDE_OFFSET_M, cone_rad=REFERENCE_SIDE_CONE_RAD)
+
+    def _prepare_contact_sample(self) -> None:
+        """This tick's target row per environment for the palmar walk's reference rows (_bind_contact_references)."""
         slots, _ = self.reference_table().slots(self.episode_goal_index)
-        palmar.reference_slots.copy_(slots.to(torch.int32))
-        palmar.sample()
-        return palmar.forces_n
+        self.contact_sensing.reference_slots.copy_(slots.to(torch.int32))
 
     def _sample_contact_directions(self) -> None:
         """This tick's direction scores (the palmar walk's reduction; B3's direction-aware recall reads them), stored
         for the snapshot, with the same walk's side-realized fingers and distal pad pair."""
-        palmar = self._get_palmar_contact_tracker()
+        palmar = self.contact_sensing
         loads = palmar.forces_n
         scores = torch.nan_to_num(direction_scores(palmar.direction_sums_n, loads), nan=0.0, posinf=0.0, neginf=0.0)
         valid = palmar.direction_valid[:, None] & (loads > 0.0)
@@ -2070,11 +2089,9 @@ class AdjustOnTableTaskState(TaskStateTracker):
     def current_reference_side_loads(self):
         """Monitoring (the kept-endpoint log and the per-target episode metrics): (side_realized, wrong_side_loaded)
         (N, 5) of the latest tick, wrong_side_loaded = a finger's wrong-side accepted load >= the possession threshold
-        and >= its side-matched load (the side branch's diagnostic; none before the palmar walk exists). Both are False
-        for a finger without reference rows (no side test applies to it)."""
-        palmar = self._palmar_contact_tracker
-        if palmar is None:
-            return self.current_side_realized, torch.zeros_like(self.current_side_realized)
+        and >= its side-matched load (the side branch's diagnostic). Both are False for a finger without reference rows
+        (no side test applies to it)."""
+        palmar = self.contact_sensing
         wrong = palmar.wrong_side_forces_n
         return (self.current_side_realized,
                 (wrong >= self.cfg.possession_finger_force_n) & (wrong >= palmar.matched_forces_n))
@@ -2220,17 +2237,20 @@ class AdjustOnTableTaskStateCfg(TaskStateCfg):
     hand_node_way_table_path: str = HAND_NODE_WAY_TABLE_PATH
     hand_tip_way_table_path: str = HAND_TIP_WAY_TABLE_PATH
     # The finger chains' rope value (hand_rope.py; the user 11-26, from the start; the best-so-far chain quantities
-    # since 11-27; rope v3 11-29: root + nodes + rigid fingertip, the learned summed excess) - rope_chain_value/v3:
-    # query weights, per-object volumes, per-grasp reference chains, the chains' points -
-    # and the objects' signed distance of the beads' depth charge (object_sdf.py; object_sdf/v1, the D1 tables' SDF
-    # on its 1.5 mm grid, cropped); both by content in the stage contract.
-    hand_rope_value_path: str = ROPE_VALUE_PATH
+    # since 11-27; rope v3 11-29: root + nodes + rigid fingertip; the whole-hand rope field 12-20) - the rope field's
+    # directory (field.ts, lookup.pt, checks.json; the prop-mass sets bind their derived/hand_rope_field, no default:
+    # a run without one refuses at its setup) - and the objects' signed distance of the beads' depth charge
+    # (object_sdf.py; object_sdf/v1, the D1 tables' SDF on its 1.5 mm grid, cropped); both by content in the stage
+    # contract.
+    hand_rope_field_path: str = ""
     hand_rope_sdf_path: str = OBJECT_SDF_PATH
     # The rope value's composition (hand_rope.py: D_f = the aggregate over the chain's points of s_k + depth_k + kappa
     # e_k + k w_k, e_k the learned per-node excess), recorded in the stage contract (hand_nodes.hand_node_contract):
-    # the detour weight kappa (finite, >= 0; 1 by default - the learned excess as it is) and the aggregation
-    # ("sum", the default - the user 11-29 for the lift v2 lines; "mean"; "max").
+    # the detour weight kappa (finite, >= 0; 1 by default - the learned excess as it is), the standard deviation of
+    # the field's per-episode noise eps (finite, >= 0; 1 by default - the field's standard-normal noise; 0: eps = 0) and
+    # the aggregation ("sum", the default - the user 11-29 for the lift v2 lines; "mean"; "max").
     hand_rope_detour_weight: float = DETOUR_WEIGHT
+    hand_rope_noise_std: float = NOISE_STD
     hand_rope_normalisation: str = NORMALISATION
     # The node excess weight k (hand_rope.py: w_k a lone-ball node's way-table detour excess at its chain point; finite,
     # >= 0; the user 11-28), recorded in the stage contract. 0 by default (the production value).

@@ -1,0 +1,563 @@
+#usda 1.0
+(
+    "converted from sharpa-urdf-usd-xml@8007f8aba499 wave_01/sharpa_wave_high_fidelity/right_sharpa_wave_high_fidelity/right_sharpa_wave_MITmode.xml"
+    customLayerData = {
+        string creator = "MuJoCo USD Converter v0.11.0"
+        string sharpa_gains = "MIT PD from right_sharpa_wave_MITmode.usda (fixed Kp / Kd) as Newton actuators; 22 MJCF position servos deactivated"
+        string sharpa_source = "sharpa-urdf-usd-xml@8007f8aba499"
+    }
+    defaultPrim = "right_sharpa_wave_high_res_MITmode"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "right_sharpa_wave_high_res_MITmode" (
+    prepend apiSchemas = ["GeomModelAPI"]
+    assetInfo = {
+        string name = "right_sharpa_wave_high_res_MITmode"
+    }
+    kind = "component"
+    prepend payload = @./Payload/Contents.usda@
+)
+{
+    float3[] extentsHint = [(-0.024592444, -0.04613257, -0.0046110624), (0.034073904, 0.13597867, 0.20453328), (3.4028235e38, 3.4028235e38, 3.4028235e38), (-3.4028235e38, -3.4028235e38, -3.4028235e38), (3.4028235e38, 3.4028235e38, 3.4028235e38), (-3.4028235e38, -3.4028235e38, -3.4028235e38), (-0.024868194, -0.046007287, -0.0001295917), (0.03361638, 0.13618194, 0.2049888)]
+
+    over "Physics"
+    {
+        over "right_thumb_CMC_FE_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_thumb_CMC_AA_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_thumb_MCP_FE_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_thumb_MCP_AA_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_thumb_IP_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_index_MCP_FE_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_index_MCP_AA_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_index_PIP_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_index_DIP_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_middle_MCP_FE_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_middle_MCP_AA_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_middle_PIP_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_middle_DIP_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_ring_MCP_FE_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_ring_MCP_AA_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_ring_PIP_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_ring_DIP_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_pinky_CMC_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_pinky_MCP_FE_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_pinky_MCP_AA_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_pinky_PIP_ctrl" (
+            active = false
+        )
+        {
+        }
+
+        over "right_pinky_DIP_ctrl" (
+            active = false
+        )
+        {
+        }
+    }
+
+    over "Geometry"
+    {
+        over "right_hand_C_MC"
+        {
+            over "right_thumb_CMC_VL"
+            {
+                over "right_thumb_MC"
+                {
+                    over "right_thumb_MCP_VL"
+                    {
+                        over "right_thumb_PP"
+                        {
+                            over "right_thumb_DP"
+                            {
+                                over "right_thumb_IP"
+                                {
+                                    float newton:velocityLimit = 665.7
+                                }
+                            }
+
+                            over "right_thumb_MCP_AA"
+                            {
+                                float newton:velocityLimit = 921.14
+                            }
+                        }
+
+                        over "right_thumb_MCP_FE"
+                        {
+                            float newton:velocityLimit = 921.14
+                        }
+                    }
+
+                    over "right_thumb_CMC_AA"
+                    {
+                        float newton:velocityLimit = 678.426
+                    }
+                }
+
+                over "right_thumb_CMC_FE"
+                {
+                    float newton:velocityLimit = 678.426
+                }
+            }
+
+            over "right_index_MCP_VL"
+            {
+                over "right_index_PP"
+                {
+                    over "right_index_MP"
+                    {
+                        over "right_index_DP"
+                        {
+                            over "right_index_DIP"
+                            {
+                                float newton:velocityLimit = 840.2969
+                            }
+                        }
+
+                        over "right_index_PIP"
+                        {
+                            float newton:velocityLimit = 665.6805
+                        }
+                    }
+
+                    over "right_index_MCP_AA"
+                    {
+                        float newton:velocityLimit = 921.14
+                    }
+                }
+
+                over "right_index_MCP_FE"
+                {
+                    float newton:velocityLimit = 921.14
+                }
+            }
+
+            over "right_middle_MCP_VL"
+            {
+                over "right_middle_PP"
+                {
+                    over "right_middle_MP"
+                    {
+                        over "right_middle_DP"
+                        {
+                            over "right_middle_DIP"
+                            {
+                                float newton:velocityLimit = 840.2969
+                            }
+                        }
+
+                        over "right_middle_PIP"
+                        {
+                            float newton:velocityLimit = 665.6805
+                        }
+                    }
+
+                    over "right_middle_MCP_AA"
+                    {
+                        float newton:velocityLimit = 921.14
+                    }
+                }
+
+                over "right_middle_MCP_FE"
+                {
+                    float newton:velocityLimit = 921.14
+                }
+            }
+
+            over "right_ring_MCP_VL"
+            {
+                over "right_ring_PP"
+                {
+                    over "right_ring_MP"
+                    {
+                        over "right_ring_DP"
+                        {
+                            over "right_ring_DIP"
+                            {
+                                float newton:velocityLimit = 840.2969
+                            }
+                        }
+
+                        over "right_ring_PIP"
+                        {
+                            float newton:velocityLimit = 665.6805
+                        }
+                    }
+
+                    over "right_ring_MCP_AA"
+                    {
+                        float newton:velocityLimit = 921.14
+                    }
+                }
+
+                over "right_ring_MCP_FE"
+                {
+                    float newton:velocityLimit = 921.14
+                }
+            }
+
+            over "right_pinky_MC"
+            {
+                over "right_pinky_MCP_VL"
+                {
+                    over "right_pinky_PP"
+                    {
+                        over "right_pinky_MP"
+                        {
+                            over "right_pinky_DP"
+                            {
+                                over "right_pinky_DIP"
+                                {
+                                    float newton:velocityLimit = 840.2969
+                                }
+                            }
+
+                            over "right_pinky_PIP"
+                            {
+                                float newton:velocityLimit = 665.6805
+                            }
+                        }
+
+                        over "right_pinky_MCP_AA"
+                        {
+                            float newton:velocityLimit = 921.14
+                        }
+                    }
+
+                    over "right_pinky_MCP_FE"
+                    {
+                        float newton:velocityLimit = 921.14
+                    }
+                }
+
+                over "right_pinky_CMC"
+                {
+                    float newton:velocityLimit = 2009.6014
+                }
+            }
+        }
+    }
+
+    def NewtonActuator "right_thumb_IP_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.0454
+        float newton:kp = 1.623
+        float newton:maxEffort = 0.638
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP/right_thumb_DP/right_thumb_IP>
+    }
+
+    def NewtonActuator "right_thumb_MCP_AA_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.38
+        float newton:kp = 23.64
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP/right_thumb_MCP_AA>
+    }
+
+    def NewtonActuator "right_thumb_MCP_FE_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.389
+        float newton:kp = 23.49
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_MCP_FE>
+    }
+
+    def NewtonActuator "right_thumb_CMC_AA_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.355
+        float newton:kp = 13.375
+        float newton:maxEffort = 3.3
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_CMC_AA>
+    }
+
+    def NewtonActuator "right_thumb_CMC_FE_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.38
+        float newton:kp = 13.561999
+        float newton:maxEffort = 3.3
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_CMC_FE>
+    }
+
+    def NewtonActuator "right_index_DIP_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.012
+        float newton:kp = 0.62
+        float newton:maxEffort = 0.189369
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MP/right_index_DP/right_index_DIP>
+    }
+
+    def NewtonActuator "right_index_PIP_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.0454
+        float newton:kp = 1.623
+        float newton:maxEffort = 0.638
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MP/right_index_PIP>
+    }
+
+    def NewtonActuator "right_index_MCP_AA_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.16
+        float newton:kp = 5.368
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MCP_AA>
+    }
+
+    def NewtonActuator "right_index_MCP_FE_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.15699999
+        float newton:kp = 4.0169997
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_MCP_FE>
+    }
+
+    def NewtonActuator "right_middle_DIP_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.012
+        float newton:kp = 0.62
+        float newton:maxEffort = 0.189369
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MP/right_middle_DP/right_middle_DIP>
+    }
+
+    def NewtonActuator "right_middle_PIP_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.0454
+        float newton:kp = 1.623
+        float newton:maxEffort = 0.638
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MP/right_middle_PIP>
+    }
+
+    def NewtonActuator "right_middle_MCP_AA_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.16
+        float newton:kp = 5.368
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MCP_AA>
+    }
+
+    def NewtonActuator "right_middle_MCP_FE_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.15699999
+        float newton:kp = 4.0169997
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_MCP_FE>
+    }
+
+    def NewtonActuator "right_ring_DIP_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.012
+        float newton:kp = 0.62
+        float newton:maxEffort = 0.189369
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MP/right_ring_DP/right_ring_DIP>
+    }
+
+    def NewtonActuator "right_ring_PIP_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.0454
+        float newton:kp = 1.623
+        float newton:maxEffort = 0.638
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MP/right_ring_PIP>
+    }
+
+    def NewtonActuator "right_ring_MCP_AA_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.16
+        float newton:kp = 5.368
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MCP_AA>
+    }
+
+    def NewtonActuator "right_ring_MCP_FE_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.15699999
+        float newton:kp = 4.0169997
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_MCP_FE>
+    }
+
+    def NewtonActuator "right_pinky_DIP_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.012
+        float newton:kp = 0.62
+        float newton:maxEffort = 0.189369
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MP/right_pinky_DP/right_pinky_DIP>
+    }
+
+    def NewtonActuator "right_pinky_PIP_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.0454
+        float newton:kp = 1.623
+        float newton:maxEffort = 0.638
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MP/right_pinky_PIP>
+    }
+
+    def NewtonActuator "right_pinky_MCP_AA_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.16
+        float newton:kp = 5.368
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MCP_AA>
+    }
+
+    def NewtonActuator "right_pinky_MCP_FE_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.15699999
+        float newton:kp = 4.0169997
+        float newton:maxEffort = 1.864
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_MCP_FE>
+    }
+
+    def NewtonActuator "right_pinky_CMC_actuator" (
+        prepend apiSchemas = ["NewtonPDControlAPI", "NewtonMaxEffortClampingAPI"]
+    )
+    {
+        float newton:kd = 0.0254
+        float newton:kp = 1.75
+        float newton:maxEffort = 0.5285
+        rel newton:targets = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_CMC>
+    }
+}
+

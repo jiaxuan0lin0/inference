@@ -55,10 +55,14 @@ class ContactMemory:
         self.qualified = torch.zeros(num_envs, dtype=torch.bool, device=device)
         self.ever_qualified = torch.zeros_like(self.qualified)
 
+    def reset_rows(self) -> list:
+        """The (buffer, value) row fills of a reset (the tracker's reset writes them in one launch)."""
+        return [(value, 0) for value in (self.s2_run, self.missing_s2, self.qualified, self.ever_qualified)]
+
     def reset(self, ids) -> None:
         ids = row_index(ids)
-        for value in (self.s2_run, self.missing_s2, self.qualified, self.ever_qualified):
-            fill_rows(value, ids, 0)
+        for buffer, value in self.reset_rows():
+            fill_rows(buffer, ids, value)
 
     @torch.no_grad()
     def update(self, *, s2: torch.Tensor, safe: torch.Tensor, running: torch.Tensor) -> None:

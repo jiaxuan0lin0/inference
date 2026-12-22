@@ -150,6 +150,29 @@ def normalize_distributed_advantages(advantages: torch.Tensor) -> torch.Tensor:
     )
 
 
+def normalize_valid_advantages(advantages: torch.Tensor, valid: torch.Tensor, distributed: bool) -> torch.Tensor:
+    """``advantages`` (n,) normalized by the mean and the unbiased std of its ``valid`` rows (every rank's with
+    ``distributed``), the other rows 0: a discarded episode's step (a solver fault, core/newton/solver_health.py) neither
+    enters the moments nor carries an advantage. Masked sums (selects, so any value of an invalid row stays out), no
+    host synchronization."""
+    zero = advantages.new_zeros((), dtype=torch.float64)
+    x = torch.where(valid, advantages.double(), zero)
+    count = valid.sum(dtype=torch.float64)
+    mean = x.sum() / count.clamp_min(1.0)
+    m2 = torch.where(valid, (x - mean).square(), zero).sum()
+    if distributed:
+        summary = torch.stack((count, mean, m2))
+        gathered = [torch.empty_like(summary) for _ in range(torch.distributed.get_world_size())]
+        torch.distributed.all_gather(gathered, summary)
+        counts, means, m2s = torch.stack(gathered).unbind(-1)
+        count = counts.sum()
+        mean = (counts * means).sum() / count.clamp_min(1.0)
+        m2 = (m2s + counts * (means - mean).square()).sum()
+    std = (m2 / (count - 1.0).clamp_min(1.0)).sqrt()
+    normalized = (advantages - mean.to(advantages.dtype)) / (std.to(advantages.dtype) + 1e-8)
+    return torch.where(valid, normalized, torch.zeros_like(normalized))
+
+
 @torch.no_grad()
 def synchronize_batch_norm_buffers(*models: nn.Module) -> None:
 

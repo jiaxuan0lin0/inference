@@ -295,18 +295,27 @@ class BurnIn:
             self.best_inputs[rows, position.clamp(0, self.length - 1)] = self.inputs[slot]
         self.inputs[slot, :len(self.lanes)] = self.layout.capture(obs, self.lanes)
 
+    def frame_source(self, slots: torch.Tensor, terminal: bool) -> tuple:
+        """The frames of the lanes ``slots`` as the codec's capture reads them (state_gather MEMORY / WINDOW columns):
+        (slots, the boundary snapshots, the latest usable snapshot's slot - -1: none - and its step, the lanes' episode
+        starts, the frame index) for a pre-step frame (its memory before this act's observation) or a terminal one
+        (after it); frame_memory evaluates the same in torch. The snapshot is chosen on the host (its steps are host
+        ints)."""
+        frame = self.step + int(terminal)
+        latest = (-1, 0)
+        for slot, step in enumerate(self.snapshot_steps):
+            if step is not None and step <= frame - self.steps and (latest[0] < 0 or step > latest[1]):
+                latest = (slot, step)
+        return slots, self.snapshots, latest[0], latest[1], self.episode_start, frame
+
     def frame_memory(self, slots: torch.Tensor, terminal: bool) -> tuple[torch.Tensor, torch.Tensor]:
         """The window start h/c (k, memory_width) and the window length (k,) of frames of the lanes ``slots``: a
-        pre-step frame (its memory before this act's observation) or a terminal one (after it)."""
-        frame = self.step + int(terminal)
-        latest = None
-        for slot, step in enumerate(self.snapshot_steps):
-            if step is not None and step <= frame - self.steps and (latest is None or step > latest[1]):
-                latest = (slot, step)
+        pre-step frame (its memory before this act's observation) or a terminal one (after it) - frame_source's
+        columns."""
+        _, _, slot, step, _, frame = self.frame_source(slots, terminal)
         start = self.episode_start[slots]
-        if latest is None:
+        if slot < 0:
             return start.new_zeros(len(slots), self.memory_width, dtype=torch.float32), frame - start
-        slot, step = latest
         memory = torch.where((start >= step)[:, None], 0.0, self.snapshots[slot, slots])
         return memory, frame - start.clamp_min(step)
 

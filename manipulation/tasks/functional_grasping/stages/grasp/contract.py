@@ -21,7 +21,6 @@ OBJECT_TABLE_CLEARANCE_CONFIGURATION = {
     "prelift_clearance_m": 0.02,
     "post_lift_clearance_m": 0.01,
     "object_table_contact_force_n": 0.1,
-    "object_table_contact_sensor_name": "table_object_contact",
     "cube_half_extents_m": (0.03, 0.03, 0.03),
     "table_surface_height_m": 0.0,
     "prelift_hold_s": 0.05,
@@ -36,11 +35,10 @@ PRELIFT_REWARD_WEIGHTS = {
 SUCCESS_WEIGHT_NAMES = ("success", "success_margin_bonus")
 # The complete batches count the stochastic original-start episodes; promotion has no training-success floor.
 PROMOTION_RULE = "per_target_stochastic_complete_batches_forward_only_success_ema_endpoint_margin"
-# Every environment but the smoothness lanes (core/rl/smoothness_lanes.py) is a PPO training lane: the promotion
-# batches and the stage-8 hand calibration read the training lanes' stochastic original-start episodes; the hand
-# mean high-pass replays the smoothness lanes only.
+# Every environment is a PPO training lane: the promotion batches and the stage-8 hand calibration read the training
+# lanes' stochastic original-start episodes.
 COURSE_EVIDENCE = {
-    "lanes": "every_environment_but_the_smoothness_lanes_is_a_ppo_training_lane",
+    "lanes": "every_environment_is_a_ppo_training_lane",
     "promotion": "stochastic_original_start_episodes_outcome_ready_not_continuation_restores",
     "stage8_hand_calibration": "success_holds_of_the_promotion_episodes_256_certificates",
 }
@@ -325,12 +323,10 @@ def build_training_contract(runner) -> Built:
         {
             "course_evidence": dict(COURSE_EVIDENCE),
             "continuation_pool": asdict(runner._continuation_pool.cfg),
-            "hand_command_smoothness": runner.alg.hand_command_smoothness.contract(),
         },
         {
             "course_evidence": "stages.grasp.contract.COURSE_EVIDENCE; stages.grasp.course.term",
             "continuation_pool": "agent.continuation_pool",
-            "hand_command_smoothness": "agent.hand_command_smoothness",
         },
     )
 

@@ -111,19 +111,31 @@ def write_reference_table(target_set, payload: dict, *, provenance=()) -> Path:
     return path
 
 
+def reference_table_digest(target_set_path) -> str:
+    """A TargetSet's reference table's identity without reading it: its header digest (the content digest of its bytes,
+    checked offline by verify_assembled), the header bound to the TargetSet. The patch table and the contracts record
+    it."""
+    from .derived_inputs import read_bound
+    from .target_set import load
+
+    target_set = load(target_set_path)
+    return read_bound(target_set.derived_path(KIND), KIND, target_set=target_set.digest).digest
+
+
 def read_reference_table(target_set_path) -> tuple[dict, str]:
-    """(payload, sha256 of its bytes) of a TargetSet's reference table; the header binds it to the TargetSet."""
-    from .derived_inputs import read_assembled
+    """(payload, header digest: reference_table_digest) of a TargetSet's reference table; the header binds it to the
+    TargetSet."""
+    from .derived_inputs import read_bound
     from .target_set import load
 
     target_set = load(target_set_path)
     path = target_set.derived_path(KIND)
-    _, data = read_assembled(path, KIND, target_set=target_set.digest)
-    payload = json.loads(data)
+    header = read_bound(path, KIND, target_set=target_set.digest)
+    payload = json.loads(path.read_bytes())
     if payload.get("schema") != SCHEMA or payload.get("target_set") != target_set.digest:
         raise ValueError("The reference table's schema or TargetSet binding differs.")
-    return payload, hashlib.sha256(data).hexdigest()
+    return payload, header.digest
 
 
 __all__ = ["FILE_NAME", "KIND", "LABEL_SCHEMA", "SCHEMA", "VALIDATION", "build_reference_table", "label_file",
-           "provenance_sources", "read_reference_table", "write_reference_table"]
+           "provenance_sources", "read_reference_table", "reference_table_digest", "write_reference_table"]

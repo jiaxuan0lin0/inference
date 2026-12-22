@@ -12,8 +12,9 @@ import re
 import numpy as np
 import pytest
 
-from inference.runtime.checkpoint import read_checkpoint
-from inference.tools.export_robot_settings import robot_settings
+pytest.importorskip("isaaclab")  # the exporter imports the training code
+from inference.runtime.checkpoint import read_checkpoint  # noqa: E402
+from inference.tools.export_robot_settings import checkpoint_name, robot_settings  # noqa: E402
 
 CHECKPOINT = os.environ.get("FG_INFERENCE_CHECKPOINT")
 CONTRACT_SOURCE = re.compile(r"^contract:([\w.]+)(?:; .*)?$")
@@ -50,6 +51,6 @@ def test_contract_sourced_values_equal_the_contract(exported):
     assert checked >= 50
 
 
-def test_provenance_names_the_checkpoint_by_run_and_file(exported):
-    run = CHECKPOINT.parts[CHECKPOINT.parts.index("runs") - 1]
-    assert exported[0]["provenance"]["checkpoint"] == f"{run}/{CHECKPOINT.name}"
+def test_provenance_names_the_checkpoint_by_run_and_file():
+    assert checkpoint_name("/data/run/runs/aot/2026-12-21_aot/model_5.pt") == "run/model_5.pt"
+    assert checkpoint_name("/data/run/model_5.pt") == "run/model_5.pt"

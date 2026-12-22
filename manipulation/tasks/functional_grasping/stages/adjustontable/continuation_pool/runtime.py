@@ -8,16 +8,22 @@ import numpy as np
 import torch.distributed as dist
 from manipulation.tensor_checks import require
 from manipulation.tensor_rows import fill_rows
-from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.core import UID_RANK_MODULUS, ContinuationPoolConfig, condition_keys, endpoint_hold_steps, lexsort, make_uid, uniform_keys
+from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.core import UID_RANK_MODULUS, ContinuationPoolConfig, endpoint_hold_steps, lexsort, make_uid, uniform_keys
 from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.sampling import ContinuationStates, EpisodeGroups
 from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.state_codec import ContinuationStateCodec
 from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.paired_memory import PairedMemoryCodec, WINDOW_LENGTH_KEY
 from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.burn_in import BurnIn
+from manipulation.tasks.functional_grasping.core.kernels.launch import KernelLaunch
+from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.record_kernel import (
+    COPY_BEST, COUNT_UNRETAINED, ERRORS, FINGERPRINT_QUANTUM, FINISH_FRAME, FINISH_PRE, FINISH_STATES, RECORD_FRAME,
+    SPLITMIX)
 from manipulation.tasks.functional_grasping.core.scene import physics_draws
+from manipulation.tasks.functional_grasping.core.scene.object_catalog import object_catalog
 from manipulation.tasks.functional_grasping.core.rl.episode_metrics import MetricTable
+from manipulation.tasks.functional_grasping.core.newton.solver_health import counted_episodes, fault_mask
 from manipulation.tasks.functional_grasping.stages.adjustontable.ladder import COUNTING_POLICY, START_SOURCE_POOL
 from manipulation.tasks.functional_grasping.stages.adjustontable.continuation_pool.state_codec import (
-    ERROR_COLUMNS, PALM_POSITION_COLUMN)
+    ERROR_COLUMNS, OBJECT_SLOT_KEY, PALM_POSITION_COLUMN)
 SOURCES = ('original', 'pool')
 # Each rank's file of its pool's rows per save point (ContinuationPool.rows_state; the latest published one kept): named
 # from ROWS_FILE_STEM (stages/adjustontable/rank_local.rows_path).
@@ -25,54 +31,61 @@ ROWS_FILE_STEM = 'continuation_pool_rows'
 
 
 class TensorRows:
-    """``grown``: fields allocated for the rows in use only (a few times the largest count staged so far, at most
-    ``capacity``) instead of all ``capacity`` rows - the burn-in windows (~50 KB a row)."""
+    """Staged rows, contiguous from row 0: ``cursor`` (a device count) rows in use, ``bound`` a host upper bound of it
+    (the appends' batch sizes since the last clear; no host read while it stays within ``capacity``). Every field holds
+    one dump row past the rows in use: a masked append writes its unselected rows there. ``grown``: fields allocated for
+    the rows the bound allows only (a few times the largest bound so far, at most ``capacity``) instead of all
+    ``capacity`` rows - the burn-in windows (~50 KB a row)."""
 
     def __init__(self, capacity, fields, device, grown=()):
         self.capacity, self.device = (int(capacity), torch.device(device))
         self.grown = frozenset(grown) & set(fields)
-        self.data = {name: torch.zeros(0 if name in self.grown else self.capacity, *shape, dtype=dtype,
+        self.data = {name: torch.zeros(1 if name in self.grown else self.capacity + 1, *shape, dtype=dtype,
                                        device=self.device) for name, (shape, dtype) in fields.items()}
-        self.valid = torch.zeros(self.capacity, dtype=torch.bool, device=self.device)
+        self.cursor = torch.zeros((), dtype=torch.long, device=self.device)
+        self.bound = 0
 
     def _reserve(self, rows):
-        """The grown fields hold at least ``rows`` rows."""
+        """The grown fields hold at least ``rows`` rows and the dump row."""
         for name in self.grown:
             value = self.data[name]
-            if len(value) < rows:
-                size = min(self.capacity, max(rows, 2 * len(value)))
+            if len(value) < rows + 1:
+                size = min(self.capacity, max(rows, 2 * (len(value) - 1))) + 1
                 grown = value.new_zeros((size, *value.shape[1:]))
-                grown[:len(value)] = value
+                grown[:len(value) - 1] = value[:-1]
                 self.data[name] = grown
 
     def __len__(self):
-        return int(self.valid.sum())
+        return int(self.cursor)
 
     def rows(self):
-        return self.valid.nonzero().flatten()
+        """The rows in use (one host read)."""
+        return torch.arange(len(self), device=self.device)
 
     def select(self, rows):
         return {name: value[rows] for name, value in self.data.items()}
 
-    def keep(self, rows):
-        self.valid.zero_()
-        self.valid[rows] = True
+    def append_masked(self, batch, mask):
+        """The rows of ``batch`` where ``mask`` (k,) bool, after the rows in use, in batch order; no host read. The caller
+        keeps ``bound + k`` within ``capacity``."""
+        count = len(mask)
+        if self.bound + count > self.capacity:
+            raise RuntimeError('Replay staging overflow')
+        self.bound += count
+        self._reserve(self.bound)
+        position = self.cursor + torch.cumsum(mask.long(), 0) - 1
+        for name, value in batch.items():
+            destination = self.data[name]
+            rows = torch.where(mask, position, len(destination) - 1)
+            destination[rows] = value.to(destination.dtype)
+        self.cursor += mask.sum()
 
     def append(self, batch):
-        n = len(next(iter(batch.values())))
-        free = (~self.valid).nonzero().flatten()
-        if len(free) < n:
-            raise RuntimeError('Replay staging overflow')
-        rows = free[:n]
-        # The first n free rows lie below (rows in use) + n.
-        self._reserve(self.capacity - len(free) + n)
-        for name, value in batch.items():
-            self.data[name][rows] = value.to(self.data[name].dtype)
-        fill_rows(self.valid, rows, True)
-        return rows
+        self.append_masked(batch, torch.ones(len(next(iter(batch.values()))), dtype=torch.bool, device=self.device))
 
     def clear(self):
-        self.valid.zero_()
+        self.cursor.zero_()
+        self.bound = 0
 
 class ContinuationPool:
     # v9 (11-11, N8): codec v5 (direction data, H), the stage-11 stored-state gate with the direction condition and R,
@@ -112,12 +125,19 @@ class ContinuationPool:
     # row and P (B 15 rows, A 24); a candidate is a boundary that paid (one frame
     # however many rows it paid at once), donor_h at most the final hold, so a restore can start at P. 12-02 (codec v33,
     # no C): no frame from B10's confirmation on, so donor_h lies below the final hold.
-    VERSION = 20
+    # v21 (port-p2d, user 12-18): every always-original training lane records (no recording_envs subset); the staging
+    # holds one candidate per recording lane (no candidates_per_update).
+    # v22 (port-p2d, user 12-19): the pool's capacity (young_row_reserve): the large fields in an arena allocated at
+    # construction, a merge beyond the capacity drops the oldest rows beyond the targets' floors (the rows file's rows
+    # unchanged).
+    VERSION = 22
+    # A reset of at most this many lanes stages its candidates without a host read (_finish_recordings).
+    STAGE_MASKED_ROWS = 256
     YIELDS = ('final_successes', 'candidates', 'milestone_candidates', 'staging_rejected', 'admitted')
     # A recurrent policy's burn-in history and replay (burn_in.BurnIn, _allocate_recorder); None for a feed-forward one.
     burn_in = None
     OUTCOMES = ('completed_episodes', 'certified_episodes', 'postcert_table_contact_episodes', 'failed_episodes',
-                'failure_candidates', 'failure_unretained_candidates', 'failure_admitted')
+                'failure_candidates', 'failure_unretained_candidates', 'failure_admitted', 'faulted_candidates')
 
     def __init__(self, env, alg, reset_sampler, configuration):
         self.cfg = ContinuationPoolConfig(**configuration)
@@ -128,21 +148,23 @@ class ContinuationPool:
         self.rank = dist.get_rank() if dist.is_initialized() else 0
         self.world_size = dist.get_world_size() if dist.is_initialized() else 1
         self.device = torch.device(env.device)
+        # The scene's object catalog: a restore checks each row's object slot against the environment's live one.
+        self._catalog = object_catalog(env)
         physical = ContinuationStateCodec(env)
-        # The PPO training lanes 0 .. training - 1; the smoothness lanes after them (core/rl/smoothness_lanes.py) are
-        # never recorded, restored or counted: they start every episode from the original starts.
-        lanes = getattr(env, 'smoothness_lanes', None)
-        self.training = env.num_envs if lanes is None else lanes.first
         # A recurrent policy's frames carry the actor's and the critic's memory at the start of their burn-in window and
         # the window's inputs (burn_in.py), replayed through the current networks at a restore.
-        self.state_codec = PairedMemoryCodec(physical, alg, self.training) if alg.actor.is_recurrent else physical
+        self.state_codec = PairedMemoryCodec(physical, alg, env.num_envs) if alg.actor.is_recurrent else physical
         # The ladder layout (its K rows, the final-hold row, the row labels) and the arm's palm metric (the fallback
         # score's position column).
         self._set_layout(self.state_codec.tracker)
         self._allocate_recorder()
         window = None if self.burn_in is None else self.burn_in.window_shape
+        # The pool's capacity (ContinuationPoolConfig.young_row_reserve, user 12-19): every target's floor and the reserve.
+        arena = self.cfg.min_states_per_target * len(self.target_ids) + self.cfg.young_row_reserve
         self.pool = ContinuationStates(self.cfg.states_per_target, self.target_ids, state_width=self.state_codec.width,
-                                       window_shape=window, device=self.device)
+                                       arena_rows=arena, window_shape=window, device=self.device)
+        # The rows the pool's capacity dropped since the last update's metrics (a device count).
+        self._evicted = torch.zeros(1, dtype=torch.float64, device=self.device)
         self._target_index = self.pool.index
         size = len(self._target_index)
         # Rank-local (stage 2 of exp/fr3-b2-merge-20261126): the reset's targets are this rank's own objects' targets
@@ -186,7 +208,9 @@ class ContinuationPool:
         fields = dict(states=((self.state_codec.width,), torch.float32), errors=((len(ERROR_COLUMNS),), torch.float32), target=((), torch.int64), uid=((), torch.int64), fingerprint=((2,), torch.int64), recorded=((), torch.int64), score=((), torch.float32), donor_h=((), torch.int64), milestone=((), torch.bool), source=((), torch.int64), failed=((), torch.bool))
         if window is not None:
             fields['window'] = (window, torch.float32)
-        self.candidates = TensorRows(self.cfg.candidates_per_update, fields, self.device, grown=('window',))
+        # One candidate per recording lane and rollout: a lane stages at most one per ended episode, and two recorded
+        # episodes ending in one 16-step rollout are rare (_stage drops the excess uniformly, counted as staging_rejected).
+        self.candidates = TensorRows(len(self.record_ids), fields, self.device, grown=('window',))
         self._original_reset = env._reset_idx
         env._reset_idx = self.reset
         reset_sampler.continuation_pool = self
@@ -216,11 +240,8 @@ class ContinuationPool:
     def _allocate_recorder(self):
         n = self.env.num_envs
         lanes = torch.arange(n, device=self.device)
-        original = ((self._lane_hash(lanes) < self.cfg.original_reset_share) & (lanes < self.training)).nonzero().flatten()
-        chosen = torch.zeros(n, dtype=torch.bool, device=self.device)
-        count = min(self.cfg.recording_envs, len(original))
-        chosen[original[torch.randperm(len(original), device=self.device)[:count]]] = True
-        self.record_ids = chosen.nonzero().flatten()
+        # Every always-original training lane records (user 12-18).
+        self.record_ids = (self._lane_hash(lanes) < self.cfg.original_reset_share).nonzero().flatten()
         rows = len(self.record_ids)
         self.record_slot = torch.full((n,), rows, dtype=torch.long, device=self.device)
         self.record_slot[self.record_ids] = torch.arange(rows, device=self.device)
@@ -251,6 +272,39 @@ class ContinuationPool:
                                   steps=self.cfg.burn_in_steps, cadence=self.alg.storage.num_transitions_per_env,
                                   hold=self.endpoint_hold_steps, env=self.env)
             self.state_codec.burn_in, self.state_codec.record_slot = self.burn_in, self.record_slot
+        self._bind_record_kernel()
+
+    def _bind_record_kernel(self):
+        """The frame bookkeeping (record_kernel) on the recorder's buffers: its launches, each ring frame's non-finite
+        column count (its capture's; the finiteness test of a decided fallback), the window length's column (-1: no
+        burn-in) and the per-lane outputs (sliced to the lanes of a call)."""
+        n = self.env.num_envs
+        self.ring_nonfinite = torch.zeros(self.ring_states.shape[:2], dtype=torch.int32, device=self.device)
+        self._record_launch = KernelLaunch(RECORD_FRAME, self.device)
+        self._copy_launch = KernelLaunch(COPY_BEST, self.device)
+        self._window_column = -1
+        windows = (torch.zeros(1, dtype=torch.long, device=self.device),) * 3
+        if self.burn_in is not None:
+            self._window_column = self.state_codec.columns[WINDOW_LENGTH_KEY].start
+            windows = (self.burn_in.episode_start, self.burn_in.best_start, self.burn_in.best_length)
+        self._windows = windows
+        empty = lambda *shape, dtype: torch.zeros(*shape, dtype=dtype, device=self.device)  # noqa: E731
+        self._frame_out = (empty(n, dtype=torch.long), empty(n, dtype=torch.long), empty(n, dtype=torch.int32),
+                           empty(n, ERRORS, dtype=torch.float32), empty(n, dtype=torch.bool),
+                           empty(n, dtype=torch.float32), empty(n, dtype=torch.bool))
+        # An ending episode's candidate (_finish_recordings): the lanes' slots and recordable flags, the candidate's values
+        # and fingerprint; the fingerprint's splitmix constants (core.condition_keys) and quantum inverse.
+        self._finish_pre_launch = KernelLaunch(FINISH_PRE, self.device)
+        self._finish_launch = KernelLaunch(FINISH_FRAME, self.device)
+        self._finish_states_launch = KernelLaunch(FINISH_STATES, self.device)
+        self._unretained_launch = KernelLaunch(COUNT_UNRETAINED, self.device)
+        self._finish_pre_out = (empty(n, dtype=torch.long), empty(n, dtype=torch.bool))
+        self._finish_out = (empty(n, dtype=torch.bool), empty(n, dtype=torch.bool), empty(n, ERRORS, dtype=torch.float32),
+                            empty(n, dtype=torch.float32), empty(n, dtype=torch.long), empty(n, dtype=torch.bool),
+                            empty(n, dtype=torch.bool), empty(n, dtype=torch.long), empty(n, 2, dtype=torch.long))
+        self._no_milestone = empty(n, dtype=torch.bool)
+        self._splitmix = torch.tensor(np.array(SPLITMIX, dtype=np.uint64).view(np.int64), device=self.device)
+        self._quantum_inverse = float(np.float32(1.0) / np.float32(FINGERPRINT_QUANTUM))
 
     @contextmanager
     def _timed(self, name):
@@ -292,19 +346,11 @@ class ContinuationPool:
 
     # A frame's score (the best supported fallback's order, a row's diagnostic): the palm position by the arm's palm
     # metric (the wrist or m6, appendix R2 (8)), the palm rotation and the worst pad's way and angle (codec.errors) at
-    # the palm's weights.
+    # the palm's weights (record_kernel). One finiteness test admits every candidate kind (milestone, terminal and
+    # fallback frames) before it may replace a lane's candidate and its burn-in window: a finite stored state, all five
+    # stored errors and the score (Codex round 3 item 2: row 0 and arm A's palm rows pass with NaN pad errors - such a
+    # frame must not overwrite a valid earlier candidate only to be dropped at the merge).
     SCORE_WEIGHTS = (100.0, 5.0, 100.0, 5.0)
-
-    def _score(self, errors):
-        terms = torch.stack((errors[:, self._score_position], errors[:, 1], errors[:, 2], errors[:, 3]), -1)
-        return (terms * self._score_weights).sum(-1)
-
-    def _admissible(self, states, errors, score):
-        """(k,) the one finiteness test of every candidate kind (ordinary milestone, terminal and fallback frames) before
-        it may replace a lane's candidate and its burn-in window: finite stored state, all five stored errors and the
-        score (Codex round 3 item 2: row 0 and arm A's palm rows pass with NaN pad errors - such a frame must not
-        overwrite a valid earlier candidate only to be dropped at the merge)."""
-        return torch.isfinite(states).all(-1) & torch.isfinite(errors).all(-1) & torch.isfinite(score)
 
     def _milestone(self, ids):
         """(k,) whether these lanes' latest control boundary paid a row up to the final-hold row without a failure (the
@@ -319,55 +365,33 @@ class ContinuationPool:
         """One pre-step frame of the recording lanes: the ring and the best supported fallback (decided ``hold`` steps
         after its capture, while the episode holds no milestone frame), and - where ``milestone`` - this frame itself
         as the lane's candidate (the boundary state of a paid milestone, after the rewards settled it: the next act's
-        pre-step frame, its window ending before this act's observation)."""
-        codec, hold = (self.state_codec, self.endpoint_hold_steps)
-        frame = self.record_frame[slots]
-        ring = frame % (hold + 1)
-        state = codec.capture(ids)
-        self.ring_states[ring, slots] = state
-        errors = codec.errors(ids)
-        self.ring_errors[ring, slots] = errors
-        restorable = codec.restorable(ids)
-        self.ring_restorable[ring, slots] = restorable
-        confirmed = self.state_codec.tracker.ladder.h[ids]
-        self.ring_h[ring, slots] = confirmed
-        run = torch.where(codec.supported(ids), self.record_run[slots] + 1, torch.zeros_like(frame))
-        self.record_run[slots] = torch.where(active, run, self.record_run[slots])
-        decided = frame - hold
-        past = decided.clamp_min(0) % (hold + 1)
-        candidate = self.ring_states[past, slots]
-        candidate_errors = self.ring_errors[past, slots]
-        score = self._score(candidate_errors)
-        better = (active & ~self.best_milestone[slots] & (decided >= 1) & (run > hold) & self.ring_restorable[past, slots]
-                  & self._admissible(candidate, candidate_errors, score) & (score < self.best_score[slots]))
-        # A paid milestone at the boundary before this frame (the first frame of an episode has none of its own).
-        frame_score = self._score(errors)
-        paid = (active & milestone & (frame >= 1) & restorable & self._admissible(state, errors, frame_score)
-                & (self.state_codec.tracker.ladder.ended_target[ids] == self.state_codec.tracker.episode_goal_index[ids]))
-        self.best_states[slots] = torch.where(paid[:, None], state, torch.where(better[:, None], candidate,
-                                                                                self.best_states[slots]))
-        self.best_errors[slots] = torch.where(paid[:, None], errors, torch.where(better[:, None], candidate_errors,
-                                                                                 self.best_errors[slots]))
-        self.best_score[slots] = torch.where(paid, frame_score, torch.where(better, score,
-                                                                                     self.best_score[slots]))
-        # A milestone frame's donor_h is this frame's; an adopted fallback's is its own capture's.
-        self.best_h[slots] = torch.where(paid, confirmed, torch.where(better, self.ring_h[past, slots],
-                                                                      self.best_h[slots]))
-        self.best_milestone[slots] |= paid
-        if self.burn_in is not None:
-            # The decided frame's window (its step: the episode's frame index after its start), then this frame's own
-            # for a milestone (its step: this act's observation index, begin_step has counted it).
-            start = self.burn_in.episode_start[slots]
-            self.burn_in.adopt(slots, better, start + decided, codec.window_length(candidate))
-            self.burn_in.adopt(slots, paid, start + frame, codec.window_length(state))
-        self.record_frame[slots] = frame + active.long()
-        return (ring, errors, paid)
+        pre-step frame, its window ending before this act's observation). A milestone frame's donor_h is this frame's,
+        an adopted fallback's its own capture's; the decided frame's window starts at the episode's frame index after
+        its start, a milestone's at this act's observation index (begin_step has counted it).
+
+        Three launches: the capture writes each lane's frame into its ring page, record_kernel.RECORD_FRAME keeps the
+        books of every lane and COPY_BEST copies the adopted frames into the best slots (the torch steps' semantics and
+        bits; record_kernel). Returns (ring page, errors, paid, the frame's score, its finiteness test) per lane, views
+        of buffers the next call overwrites."""
+        codec, k = self.state_codec, len(ids)
+        codec.capture(ids, into=(self.ring_states, slots, self.record_frame, self.endpoint_hold_steps + 1))
+        fields = codec.frame_fields()
+        out = tuple(buffer[:k] for buffer in self._frame_out)
+        self._record_launch(k, (
+            ids, slots, active, milestone, self.endpoint_hold_steps, codec.captured_nonfinite, *fields[:5],
+            self._score_position, self._score_weights, *fields[5:], self.ring_states, self._window_column,
+            *self._windows, self.record_frame, self.record_run, self.ring_errors, self.ring_restorable, self.ring_h,
+            self.ring_nonfinite, self.best_errors, self.best_score, self.best_h, self.best_milestone, *out))
+        ring, past, choice, errors, paid, frame_score, frame_ok = out
+        self._copy_launch((k, self.ring_states.shape[-1]), (slots, ring, past, choice, self.ring_states,
+                                                             self.best_states))
+        return (ring, errors, paid, frame_score, frame_ok)
 
     def record_step(self):
         if self.alg.storage.step == 0:
             self._begin_rollout()
-        pool = self.kind[:self.training].sum()
-        self.source_steps += torch.stack((self.training - pool, pool)).float()
+        pool = self.kind.sum()
+        self.source_steps += torch.stack((self.kind.shape[0] - pool, pool)).float()
         rows = len(self.record_ids)
         slots = torch.arange(rows, device=self.device)
         # No frame from B10's confirmation on (the lift's rise is bound there and is no codec column; until 12-02 from
@@ -379,7 +403,7 @@ class ContinuationPool:
         milestone = self._milestone(ids)
         ready = self.record_ready[:rows]
         self._count_carried(ids, ready & milestone & (self.record_frame[slots] >= 1))
-        _, _, paid = self._record_frames(ids, slots, ready & self._frame_allowed(ids), milestone)
+        paid = self._record_frames(ids, slots, ready & self._frame_allowed(ids), milestone)[2]
         self._count_yield('milestone_candidates', self.state_codec.tracker.episode_goal_index[ids],
                           torch.zeros_like(ids), paid)
         if burn_in is not None:
@@ -404,25 +428,25 @@ class ContinuationPool:
         return (tracker.ladder.h[ids] < self.final_hold_row) & ~(lift.lifted_off[ids] | lift.lifted[ids])
 
     def _success(self, ids):
-        """The ending episodes' final success (the strict row confirmed without a failure; the ladder's snapshot)."""
-        return (self.state_codec.tracker.ladder.ended_final[ids] & self.env.reset_buf[ids]
-                & (self.env.episode_length_buf[ids] > 0))
+        """The ending episodes' final success (the strict row confirmed without a failure; the ladder's snapshot), never
+        an episode the solver fault ended (core/newton/solver_health.py: no outcome)."""
+        return self.state_codec.tracker.ladder.ended_final[ids] & counted_episodes(self.env, ids)
 
     def reset(self, env_ids):
         ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
-        # The pool's statistics and recordings: the ending episodes of the training lanes.
-        counted = ids if self.training == self.env.num_envs else ids[ids < self.training]
-        success = self._success(counted)
-        completed = self.env.reset_buf[counted] & (self.env.episode_length_buf[counted] > 0)
+        # The pool's statistics and recordings: the ending episodes (masks, no host read; the recording lanes record:
+        # record_slot).
+        success = self._success(ids)
+        completed = counted_episodes(self.env, ids)
         tracker = self.state_codec.tracker
-        source = self.kind[counted]
-        self._count_yield('final_successes', tracker.episode_goal_index[counted], source, success)
-        self._count_episode_outcomes(tracker, counted, source, completed)
-        self._record_episode_groups(counted, source, success, completed)
+        source = self.kind[ids]
+        self._count_yield('final_successes', tracker.episode_goal_index[ids], source, success)
+        self._count_episode_outcomes(tracker, ids, source, completed)
+        self._record_episode_groups(ids, source, success, completed)
         self.source_outcomes.index_add_(0, source, torch.stack((completed, success), -1).float())
         terminal = self.state_codec.terminal_frames() if isinstance(self.state_codec, PairedMemoryCodec) else nullcontext()
         with self._timed('finish_recordings'), terminal:
-            self._finish_recordings(counted)
+            self._finish_recordings(ids)
         self._original_reset(env_ids)
         with self._timed('restore'):
             self._apply_restores(ids)
@@ -449,66 +473,79 @@ class ContinuationPool:
                                 mask=completed)
 
     def _finish_recordings(self, ids):
-        slots = self.record_slot[ids]
-        # One selection (one host read of its size) for the gathers.
-        recorded = (slots < len(self.record_ids)).nonzero().flatten()
-        if not recorded.numel():
-            return
-        ids, slots = (ids[recorded], slots[recorded])
-        ready = self.record_ready[slots]
-        allowed = self._frame_allowed(ids)
-        # The ending step's own frame (after its act's observation): the candidate when this very boundary paid a
-        # qualified milestone (A6 / A14 (1): its window ends at step + 1; its donor_h this boundary's h), else the lane's
-        # best slot - the episode's last milestone frame or, without one, its best supported frame, each with its own
-        # frame's donor_h (appendix R2 (3): never the episode's ended h).
-        ring, terminal_errors, _ = self._record_frames(ids, slots, ready & allowed, torch.zeros_like(ready))
-        terminal = self.ring_states[ring, slots]
-        terminal_score = self._score(terminal_errors)
-        terminal_ok = (self.ring_restorable[ring, slots] & self._admissible(terminal, terminal_errors, terminal_score)
-                       & (self.record_frame[slots] > 1))
+        """Stage the ending episodes' candidates (``ids`` (k,) the resetting lanes; a lane that does not record maps to
+        the dummy slot, never ready): masks over all k, no host read (_stage).
+
+        record_kernel's launches (the torch steps' semantics and bits): FINISH_PRE the lanes' slots and whether the
+        ending step's frame may be recorded (_frame_allowed); the frame's bookkeeping (_record_frames); FINISH_FRAME the
+        candidate - the ending step's own frame (after its act's observation) when this very boundary paid a qualified
+        milestone (A6 / A14 (1): its window ends at step + 1; its donor_h this boundary's h), else the lane's best slot
+        (the episode's last milestone frame or, without one, its best supported frame, each with its own frame's donor_h;
+        appendix R2 (3): never the episode's ended h) - its validity, flags, fingerprint and counts: the carried
+        milestones (_count_carried), no candidate of an episode the solver fault ended (its frames before the fault may
+        already diverge: counted as faulted_candidates, then dropped), the candidates, the milestone candidates, the
+        candidate audit per donor row and the failure candidates ("the donor later failed" - its episode ended in a
+        failure termination -, not "the candidate frame is unsafe": no unsafe frame is recorded, codec.restorable; a
+        pure time-out is no failure); FINISH_STATES the candidate's states; COUNT_UNRETAINED a failed donor's candidate
+        without reference possession at the final-hold row's witnesses (the only stored hold gate)."""
+        k = len(ids)
         tracker = self.state_codec.tracker
-        target = tracker.episode_goal_index[ids]
-        milestone = self._milestone(ids)
-        self._count_carried(ids, ready & milestone)
-        terminal_frame = (ready & allowed & milestone & terminal_ok & (tracker.ladder.ended_target[ids] == target))
-        states = torch.where(terminal_frame[:, None], terminal, self.best_states[slots])
-        errors = torch.where(terminal_frame[:, None], terminal_errors, self.best_errors[slots])
-        score = torch.where(terminal_frame, terminal_score, self.best_score[slots])
-        donor_h = torch.where(terminal_frame, tracker.ladder.h[ids], self.best_h[slots])
-        valid = ready & (terminal_frame | torch.isfinite(self.best_score[slots])) & (self._target_index.slots(target) >= 0)
-        source = torch.zeros_like(target)
-        self._count_yield('candidates', target, source, valid)
-        self._count_yield('milestone_candidates', target, source, valid & terminal_frame)
-        milestone_row = terminal_frame | self.best_milestone[slots]
-        audit_row = (donor_h + 1).clamp_max(self.rows) - 1
-        self._candidate_audit[:, 0].index_add_(0, audit_row, (valid & milestone_row).to(torch.float64))
-        self._candidate_audit[:, 1].index_add_(0, audit_row, (valid & ~milestone_row).to(torch.float64))
-        # "The donor later failed" (its episode ended in a failure termination), not "the candidate frame is unsafe" (no
-        # unsafe frame is recorded: codec.restorable); a pure time-out is no failure.
-        failed = valid & tracker.ladder.ended_failed[ids]
-        self._count_outcome('failure_candidates', target, source, failed)
-        # A failed donor's candidate without reference possession at the final-hold row's witnesses (the only stored
-        # hold gate).
+        ladder, lift = tracker.ladder, tracker.lift
+        slots, active = (buffer[:k] for buffer in self._finish_pre_out)
+        self._finish_pre_launch(k, (ids, self.record_slot, self.record_ready, ladder.h, lift.lifted_off, lift.lifted,
+                                    self.final_hold_row, slots, active))
+        ring, terminal_errors, _, terminal_score, admissible = self._record_frames(ids, slots, active,
+                                                                                 self._no_milestone[:k])
+        out = tuple(buffer[:k] for buffer in self._finish_out)
+        index = self._target_index
+        self._finish_launch(k, (
+            ids, slots, ring, terminal_errors, terminal_score, admissible, self.record_ready, self.record_frame,
+            self.ring_restorable, self.ring_states, self.best_states, self.best_errors, self.best_score, self.best_h,
+            self.best_milestone, ladder.h, ladder.band, ladder.step_fresh_paid, ladder.step_failed, ladder.ended_target,
+            ladder.ended_failed, lift.lifted_off, lift.lifted, tracker.episode_goal_index, fault_mask(self.env),
+            index._sorted_labels, index._sorted_slots, self.final_hold_row, self.rows, self._yield_local.view(-1),
+            self._outcome_local.view(-1), self._candidate_audit, len(SOURCES), len(self.YIELDS), len(self.OUTCOMES),
+            self.YIELDS.index('candidates'), self.YIELDS.index('milestone_candidates'),
+            self.OUTCOMES.index('faulted_candidates'), self.OUTCOMES.index('failure_candidates'),
+            len(self._fingerprint_columns), self._quantum_inverse, self._splitmix, *out))
+        terminal_frame, valid, errors, score, donor_h, milestone_row, failed, target, fingerprint = out
+        states = torch.empty(k, self.ring_states.shape[-1], device=self.device)    # the staged rows copy it
+        self._finish_states_launch((k, states.shape[1]), (terminal_frame, ring, slots, self.ring_states,
+                                                          self.best_states, states))
         retained = self.state_codec.stored_possession(states, target, torch.full_like(score, self.final_hold_level))
-        self._count_outcome('failure_unretained_candidates', target, source, failed & ~retained)
-        if not bool(valid.any()):
-            return
-        keep = valid.nonzero().flatten()
+        self._unretained_launch(k, (target, failed, retained, index._sorted_labels, index._sorted_slots,
+                                    self._outcome_local.view(-1), len(SOURCES), len(self.OUTCOMES),
+                                    self.OUTCOMES.index('failure_unretained_candidates')))
+        # A reset of at most STAGE_MASKED_ROWS lanes whose rows fit the staging's host bound stages every lane's row
+        # masked at the device cursor (no host read; unused uids leave gaps); otherwise the valid rows are selected first
+        # (one host read) and only theirs are built - the windows are ~50 KB a row.
+        masked = k <= self.STAGE_MASKED_ROWS and self.candidates.bound + k <= self.candidates.capacity
+        keep = slice(None) if masked else valid.nonzero().flatten()
         states = states[keep]
-        batch = dict(states=states, errors=errors[keep], target=target[keep], uid=self._new_uids(len(keep)), fingerprint=condition_keys((states[:, self._fingerprint_columns] / 0.0001).round().long()), recorded=torch.full((len(keep),), self.updates, dtype=torch.long, device=self.device), score=score[keep], donor_h=donor_h[keep], milestone=milestone_row[keep], source=source[keep], failed=failed[keep])
+        count = len(states)
+        batch = dict(states=states, errors=errors[keep], target=target[keep], uid=self._new_uids(count),
+                     fingerprint=fingerprint[keep],
+                     recorded=torch.full((count,), self.updates, dtype=torch.long, device=self.device),
+                     score=score[keep], donor_h=donor_h[keep], milestone=milestone_row[keep],
+                     source=torch.zeros_like(target[keep]), failed=failed[keep])
         if self.burn_in is not None:
             # The candidate's burn-in window: the terminal frame's ends after this act's observation, a best slot's
             # (milestone or fallback) was kept when it was adopted.
             batch['window'] = self.burn_in.windows(slots[keep], self.state_codec.window_length(states),
                                                    ~terminal_frame[keep])
-        self._stage(batch)
+        if masked:
+            self.candidates.append_masked(batch, valid)
+        else:
+            self._stage(batch)
 
     def _stage(self, batch):
-        staged = self.candidates.select(self.candidates.rows())
-        n_new = len(batch['uid'])
-        if len(staged['uid']) + n_new <= self.candidates.capacity:
+        """The rows of ``batch`` after the staged ones (the staging's bound set to its exact count, a host read); past
+        the capacity the lowest uid hashes of both are kept, the excess counted as staging_rejected."""
+        self.candidates.bound = len(self.candidates)
+        if self.candidates.bound + len(batch['uid']) <= self.candidates.capacity:
             self.candidates.append(batch)
             return
+        staged = self.candidates.select(self.candidates.rows())
         union = {name: torch.cat((staged[name], batch[name].to(staged[name].dtype))) for name in staged}
         order = lexsort(uniform_keys(union['uid']))
         kept, dropped = (order[:self.candidates.capacity], order[self.candidates.capacity:])
@@ -519,7 +556,7 @@ class ContinuationPool:
     def plan_reset(self, ids, targets):
         ids = torch.as_tensor(ids, device=self.device, dtype=torch.long)
         targets = torch.as_tensor(targets, device=self.device, dtype=torch.long)
-        continuation = (self._lane_hash(ids) >= self.cfg.original_reset_share) & (targets > 0) & (ids < self.training)
+        continuation = (self._lane_hash(ids) >= self.cfg.original_reset_share) & (targets > 0)
         rows = self.pool.sample(targets)
         use = continuation & (rows >= 0)
         self.restore_row[ids] = torch.where(use, rows, torch.full_like(rows, -1))
@@ -532,33 +569,45 @@ class ContinuationPool:
         # packed replay needs them there; every window holds at least one step).
         carry = restore
         if self.burn_in is not None and len(self.pool):
-            length = self.pool.states[rows.clamp_min(0), self.state_codec.columns[WINDOW_LENGTH_KEY].start]
+            length = self.pool.gather('states', rows.clamp_min(0), self.state_codec.columns[WINDOW_LENGTH_KEY].start)
             carry = torch.where(restore, length, 0.0)
+        # Codex final review #10: a native episode whose environment holds a donor's physics (an earlier restore) gets
+        # the environment's own startup draws back. The reset's one host transfer brings the carry (in place of the
+        # nonzero's synchronization) and whether any environment reverts (the model is written only then).
         donors = physics_draws.donors(self.env)
-        if donors is None:
-            carry = carry.cpu()
-        else:
-            # Codex final review #10: a native episode whose environment holds a donor's physics (an earlier restore)
-            # gets the environment's own startup draws back. The revert's host transfer also brings the restore mask
-            # (in place of the nonzero's synchronization).
-            carry = physics_draws.revert(self.env, ids, ~restore & donors[ids], carry)
+        revert = torch.zeros_like(restore) if donors is None else ~restore & donors[ids]
+        host = torch.stack((carry.to(torch.float32), revert.to(torch.float32))).cpu()
+        carry = host[0].to(carry.dtype)
+        reverting = bool(host[1].any())
+        if reverting:
+            physics_draws.revert(self.env, ids, revert)
         chosen = (carry > 0).nonzero().flatten()
         if not chosen.numel():
+            if reverting:
+                physics_draws.write(self.env, ids)
             return
         lengths = carry[chosen].long()
-        chosen = chosen.to(ids.device)
+        # From pinned memory without a synchronization (a pageable copy would wait for the stream).
+        chosen = chosen.pin_memory().to(ids.device, non_blocking=True)
         selected, rows = (ids[chosen], rows[chosen])
-        states = self.pool.states[rows]
+        states = self.pool.gather('states', rows)
         tracker = self.state_codec.tracker
         # The rows' exact int64 targets (the float state carries no id). plan_reset drew each row among the rows of
         # the target the reset had just given the episode: a row of another target is refused before anything moves.
         targets = self.pool.target[rows]
         require(targets == tracker.episode_goal_index[selected], RuntimeError,
                 'A continuation-pool row would restore into an episode of another target')
+        # The rows' object (codec v37): the configured catalog slot the environment held at the capture (never written
+        # back) is the one the reset's swap installed for the episode's target.
+        slot = self.state_codec.columns[OBJECT_SLOT_KEY].start
+        require(states[:, slot] == self._catalog.global_env_object_index[selected].to(states.dtype), RuntimeError,
+                'A continuation-pool row would restore into an environment holding another object')
         if self.burn_in is None:
             self.state_codec.restore(selected, states)
         else:
-            self.state_codec.restore(selected, states, self.pool.window[rows], lengths)
+            self.state_codec.restore(selected, states, self.pool.gather('window', rows), lengths)
+        # The reverts' and the restores' physics records into the simulator in one pass.
+        physics_draws.write(self.env, ids if reverting else selected)
         # The restored episode keeps its own lift command H (the actor read it all along); the native start drew one.
         self.state_codec.restore_lift_command(selected, states)
         self.env.scene.write_data_to_sim()
@@ -569,7 +618,7 @@ class ContinuationPool:
         # row.
         donor_h = self.pool.donor_h[rows]
         tracker.start_ladder(selected, START_SOURCE_POOL, donor_h=donor_h)
-        tracker.refresh_target_cache()
+        tracker.refresh_target_cache(selected)
         # The restored pose's clearance and seated depth (the critic and the install read them before the first tick).
         tracker.refresh_seated(selected)
         # The best-so-far ledger (best_progress.py): the restored state's values as the episode's bests, unpaid; a state
@@ -587,6 +636,9 @@ class ContinuationPool:
         with self._timed('merge'):
             admitted = self.pool.merge(candidates, update=self.updates, max_age=self.cfg.max_state_age_updates,
                                        min_rows=self.cfg.min_states_per_target)
+        # The rows the pool's capacity dropped (user 12-19; logged with the update's metrics).
+        if self.pool.evicted:
+            self._evicted.add_(self.pool.evicted)
         return admitted
 
     def before_update(self):
@@ -687,7 +739,9 @@ class ContinuationPool:
         padded_table[:size] = table
         keys, values = self._groups_rows if self._groups_rows is not None else self.episode_groups.take()
         self._groups_rows = None
-        scalars = torch.cat((steps.double(), outcomes.double().flatten(), audit.flatten()))
+        evicted = self._evicted.clone()
+        self._evicted.zero_()
+        scalars = torch.cat((steps.double(), outcomes.double().flatten(), audit.flatten(), evicted))
         # The group keys travel as float64 (exact: below 2^53).
         device = torch.cat((padded_table.flatten(), scalars, keys.double(), values.flatten()))
         cut = np.cumsum((padded_table.numel(), scalars.numel(), len(keys)))
@@ -726,9 +780,10 @@ class ContinuationPool:
                                            age_sum / np.maximum(count, 1.0)), -1), raw[:, 4:]), -1)
         heads, tails = self._target_table_layout()
         scalars = sum(part['scalars'] for part in parts)
-        steps, outcomes, audit = np.split(scalars, np.cumsum((len(SOURCES), 2 * len(SOURCES))))
+        steps, outcomes, audit, evicted = np.split(scalars, np.cumsum((len(SOURCES), 2 * len(SOURCES), 5 * self.rows)))
         fractions = steps / max(float(steps.sum()), 1.0)
         metrics = dict(continuation_pool_pool_states=float(count.sum()),
+                       continuation_pool_capacity_evicted=float(evicted[0]),
                        continuation_pool_targets=MetricTable(rows=ids.astype(np.str_), heads=heads, tails=tails,
                                                              values=values))
         for name, fraction, (episodes, successes) in zip(SOURCES, fractions.tolist(), outcomes.reshape(-1, 2).tolist()):
@@ -794,6 +849,14 @@ class ContinuationPool:
             raise ValueError('Incompatible continuation-pool rows file')
         self.state_codec.validate_state_dict(rows['simulator'])
         self.pool.validate_rows(rows['pool'], self.rank)
+        if self.burn_in is not None and len(rows['pool']['uid']):
+            # A recurrent row's burn-in window length (the packed replay's): an integer in [1, the window's length] (a
+            # zero length would skip the row's restore and keep the lane's physics as they were).
+            length = rows['pool']['states'][:, self.state_codec.columns[WINDOW_LENGTH_KEY].start].double()
+            if not bool((torch.isfinite(length) & (length == length.round()) & (length >= 1)
+                         & (length <= self.burn_in.length)).all()):
+                raise ValueError('Continuation-pool rows hold burn-in window lengths outside the integers '
+                                 f'1 .. {self.burn_in.length}')
         # Every row's uid was issued before the saved counter (make_uid's serial): a restored pool issues new ones above.
         uid = rows['pool']['uid']
         serial = uid // UID_RANK_MODULUS
@@ -832,5 +895,6 @@ class ContinuationPool:
         self._outcome_step.zero_()
         self._restore_audit.zero_()
         self._candidate_audit.zero_()
+        self._evicted.zero_()
         self.timings.clear()
 __all__ = ['ContinuationStates', 'ROWS_FILE_STEM', 'SOURCES']

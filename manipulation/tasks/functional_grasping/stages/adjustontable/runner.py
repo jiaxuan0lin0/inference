@@ -42,15 +42,6 @@ def _file_identity(path):
     return stat.st_ino, stat.st_mtime_ns
 
 
-HAND_BUDGET_PATH = "training.hand_command_smoothness.hand_budget_input"
-
-
-def _net_drive_budget(value: str) -> str:
-    if value != "d2_net_drive":
-        raise ValueError("hand_smoothness accepts only 'd2_net_drive'")
-    return value
-
-
 LSTM_DECAY_PATH = "training.recurrent_ppo.lstm_weight_decay"
 LSTM_CAP_PATH = "training.recurrent_ppo.lstm_norm_cap"
 
@@ -135,17 +126,6 @@ def _rank_layout_fresh(value: str) -> str:
     return value
 
 
-# The command-smoothness loss's arm part (its "wrist" settings) and its contract entry (the arm_smoothness amendment).
-ARM_SMOOTHNESS_PATH = "training.hand_command_smoothness.wrist"
-ARM_SMOOTHNESS_FIELDS = ("wrist_weight", "wrist_tolerance", "wrist_translation_cutoff_hz", "wrist_rotation_cutoff_hz")
-
-
-def _arm_smoothness_changed(value: str) -> str:
-    if value != "changed":
-        raise ValueError("arm_smoothness accepts only 'changed'")
-    return value
-
-
 # The arm command's joint speed limits and the contract entries they determine (the arm_speed amendment): the limits
 # and the bounds loss's copy of them with the windup bound built on them.
 ARM_SPEED_PATH = "shared.base_actuation.command.max_joint_speed_rad_s"
@@ -157,6 +137,26 @@ def _arm_speed_changed(value: str) -> str:
     if value != "changed":
         raise ValueError("arm_speed accepts only 'changed'")
     return value
+
+
+# The unified start pool (user 12-21; the start_pool amendment): the start contract's start type and pool record, and the
+# continuation pool's share of always-original lanes (0.7 -> 0.8 with it).
+START_POOL_PATHS = ("stage.start.start_type", "stage.start.start_pool",
+                    "training.continuation_pool.original_reset_share")
+POOL_SHARE_KEY = "original_reset_share"
+
+
+def _start_pool_unified(value: str) -> str:
+    if value != "unified":
+        raise ValueError("start_pool accepts only 'unified'")
+    return value
+
+
+def _require_start_pool_change(saved, live) -> None:
+    """The start_pool amendment's condition: a checkpoint of the start rule before the unified start pool (no start pool
+    record) continued by a run with it."""
+    if _contract_value(saved, "stage.start.start_pool") is not None or _contract_value(live, "stage.start.start_pool") is None:
+        raise ValueError("The start_pool amendment continues a checkpoint without the unified start pool in a run with it")
 
 
 LSTM_CAP_SIZE_KEYS = ("actor_multiple_of_the_nominal_initialization_norm", "actor_frobenius_radius")
@@ -179,7 +179,7 @@ def _require_lstm_cap_size_alone(saved, live) -> None:
 
 
 class AdjustOnTableRunner(StageRunner):
-    """The model file holds the run's shared sections (the weights, the smoothness and SAPG states, the advantage scale)
+    """The model file holds the run's shared sections (the weights, the SAPG state, the advantage scale)
     and, in place of the target sampler's state, the reference to every rank's checkpoint shard (rank_local.py): each
     rank's own targets' sampler and pool sections, its generator states and the reference to its rows file of that
     save point live in its shard - one process writes the same with world size 1."""
@@ -194,17 +194,18 @@ class AdjustOnTableRunner(StageRunner):
     # actor's rate on the LSTM matrices (agent.actor_lstm_rate_ratio); Adam's moments are the checkpoint's.
     # bounds_loss (12-13, experiment): a run continues a checkpoint with other bounds-loss settings (agent.algorithm.
     # bounds_loss_*). rank_layout (12-13, experiment): a run of another rank layout (e.g. one rank) continues a
-    # checkpoint's shared sections only - the weights, the optimizer, the smoothness and SAPG states - with its own
-    # fresh target sampler, continuation pool and RNG streams in place of the checkpoint's rank shards.
-    # arm_smoothness (12-13, experiment): a run continues a checkpoint with other arm ("wrist") settings of the command
-    # smoothness loss (agent.hand_command_smoothness.wrist_*), e.g. without the arm part; its update count is kept.
+    # checkpoint's shared sections only - the weights, the optimizer, the SAPG state - with its own fresh target
+    # sampler, continuation pool and RNG streams in place of the checkpoint's rank shards.
     # arm_speed (12-13, experiment): a run continues a checkpoint under other joint speed limits of the arm command
     # (env.actions.arm.max_joint_speed_rad_s): the same request then means another joint speed.
-    RESUME_AMENDMENTS = {"hand_smoothness": _net_drive_budget, "lstm_norm_cap": _cap_replaces_decay,
+    # start_pool (12-21, user): a run with the unified start pool (ladder sampler version 4) and the continuation pool's
+    # 0.8 original share continues a checkpoint of rule 甲 (sampler version 3, share 0.7): the hover statistics and the
+    # easy cohort are the checkpoint's, the near items' EMAs start empty, the pool rows are the checkpoint's.
+    RESUME_AMENDMENTS = {"lstm_norm_cap": _cap_replaces_decay,
                          "kl_threshold": _kl_threshold_changed, "lstm_rate_ratio": _lstm_rate_changed,
                          "bounds_loss": _bounds_loss_changed, "rank_layout": _rank_layout_fresh,
-                         "arm_smoothness": _arm_smoothness_changed, "arm_speed": _arm_speed_changed,
-                         "lstm_cap_size": _lstm_cap_size_changed}
+                         "arm_speed": _arm_speed_changed, "lstm_cap_size": _lstm_cap_size_changed,
+                         "start_pool": _start_pool_unified}
     # The shard references of the current save point (iteration, every rank's {rank, file, sha256}); rank 0 writes them
     # into the model file.
     _shard_refs = None
@@ -247,10 +248,16 @@ class AdjustOnTableRunner(StageRunner):
         from .out_of_bounds import OutOfBoundsLog
 
         # The episodes' charged RETURNs / DROPs by phase (lift.LiftEventLog: Metrics/lift_events/*; the user 12-07).
-        tracker.lift_event_log = LiftEventLog(tracker.lift, tracker.ladder)
+        tracker.lift_event_log = LiftEventLog(tracker.lift)
+        # The joint-ticks above the joints' velocity limits (Newton has none: core/sensing/joint_speed_excess.py).
+        from manipulation.tasks.functional_grasping.core.sensing.joint_speed_excess import JointSpeedExcess
+
+        speed_excess = JointSpeedExcess(tracker._robot)
+        tracker.add_tick_observer(speed_excess)
         self.logger.episode_total_accumulators = (tracker.ladder_log, ledger.slack_log, tracker.arm_contacts,
                                                   tracker.start_window, tracker.safety, tracker.table_force_excess,
-                                                  OutOfBoundsLog(self._task_env), tracker.lift_event_log)
+                                                  OutOfBoundsLog(self._task_env), tracker.lift_event_log,
+                                                  tracker.contact_sensing, speed_excess)
         from . import metrics
 
         self.logger.console = metrics.log_console
@@ -266,7 +273,7 @@ class AdjustOnTableRunner(StageRunner):
             if self.alg.rollout_nan_check is not None:
                 self.alg.rollout_nan_check.deferred = True
 
-    def after_smoothness(self, train_cfg):
+    def build_stage_runtime(self, train_cfg):
         # Inside _build_runtime (no collective): a rank's failure here meets the other ranks at the setup agreement
         # (stage 2's rank-local task state holds this rank's targets only). PLAN_D D3: every target of the rank with two
         # validated reference fingers; the finger-node and reference-depth tables built now (hand_node_way: the
@@ -333,13 +340,11 @@ class AdjustOnTableRunner(StageRunner):
 
     def print_lanes(self):
         sapg = self.alg.sapg
-        blocks = "" if sapg is None else (f" (SAPG blocks {sapg.layout.sizes}, smoothness lanes per block "
-                                          f"{sapg.layout.lane_sizes})")
+        blocks = "" if sapg is None else f" (SAPG blocks {sapg.layout.sizes})"
         print(
             f"[LADDER] {self.alg.storage.num_envs} of {self._task_env.num_envs} environments per GPU are PPO training "
             f"lanes{blocks}; the target sampler pools every block's stochastic hover-start episodes, the balanced tail "
-            f"keeps each block's own; the hand mean high-pass replays the "
-            f"{len(self.alg.hand_command_smoothness.lane_ids)} smoothness lanes only."
+            f"keeps each block's own."
         )
 
     @classmethod
@@ -808,11 +813,6 @@ class AdjustOnTableRunner(StageRunner):
         return self._rows["pool"] if self._rows and reference["count"] else None
 
     def validate_state(self, state, amendments):
-        if "hand_smoothness" in amendments:
-            saved = self._loading_contract["training"]["hand_command_smoothness"]
-            if "hand_budget_input" in saved or _contract_value(self._contract, HAND_BUDGET_PATH) != amendments["hand_smoothness"]:
-                raise ValueError("The hand_smoothness amendment requires an original actuator-channel checkpoint "
-                                 "and a configured D2 net-drive budget")
         if "lstm_norm_cap" in amendments:
             _require_cap_replaces_decay(self._loading_contract, self._contract)
         if "kl_threshold" in amendments:
@@ -821,25 +821,20 @@ class AdjustOnTableRunner(StageRunner):
             _require_lstm_rate_alone(self._loading_contract, self._contract)
         if "lstm_cap_size" in amendments:
             _require_lstm_cap_size_alone(self._loading_contract, self._contract)
+        if "start_pool" in amendments:
+            _require_start_pool_change(self._loading_contract, self._contract)
         expected = self._state_sections()
         if not isinstance(state, dict) or set(state) != expected:
             raise ValueError(f"Checkpoint state sections differ: expected {sorted(expected)}, got "
                              f"{sorted(state) if isinstance(state, dict) else type(state).__name__}")
-        from manipulation.tasks.functional_grasping.core.rl.runner import _validate_smoothness_state
-
-        if "arm_smoothness" in amendments:
-            # The checkpoint's smoothness section under the run's arm settings (the section loaded after this check).
-            saved, live = state["hand_command_smoothness"], asdict(self.alg.hand_command_smoothness.cfg)
-            state["hand_command_smoothness"] = {
-                **saved, "config": {**saved["config"], **{name: live[name] for name in ARM_SMOOTHNESS_FIELDS}}}
-        _validate_smoothness_state(state["hand_command_smoothness"], self.alg.hand_command_smoothness.cfg)
         if "rank_layout" in amendments:
             # The shards are another rank layout's: none is read.
             if self._advantage_scale is not None:
                 self._advantage_scale.validate_state_dict(state["advantage_scale"])
             return
         shard = self._read_shard(state)
-        self._reset_sampler.validate_state_dict(shard["target_sampler"])
+        unified = "start_pool" in amendments
+        self._reset_sampler.validate_state_dict(shard["target_sampler"], sampler_from_version_3=unified)
         saved = shard["continuation_pool"]
         pool = self._continuation_pool
         if (
@@ -848,7 +843,12 @@ class AdjustOnTableRunner(StageRunner):
             or tuple(saved.get("target_ids", ())) != pool.target_ids
         ):
             raise ValueError("Incompatible continuation-pool checkpoint")
-        if saved.get("config") != asdict(pool.cfg):
+        live_config, saved_config = asdict(pool.cfg), saved.get("config")
+        if unified and isinstance(saved_config, dict):
+            # The start_pool amendment: the original share may differ (0.7 -> 0.8), nothing else.
+            live_config, saved_config = ({key: value for key, value in config.items() if key != POOL_SHARE_KEY}
+                                         for config in (live_config, saved_config))
+        if saved_config != live_config:
             raise ValueError("Continuation-pool configuration differs")
         # The rows' donor_h count the saved layout's rows, their scores its palm metric (the stage contract records the
         # layout too; the pool refuses another arm's rows by itself).
@@ -886,15 +886,14 @@ class AdjustOnTableRunner(StageRunner):
             raise ValueError("Continuation-pool yield shape differs")
 
     def resume_contract_skip(self):
-        return ((HAND_BUDGET_PATH,) if "hand_smoothness" in self._amendments else ()) + (
-            (LSTM_DECAY_PATH, LSTM_CAP_PATH) if "lstm_norm_cap" in self._amendments else ()) + (
+        return ((LSTM_DECAY_PATH, LSTM_CAP_PATH) if "lstm_norm_cap" in self._amendments else ()) + (
             (KL_SCHEDULE_PATH,) if "kl_threshold" in self._amendments else ()) + (
             (LSTM_CAP_PATH,) if "lstm_rate_ratio" in self._amendments else ()) + (
             (BOUNDS_LOSS_PATH,) if "bounds_loss" in self._amendments else ()) + (
             RANK_LAYOUT_PATHS if "rank_layout" in self._amendments else ()) + (
-            (ARM_SMOOTHNESS_PATH,) if "arm_smoothness" in self._amendments else ()) + (
             ARM_SPEED_PATHS if "arm_speed" in self._amendments else ()) + (
-            (LSTM_CAP_PATH,) if "lstm_cap_size" in self._amendments else ())
+            (LSTM_CAP_PATH,) if "lstm_cap_size" in self._amendments else ()) + (
+            START_POOL_PATHS if "start_pool" in self._amendments else ())
 
     def _state_sections(self) -> set[str]:
         # Without the scale (agent.advantage_scale.enabled False) the checkpoint has no advantage_scale section.
@@ -904,9 +903,6 @@ class AdjustOnTableRunner(StageRunner):
     def load_state(self, state, amendments):
         from .rank_local import restore_rng
 
-        if "hand_smoothness" in amendments:
-            self._amendment_details["hand_smoothness"] = {
-                "from": {HAND_BUDGET_PATH: "actuator_channels"}, "to": {HAND_BUDGET_PATH: amendments["hand_smoothness"]}}
         if "lstm_norm_cap" in amendments:
             self._amendment_details["lstm_norm_cap"] = {
                 "from": {LSTM_DECAY_PATH: _contract_value(self._loading_contract, LSTM_DECAY_PATH), LSTM_CAP_PATH: None},
@@ -923,10 +919,6 @@ class AdjustOnTableRunner(StageRunner):
             self._amendment_details["bounds_loss"] = {
                 "from": {BOUNDS_LOSS_PATH: _contract_value(self._loading_contract, BOUNDS_LOSS_PATH)},
                 "to": {BOUNDS_LOSS_PATH: _contract_value(self._contract, BOUNDS_LOSS_PATH)}}
-        if "arm_smoothness" in amendments:
-            self._amendment_details["arm_smoothness"] = {
-                "from": {ARM_SMOOTHNESS_PATH: _contract_value(self._loading_contract, ARM_SMOOTHNESS_PATH)},
-                "to": {ARM_SMOOTHNESS_PATH: _contract_value(self._contract, ARM_SMOOTHNESS_PATH)}}
         if "lstm_cap_size" in amendments:
             self._amendment_details["lstm_cap_size"] = {
                 "from": {LSTM_CAP_PATH: _contract_value(self._loading_contract, LSTM_CAP_PATH)},
@@ -935,6 +927,10 @@ class AdjustOnTableRunner(StageRunner):
             self._amendment_details["arm_speed"] = {
                 "from": {ARM_SPEED_PATH: _contract_value(self._loading_contract, ARM_SPEED_PATH)},
                 "to": {ARM_SPEED_PATH: _contract_value(self._contract, ARM_SPEED_PATH)}}
+        if "start_pool" in amendments:
+            self._amendment_details["start_pool"] = {
+                "from": {path: _contract_value(self._loading_contract, path) for path in START_POOL_PATHS},
+                "to": {path: _contract_value(self._contract, path) for path in START_POOL_PATHS}}
         if "rank_layout" in amendments:
             self._amendment_details["rank_layout"] = {
                 "from": {WORLD_SIZE_PATH: _contract_value(self._loading_contract, WORLD_SIZE_PATH)},
@@ -944,7 +940,8 @@ class AdjustOnTableRunner(StageRunner):
             return
         shard = self._read_shard(state)
         try:
-            self._reset_sampler.load_state_dict(shard["target_sampler"])
+            self._reset_sampler.load_state_dict(shard["target_sampler"],
+                                                sampler_from_version_3="start_pool" in amendments)
             self._continuation_pool.load_state_dict(shard["continuation_pool"], rows=self._shard_rows(shard))
             if self._advantage_scale is not None:
                 self._advantage_scale.load_state_dict(state["advantage_scale"])

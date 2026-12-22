@@ -49,7 +49,7 @@ def validated_palm_points(value: str) -> str:
 @wp.func
 def six_point_error(t: wp.vec3, q: wp.quat, t_ref: wp.vec3, q_ref: wp.quat, points: wp.array(dtype=wp.vec3)):
     """m6 of one pose against its reference (the origin and the ``points``; a NaN propagates): the one evaluation every
-    caller shares (this module's launch, target_metrics_kernel.py's tail), so their values are the same bits."""
+    caller shares (this module's launch, target_metrics_kernel.py), so their values are the same bits."""
     worst = wp.length(t - t_ref)
     for i in range(points.shape[0]):
         p = points[i]

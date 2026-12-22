@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import os
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -30,14 +29,8 @@ from ..checkpoint.shared_contract import (
     validate_hand_feedforward_discard_term,
     validate_hand_feedforward_fight_term,
 )
-from .model.action_mapping import ARM_ACTION_LAYOUT, FLOATING_ACTION_LAYOUT
-from .hand_command_smoothness import (
-    HandCommandSmoothnessLoss,
-    HandCommandSmoothnessLossConfig,
-)
 from .model.model import STD_CONTRACT, STD_VECTOR_KEY
 from .sapg import BlockLayout, LeaderFollowerUpdate, bind_policy_blocks, check_block_objects, sapg_config
-from .smoothness_lanes import SmoothnessLanes
 from .sapg import validate_train_cfg as validate_sapg_train_cfg
 
 if TYPE_CHECKING:
@@ -75,19 +68,6 @@ def prepare_model_load(loaded: dict, algorithm, contract: dict) -> dict:
     if not isinstance(prepared.get("actor_state_dict"), dict):
         raise IncompatibleCheckpoint("Checkpoint actor_state_dict is missing")
     return prepared
-
-
-def _validate_smoothness_state(state, configured) -> None:
-    if not isinstance(state, dict) or set(state) != {"config", "updates"} or not isinstance(state["config"], dict):
-        raise IncompatibleCheckpoint("Invalid hand_command_smoothness state")
-    try:
-        saved = HandCommandSmoothnessLossConfig(**state["config"])
-    except (TypeError, ValueError) as error:
-        raise IncompatibleCheckpoint("Invalid hand_command_smoothness config") from error
-    if asdict(saved) != asdict(configured):
-        raise IncompatibleCheckpoint("Saved hand_command_smoothness differs from the configured one")
-    if type(state["updates"]) is not int or state["updates"] < 0:
-        raise IncompatibleCheckpoint("Saved hand_command_smoothness has no valid update count")
 
 
 def _readonly_contract(value):
@@ -143,6 +123,9 @@ class StageRunner(OnPolicyRunner):
         from .model.hand_object_attention import apply_hand_object_attention, attach_hand_object_tokens
 
         apply_hand_object_attention(train_cfg)
+        from .model.heads import apply_mlp_heads
+
+        apply_mlp_heads(train_cfg)
         self.validate_train_cfg(train_cfg)
         validate_hand_feedforward_discard_term(self._task_env)
         validate_hand_feedforward_fight_term(self._task_env)
@@ -150,6 +133,11 @@ class StageRunner(OnPolicyRunner):
         self._sapg = sapg_config(train_cfg)
         if self._sapg is not None:
             validate_sapg_train_cfg(train_cfg, self._task_env, self._sapg)
+        from ..newton.solver_health import SOLVER_FAULT_TERM
+
+        if SOLVER_FAULT_TERM in self._task_env.termination_manager.active_terms and self._sapg is None:
+            raise ValueError("A solver fault's episode leaves the losses on SAPG's minibatches (core/rl/sapg.py): a "
+                             "stage with the solver_fault termination trains with SAPG.")
         self._target_ids = tuple(self._task_env.cfg.events.reset_scene.params["selected_target_ids"])
         self._reset_sampler = self._task_env.event_manager.get_term_cfg("reset_scene").func
         from ..mdp.reset import ResetScene
@@ -167,13 +155,23 @@ class StageRunner(OnPolicyRunner):
             # outputs with one synchronization per rollout (ppo.RolloutNanCheck).
             self.cfg["check_for_nan"] = False
             self.alg.rollout_nan_check = RolloutNanCheck()
+            # A Newton environment's solver faults above their rate and any shared contact buffer overflow stop the run
+            # with the NaN check (core/newton/solver_health.py; the health binds when the solver is built, before the
+            # runner).
+            health = getattr(self._task_env, "solver_health", None)
+            if health is not None:
+                self.alg.rollout_nan_check.fault_rate_exceeded = health.fault_rate_exceeded
+                self.alg.rollout_nan_check.pool_overflowed = health.pool_overflowed
         attach_hand_object_tokens(self.alg, self._task_env)
         if isinstance(self.alg, FunctionalGraspingPPO):
             self.alg.configure_lstm_weight_decay(actor=self.cfg.get("actor_lstm_weight_decay", 0.0),
                                                  critic=self.cfg.get("critic_lstm_weight_decay", 0.0))
             self.alg.configure_lstm_norm_cap(self.cfg.get("actor_lstm_norm_cap", 0.0))
             self.alg.configure_lstm_rate_ratio(self.cfg.get("actor_lstm_rate_ratio", 1.0))
-            self.alg.configure_lstm_square_decay(self.cfg.get("actor_lstm_square_decay", 0.0))
+            self.alg.configure_lstm_square_decay(actor=self.cfg.get("actor_lstm_square_decay", 0.0),
+                                                 critic=self.cfg.get("critic_lstm_square_decay", 0.0))
+            self.alg.configure_head_square_decay(actor=self.cfg.get("actor_head_square_decay", 0.0),
+                                                 critic=self.cfg.get("critic_head_square_decay", 0.0))
             self.alg.configure_std_rate_follows_actor(self.cfg.get("std_rate_follows_actor", False))
         # exp/pair-20261209 (core/rl/init_donor.py): the optional donor parameters (then every RNG reseeded), and the
         # record of the parameters this run starts from, before anything else draws from the RNG.
@@ -212,7 +210,7 @@ class StageRunner(OnPolicyRunner):
                 task_logger = TaskLogger.__new__(TaskLogger)
                 task_logger.__dict__.update(self.logger.__dict__)
                 self.logger = task_logger
-        lanes = self._build_and_agree(train_cfg)
+        self._build_and_agree(train_cfg)
         self._provenance = [provenance.started(0)]
         if not self.is_distributed or self.gpu_global_rank == 0:
             world_size = self.gpu_world_size if self.is_distributed else 1
@@ -220,35 +218,29 @@ class StageRunner(OnPolicyRunner):
             rollout_steps = train_cfg.get("num_steps_per_env", 32)
             print(f"[INFO] Training scale: {world_size} GPU process(es), "
                   f"{num_envs} environments per process, {num_envs * world_size} total environments, "
-                  f"{lanes.first * world_size * rollout_steps} training samples per PPO iteration.")
+                  f"{num_envs * world_size * rollout_steps} training samples per PPO iteration.")
             print(f"[INFO] PPO {self.alg.learning_rate_summary()}.")
-            print(f"[SMOOTHNESS LANES] {lanes.count} of {num_envs} environments per GPU (requested {lanes.requested}, "
-                  f"at most one eighth of the environments) act with the policy mean for the hand mean high-pass only "
-                  f"(split equally over the SAPG blocks, each with its block's identity); "
-                  f"{lanes.first} PPO training lanes per GPU.")
             self.print_lanes()
 
-    def _build_and_agree(self, train_cfg: dict):
+    def _build_and_agree(self, train_cfg: dict) -> None:
         """_build_runtime, then (several ranks) the setup agreement: a rank-local stage's one fixed all_gather of every
         rank's plan with this rank's setup failure folded in, so no rank goes on or raises alone (the replicated task
-        state raises this rank's failure). Returns the smoothness lanes."""
-        setup_failure, lanes = None, None
+        state raises this rank's failure)."""
+        setup_failure = None
         try:
-            lanes = self._build_runtime(train_cfg)
+            self._build_runtime(train_cfg)
         except Exception as error:
             if self._distributed_state is None:
                 raise
             setup_failure = error
         if self._distributed_state is not None:
             self._distributed_state.agree_setup(setup_failure)
-        return lanes
 
-    def _build_runtime(self, train_cfg: dict):
+    def _build_runtime(self, train_cfg: dict) -> None:
         """Everything after the logger a rank builds on its own - the ladder boundary of one process, the stage's
-        logger configuration, the smoothness lanes, SAPG's blocks, the hand mean high-pass, the stage's own parts
-        (after_smoothness), the split teacher, the contract. A rank-local stage builds them with no collective, so a
-        failure here meets the other ranks at the setup agreement (StageRunner.__init__). Returns the smoothness
-        lanes."""
+        logger configuration, SAPG's blocks, the command high-pass monitor, the stage's own parts
+        (build_stage_runtime), the split teacher, the contract. A rank-local stage builds them with no collective, so a
+        failure here meets the other ranks at the setup agreement (StageRunner.__init__)."""
         from ..mdp.reset import LadderTargetSampling
 
         if not self.is_distributed and isinstance(self._reset_sampler, LadderTargetSampling):
@@ -257,50 +249,16 @@ class StageRunner(OnPolicyRunner):
             self.alg.before_update_callback = self._reset_sampler.synchronize_target_outcomes
         self.configure_logger()
         self._configure_target_logging()
-        # The rank's smoothness lanes (the last environments): noise-free, acting with the policy mean (under SAPG split
-        # equally over the blocks, each with its block's id: sapg.BlockLayout), the hand mean high-pass's only data and
-        # nothing else's; every other environment is a PPO training lane.
-        lanes = SmoothnessLanes(self._task_env, self.alg,
-                                HandCommandSmoothnessLossConfig(**train_cfg["hand_command_smoothness"]).lanes)
-        self._smoothness_lanes = lanes
+        # Every environment is a PPO training lane (the storage lane is the environment index).
         if self._sapg is not None:
-            layout = BlockLayout(self._task_env.num_envs, self._sapg, self.device, training=lanes.first)
+            layout = BlockLayout(self._task_env.num_envs, self._sapg, self.device)
             check_block_objects(layout, self._task_env)
-            bind_policy_blocks(self._task_env, layout.env_block)
+            bind_policy_blocks(self._task_env, layout.train_block)
             self.alg.sapg = LeaderFollowerUpdate(self.alg, layout, distributed=self.is_distributed)
-            # The reset term's sampler evidence and the stages' promotion evidence read the leader's training lanes.
+            # The reset term's sampler evidence and the stages' promotion evidence read the blocks' training lanes.
             self._task_env.sapg = self.alg.sapg
-        # The environments' clone placed every object on a training lane its configuration declared (core/env.py:
-        # env.smoothness_lanes, bound from this agent configuration by train.py): the same lanes. Checked from the
-        # configuration on every rank (a rank of one object slot has no clone), so all ranks agree.
-        from ..scene.clone_strategy import scene_training_lanes
-
-        reserved = scene_training_lanes(self._task_env.cfg)
-        if reserved != (0, lanes.first):
-            raise ValueError(f"The scene reserved the training lanes {reserved} (env.smoothness_lanes "
-                             f"{self._task_env.cfg.smoothness_lanes}), the runner trains (0, {lanes.first}): build the "
-                             f"environment through train.py (clone_strategy.bind_smoothness_lanes) or set "
-                             f"env.smoothness_lanes to agent.hand_command_smoothness.lanes.")
-        # The episode reward and length history the console reports: the training lanes' episodes.
-        self.logger.training_lanes = lanes.first
-        # The scored requests pass the action terms' command filter (core/control/command_filter.py) with the
-        # environment's weight.
-        self.alg.hand_command_smoothness = HandCommandSmoothnessLoss(
-            self.alg.actor, lanes.lane_ids, train_cfg["hand_command_smoothness"],
-            command_ema_weight=self._task_env.cfg.command_ema_weight,
-            hand_smoothness_basis=train_cfg.get("hand_smoothness_basis", "actuator_channels"),
-            rank=self.gpu_global_rank if self.is_distributed else 0,
-            world_size=self.gpu_world_size if self.is_distributed else 1,
-            lanes=lanes, action_dim=(ARM_ACTION_LAYOUT if hasattr(self._task_env.cfg.actions, "arm")
-                                     else FLOATING_ACTION_LAYOUT).action_dim,
-            lane_blocks=None if self._sapg is None else self.alg.sapg.layout.env_block[lanes.lane_ids],
-            blocks=1 if self._sapg is None else self._sapg.blocks,
-        )
-        self.after_smoothness(train_cfg)
+        self.build_stage_runtime(train_cfg)
         if getattr(self.alg.actor, "split_head", None) is not None:
-            # D2: the split routes the net drive through the command filter with the environment's weight.
-            if self.alg.actor.split_config.command_ema_weight != self._task_env.cfg.command_ema_weight:
-                raise ValueError("agent.actor.split_head.command_ema_weight must equal env.command_ema_weight")
             if self.alg.actor.force_head is not None:
                 # The force heads turn pad forces into increments with the URDF's rated torques over the split state's
                 # bound: they must be the hand's own feed-forward bound.
@@ -315,7 +273,6 @@ class StageRunner(OnPolicyRunner):
         # The bounds loss's state term reads the environment's command chain (core/control/command_chain.py).
         self.alg.bind_bounds_loss(self._task_env)
         self._contract, self._contract_sources = self.build_contract()
-        return lanes
 
     def _configure_target_logging(self) -> None:
         """The writer's targets are the run's whole selection (cfg.global_target_ids: a rank-local stage's rank 0
@@ -360,7 +317,7 @@ class StageRunner(OnPolicyRunner):
         self._reset_sampler.defer_sampling_metrics = True
         self.logger.sampling_metrics_provider = self._reset_sampler.sampling_metric_totals
 
-    def after_smoothness(self, train_cfg: dict) -> None:
+    def build_stage_runtime(self, train_cfg: dict) -> None:
         pass
 
     def distributed_parts(self) -> tuple[DistributedPart, ...]:
@@ -427,7 +384,11 @@ class StageRunner(OnPolicyRunner):
                               "recurrent_ppo": "agent.num_steps_per_env; agent.algorithm; "
                                                 "agent.actor_lstm_weight_decay; agent.critic_lstm_weight_decay; "
                                                 "agent.actor_lstm_norm_cap; agent.actor_lstm_rate_ratio; "
-                                                "agent.actor_lstm_square_decay"})
+                                                "agent.actor_lstm_square_decay; agent.critic_lstm_square_decay"})
+        if self.alg.head_square_decay_contract() is not None:
+            training = Built({**training.value, "head_square_decay": self.alg.head_square_decay_contract()},
+                             {**training.sources,
+                              "head_square_decay": "agent.actor_head_square_decay; agent.critic_head_square_decay"})
         # The critic's value normalization (FunctionalGraspingPPO, every stage; core/rl/value_normalization.py).
         training = Built({**training.value, "value_normalization": self.alg.value_normalization.contract()},
                          {**training.sources, "value_normalization": "agent.algorithm.class_name"})
@@ -459,8 +420,7 @@ class StageRunner(OnPolicyRunner):
         return self._task_env
 
     def state_dict(self) -> dict:
-        state = {"target_sampler": self._reset_sampler.state_dict(),
-                 "hand_command_smoothness": self.alg.hand_command_smoothness.state_dict()}
+        state = {"target_sampler": self._reset_sampler.state_dict()}
         if self._sapg is not None:
             state["sapg"] = self.alg.sapg.state_dict()
         if getattr(self.alg, "split_teacher", None) is not None:
@@ -476,7 +436,6 @@ class StageRunner(OnPolicyRunner):
         if not isinstance(state, dict) or set(state) != expected:
             raise IncompatibleCheckpoint(f"Checkpoint state sections differ: expected {sorted(expected)}, got {sorted(state) if isinstance(state, dict) else type(state).__name__}")
         self._reset_sampler.validate_state_dict(state["target_sampler"])
-        _validate_smoothness_state(state["hand_command_smoothness"], self.alg.hand_command_smoothness.cfg)
 
     def load_state(self, state: dict, amendments: Mapping[str, Any]) -> None:
         self._reset_sampler.load_state_dict(state["target_sampler"])
@@ -535,7 +494,6 @@ class StageRunner(OnPolicyRunner):
             if self.alg.load(prepared, load_cfg, strict):
                 self.current_learning_iteration = loaded["iter"]
                 self._loaded_iteration_completed = True
-            self.alg.hand_command_smoothness.load_state_dict(header.state["hand_command_smoothness"])
             if self._sapg is not None:
                 self.alg.sapg.load_state_dict(header.state["sapg"])
             if getattr(self.alg, "split_teacher", None) is not None:

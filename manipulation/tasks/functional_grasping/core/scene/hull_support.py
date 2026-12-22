@@ -7,6 +7,22 @@ import warp as wp
 wp.init()
 
 
+@wp.func
+def object_minimum_t(qx: float, qy: float, qz: float, qw: float, obj: int, points: wp.array3d(dtype=wp.float32),
+                     sizes: wp.array(dtype=wp.int32)):
+    """The lowest hull point's height relative to the object origin at orientation (qx, qy, qz, qw) (normalised here):
+    the support function in -Z (the kernel below and core/sensing/object_clearance.py's tick, in modules with the same
+    options, so the same bits)."""
+    norm = wp.max(wp.sqrt(qx*qx + qy*qy + qz*qz + qw*qw), 1.e-12)
+    x, y, z, w = qx / norm, qy / norm, qz / norm, qw / norm
+    rz = wp.vec3(2. * (x*z - y*w), 2. * (y*z + x*w), 1. - 2. * (x*x + y*y))
+    lowest = float(wp.inf)
+    for v in range(sizes[obj]):
+        point = wp.vec3(points[obj, v, 0], points[obj, v, 1], points[obj, v, 2])
+        lowest = wp.min(lowest, wp.dot(rz, point))
+    return lowest
+
+
 @wp.kernel(enable_backward=False)
 def _object_minimum(q: wp.array2d(dtype=wp.float32), objects: wp.array(dtype=wp.int64),
                     points: wp.array3d(dtype=wp.float32), sizes: wp.array(dtype=wp.int32),
@@ -22,14 +38,7 @@ def _object_minimum(q: wp.array2d(dtype=wp.float32), objects: wp.array(dtype=wp.
         cached_q[e, 1] = y
         cached_q[e, 2] = z
         cached_q[e, 3] = w
-    norm = wp.max(wp.sqrt(x*x + y*y + z*z + w*w), 1.e-12)
-    x, y, z, w = x / norm, y / norm, z / norm, w / norm
-    rz = wp.vec3(2. * (x*z - y*w), 2. * (y*z + x*w), 1. - 2. * (x*x + y*y))
-    obj = int(objects[e])
-    lowest = float(wp.inf)
-    for v in range(sizes[obj]):
-        point = wp.vec3(points[obj, v, 0], points[obj, v, 1], points[obj, v, 2])
-        lowest = wp.min(lowest, wp.dot(rz, point))
+    lowest = object_minimum_t(x, y, z, w, int(objects[e]), points, sizes)
     out[e] = lowest
     if use_cache != 0:
         cached_min[e] = lowest

@@ -401,6 +401,7 @@ class TickKernels:
         self._table_height = f32(cfg.table_surface_height_m)
 
     def applies(self, identity_possession, possession, reference_position_error) -> bool:
+        # Any strides: the launch packs them (Newton's body pose views are strided rows of the model's body_q).
         t = self._tracker
         count = t.post_lift_time_s.shape[0]
 
@@ -425,17 +426,13 @@ class TickKernels:
                   t.post_lift_time_s, t.object_table_contact_after_prelift_time_s, t.airborne_time_s)
         mass = t._asset.data.body_mass.torch
         pose = t._asset.data.root_link_pose_w.torch
-        force = t._object_table_force()
         origins = t._env.scene.env_origins
         return (all(ok(value, torch.bool) for value in flags) and all(ok(value, torch.float32) for value in floats)
                 and all(ok(value, torch.int64) for value in (memory.s2_run, memory.missing_s2,
                                                               t.final_hold_steps_count, t.final_hold_steps_count_alt,
                                                               t.episode_goal_index))
-                and ok(pose, torch.float32, 7) and pose.is_contiguous() and ok(origins, torch.float32, 3)
-                and ok(force, torch.float32, 1, 1, 3)
-                and origins.is_contiguous()
+                and ok(pose, torch.float32, 7) and ok(origins, torch.float32, 3)
                 and ok(t.ladder.interval_max, torch.float32, len(INTERVAL_COLUMNS))
-                and t.ladder.interval_max.is_contiguous()
                 and isinstance(mass, torch.Tensor) and mass.dtype == torch.float32 and mass.ndim == 2
                 and mass.shape[0] == count and mass.device == self.device)
 

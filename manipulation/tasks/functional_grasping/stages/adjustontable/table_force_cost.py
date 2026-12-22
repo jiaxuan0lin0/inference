@@ -6,8 +6,9 @@ bracket bodies, the per-body table forces the task state samples every tick (no 
 ``max_b (F_b - F_cap)^+`` [N]; the control step's mean over its ticks is the reward term's rate
 (rewards.table_force_excess_cost, weight -TABLE_FORCE_EXCESS_COST_RATE per N s, the clamp cost's price).
 
-One Warp kernel per sampled tick over the environments: the tick's excess, its share of the step's mean (restarted by
-the step's first sample) and the per-environment log (charged ticks, excess sum) that ``drain`` reads once per update.
+Per sampled tick table_force_excess_step inside the stage's fused safety tick (safety_tick.py): the tick's excess, its
+share of the step's mean (restarted by the step's first sample) and the per-environment log (charged ticks, excess sum)
+that ``drain`` reads once per update.
 
 A non-finite body force (a physics fault) is read as core/sensing/safety.py reads it - NaN and -Inf as 0, +Inf as the
 hand/table instant limit (``nonfinite_force_n``) - so the reward and the log stay finite; the input itself is not
@@ -24,7 +25,26 @@ import warp as wp
 
 from manipulation.tasks.functional_grasping.core.kernels.launch import CachedLaunch
 
-wp.set_module_options({"enable_backward": False})
+# No contracted multiply-adds: the stage's fused safety tick (safety_tick.py) compiles this module's funcs the same way.
+wp.set_module_options({"fuse_fp": False, "enable_backward": False})
+
+
+@wp.func
+def table_force_excess_step(
+    n: int, peak: float, cap: float, weight: float, first: int, step_excess: wp.array(dtype=wp.float32),
+    log: wp.array2d(dtype=wp.float64),
+):
+    """Environment ``n``'s tick from its sanitized peak table force ``peak`` [N] (max(0, max_b F_b) as
+    table_force_excess_kernel reads it): ``step_excess`` += ``weight`` (peak - cap)^+ (set on the step's ``first``
+    sample); a charged tick adds (1, excess) to ``log``."""
+    excess = wp.max(peak - cap, 0.0)
+    if first != 0:
+        step_excess[n] = weight * excess
+    else:
+        step_excess[n] = step_excess[n] + weight * excess
+    if excess > 0.0:
+        log[n, 0] = log[n, 0] + wp.float64(1.0)
+        log[n, 1] = log[n, 1] + wp.float64(excess)
 
 
 @wp.kernel
@@ -32,9 +52,8 @@ def table_force_excess_kernel(
     forces: wp.array2d(dtype=wp.float32), cap: float, nonfinite_force: float, weight: float, first: int,
     step_excess: wp.array(dtype=wp.float32), log: wp.array2d(dtype=wp.float64),
 ):
-    """``forces`` (N, bodies) the tick's table forces [N]: ``step_excess`` += ``weight`` max_b (F_b - cap)^+ (set on the
-    step's ``first`` sample); a charged tick adds (1, excess) to ``log``. A non-finite F_b reads ``nonfinite_force``
-    where +Inf, else 0 (the safety's sanitisation)."""
+    """``forces`` (N, bodies) the tick's table forces [N]: table_force_excess_step on max(0, max_b F_b), a non-finite
+    F_b read as ``nonfinite_force`` where +Inf, else 0 (the safety's sanitisation)."""
     n = wp.tid()
     peak = float(0.0)
     for b in range(forces.shape[1]):
@@ -45,14 +64,7 @@ def table_force_excess_kernel(
             else:
                 force = 0.0
         peak = wp.max(peak, force)
-    excess = wp.max(peak - cap, 0.0)
-    if first != 0:
-        step_excess[n] = weight * excess
-    else:
-        step_excess[n] = step_excess[n] + weight * excess
-    if excess > 0.0:
-        log[n, 0] = log[n, 0] + wp.float64(1.0)
-        log[n, 1] = log[n, 1] + wp.float64(excess)
+    table_force_excess_step(n, peak, cap, weight, first, step_excess, log)
 
 
 def reference_table_force_excess(forces: torch.Tensor, cap: float, nonfinite_force: float) -> torch.Tensor:

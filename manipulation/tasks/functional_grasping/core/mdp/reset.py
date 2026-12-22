@@ -51,9 +51,11 @@ from manipulation.tasks.functional_grasping.core.targets.target_sampling import 
     FailureWeightedTargetSampler,
     LADDER_OUTCOME_COLUMNS,
     LADDER_START_SOURCE_NATIVE_HOVER,
+    LADDER_START_SOURCE_NATIVE_NEAR,
     LadderTargetSampler,
 )
 from manipulation.tensor_checks import require
+from manipulation.tasks.functional_grasping.core.newton.solver_health import faulted
 from manipulation.tasks.functional_grasping.core.task_state.tracker import (
     get_task_state,
 )
@@ -74,15 +76,6 @@ class ResetStart:
     yaw: torch.Tensor
     settled_position: torch.Tensor
     object_top_w: torch.Tensor | None = None
-
-
-BROADPHASE_PRIMING_LIFT_M = 5.0
-BROADPHASE_PRIMING_TICKS = 2
-# 64 objects back per physics tick (11-21): with 1024 the PhysX GPU broadphase dropped hand-object pairs at the priming
-# (a lost pair stays lost while the AABBs overlap, also across episodes; fingers then sink into objects at 0 N): at 4096
-# environments 8.1 % of the replay's 8.1 success instants had a pad >= 5 mm inside the object at 0 N, 0 with 64. The
-# priming runs once per process (the first full reset): 8192 environments take 130 physics ticks instead of 10.
-BROADPHASE_PRIMING_BATCH = 64
 
 
 class ResetScene(ManagerTermBase):
@@ -120,7 +113,6 @@ class ResetScene(ManagerTermBase):
         )
         if not isinstance(self._failure_weighted_target_sampling, bool):
             raise ValueError("failure_weighted_target_sampling must be a bool.")
-        self._broadphase_primed = False
         self._object = env.scene["object"]
         self._robot = env.scene["robot"]
         self._device = env.device
@@ -160,7 +152,7 @@ class ResetScene(ManagerTermBase):
         )
         self.object_yaw_rad = torch.zeros(env.num_envs, dtype=dtype, device=env.device)
         self._object_catalog = object_catalog(env)
-        self._target_slot_object = self._object_slot_mask = self._smoothness_lane_slot = None
+        self._target_slot_object = self._object_slot_mask = None
         self._target_rest_quaternion_xyzw = self._target_rest_height_m = self._target_top_height_m = None
         self._target_rest_up_axis = self._target_slot_object_cpu = None
         if self._object_catalog is not None:
@@ -303,7 +295,9 @@ class ResetScene(ManagerTermBase):
                 "The reset's targets, statistics and sampling modes, start ranges and start tables cannot change after construction."
             )
 
-    def validate_state_dict(self, payload: dict) -> dict:
+    def validate_state_dict(self, payload: dict, *, sampler_from_version_3: bool = False) -> dict:
+        """``sampler_from_version_3``: the ladder sampler's version 3 state (AdjustOnTable's start_pool resume
+        amendment)."""
         if not isinstance(payload, dict):
             raise TypeError("Reset sampling state must be a dict.")
         if (
@@ -315,12 +309,14 @@ class ResetScene(ManagerTermBase):
             raise ValueError(
                 "Reset sampling schema, target IDs or training stage does not match this reset term."
             )
-        self._target_sampler.validate_state_dict(payload.get("target_sampling"))
+        self._target_sampler.validate_state_dict(payload.get("target_sampling"),
+                                                 **self._sampler_load_options(sampler_from_version_3))
         return payload
 
-    def load_state_dict(self, payload: dict) -> None:
+    def load_state_dict(self, payload: dict, *, sampler_from_version_3: bool = False) -> None:
         self._target_sampler.load_state_dict(
-            self.validate_state_dict(payload)["target_sampling"]
+            self.validate_state_dict(payload, sampler_from_version_3=sampler_from_version_3)["target_sampling"],
+            **self._sampler_load_options(sampler_from_version_3),
         )
         self._target_outcome_ready.zero_()
         self._distributed_target_outcomes.clear()
@@ -333,18 +329,27 @@ class ResetScene(ManagerTermBase):
             target_sampling=self._target_sampler.state_dict(),
         )
 
-    def _record_target_outcomes(
-        self, env: ManagerBasedEnv, env_ids: torch.Tensor, eligible: torch.Tensor | None = None
-    ) -> None:
-        """``eligible`` (len(env_ids),) bool: the environments whose endings the sampler may read (the training lanes of
-        every SAPG block, _record_outcomes; None: every one) - a mask instead of a host selection of the ids."""
+    def _sampler_load_options(self, sampler_from_version_3: bool) -> dict:
+        """The sampler's load options: none (only the ladder sampler has a version 3 path)."""
+        if sampler_from_version_3:
+            raise ValueError("Only the ladder target sampler loads a version 3 state.")
+        return {}
+
+    def _near_coin_shares(self, share: float):
+        """The start type's near coin per draw (_draw_grasp_rows): rule 甲's ``share`` for every grasp (the ladder
+        sampler's unified start pool gives one per slot)."""
+        return share
+
+    def _record_start_types(self, coin: torch.Tensor, near: torch.Tensor) -> None:
+        """A start draw's near coins and near starts (the ladder sampler counts them)."""
+
+    def _record_target_outcomes(self, env: ManagerBasedEnv, env_ids: torch.Tensor) -> None:
+        """The ending episodes of ``env_ids`` to the target sampler (masks instead of a host selection of the ids)."""
         if not self._update_statistics:
             return
         if not hasattr(env, "reset_buf"):
             return
         completed = env.reset_buf[env_ids] & (env.episode_length_buf[env_ids] > 0)
-        if eligible is not None:
-            completed = completed & eligible
         old_slots = self._episode_target_slot[env_ids]
         counted = (completed & self._target_outcome_ready[env_ids] & (old_slots >= 0)
                    & self._sampler_counts(env_ids))
@@ -382,14 +387,11 @@ class ResetScene(ManagerTermBase):
         those episodes out (a mask, no host selection)."""
         return torch.ones_like(env_ids, dtype=torch.bool)
 
-    def _record_block_outcomes(self, env: ManagerBasedEnv, env_ids: torch.Tensor, sapg,
-                               eligible: torch.Tensor | None = None) -> None:
-        """``eligible``: the monitored environments of ``env_ids`` (the training lanes; None: every one)."""
+    def _record_block_outcomes(self, env: ManagerBasedEnv, env_ids: torch.Tensor, sapg) -> None:
+        """The ending episodes of ``env_ids`` to the SAPG per-block monitor."""
         if not self._update_statistics or not hasattr(env, "reset_buf"):
             return
         completed = env.reset_buf[env_ids] & (env.episode_length_buf[env_ids] > 0)
-        if eligible is not None:
-            completed = completed & eligible
         valid = (completed & self._target_outcome_ready[env_ids] & (self._episode_target_slot[env_ids] >= 0)
                  & self._monitor_counts(env_ids))
         manager = env.termination_manager
@@ -471,12 +473,6 @@ class ResetScene(ManagerTermBase):
             sampled = torch.multinomial(
                 self._target_sampling_probabilities(), count, replacement=True
             )
-        lanes = getattr(self._env, "smoothness_lanes", None)
-        if lanes is not None and objects is None:
-            # The smoothness lanes keep fixed targets, spread evenly over them (core/rl/smoothness_lanes.py).
-            sampled = lanes.target_slots(env_ids, sampled, len(self._selected_target_ids))
-        elif lanes is not None:
-            sampled = self._smoothness_lane_slots(lanes, env_ids, sampled)
         if objects is not None:
             torch._assert_async((self._target_slot_object[sampled] == objects).all())
         return sampled
@@ -522,17 +518,34 @@ class ResetScene(ManagerTermBase):
             cached = self._fixed_slot_grasps = (torch.arange(count, device=self._device), count)
         return cached
 
-    def _start_tables(self, near_weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def _near_index(self, bins: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """The grasp index (_grasp_index) repeated for ``bins`` physics bins, bin-major, over the flat (bins x T) slot
+        axis: group b x G + g is grasp g's interval in bin b's copy (its rows offset by b x T). Built once per bin
+        count."""
+        cached = self.__dict__.get("_fixed_near_index")
+        if cached is None or cached[0] != bins:
+            offsets, rows = self._grasp_index()
+            slots = len(rows)
+            with torch.inference_mode(False):
+                shift = torch.arange(bins, device=self._device, dtype=torch.long)[:, None] * slots
+                index = (torch.cat(((offsets[:-1][None] + shift).reshape(-1), offsets.new_full((1,), bins * slots))),
+                         (rows[None] + shift).reshape(-1))
+            cached = self._fixed_near_index = (bins, index)
+        return cached[1]
+
+    def _start_tables(self, near_weight: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Start-type rule 甲's cumulative tables: (T,) float64 the running sums of the rows' reset probabilities over
         the object index (_object_index; _target_sampling_probabilities: a row's share is its grasp's probability over
-        the grasp's rows - a grasp per row outside the ladder sampler), so one search in the environment's object's
-        interval draws the grasp by its probability and one of its rows uniformly; (T,) float64 the running sums of
-        ``near_weight`` (T,) per slot over the grasp index (_grasp_index; the FR3 reset: 1 per near-capable row, 0 = no
-        near start), so one search in a grasp's interval draws one of its near-capable rows uniformly; (G,) bool
-        whether each grasp has a near-capable row. The first is rebuilt when the probabilities change
-        (_sampling_revision: the tables are inference tensors when built inside PPO's rollout, which carry no version
-        counter), the others when ``near_weight`` does (fixed for the term). Every object needs finite, non-negative
-        row weights of positive sum, ``near_weight`` finite and non-negative values (checked on the device)."""
+        the grasp's rows - a grasp per row outside the ladder sampler), so one search over the whole table (_rank_index)
+        draws the grasp by its probability and one of its rows uniformly; (B x T,) float64 the running sums of
+        ``near_weight`` (B, T) per physics bin and slot over the bins' grasp index (_near_index; the FR3 reset: 1 per row
+        near-capable in the bin, 0 = no near start there), so one search in a (bin, grasp) interval draws one of the
+        grasp's rows near-capable in that bin uniformly; (B x G,) bool whether each grasp has a row near-capable in each
+        bin (bin-major). The first is rebuilt when the probabilities change (_sampling_revision: the tables are
+        inference tensors when built inside PPO's rollout, which carry no version counter), the others when
+        ``near_weight`` does (fixed for the term); ``near_weight`` None: the first table only (the other two None).
+        Every object needs finite, non-negative row weights of positive sum, ``near_weight`` finite and non-negative
+        values (checked on the device)."""
         key = self._sampling_revision()
         cached = self.__dict__.get("_fixed_object_tables")
         if cached is None or cached[0] != key:
@@ -545,17 +558,23 @@ class ResetScene(ManagerTermBase):
                 require(torch.isfinite(weights).all() & (weights >= 0).all() & (sums > 0).all(), ValueError,
                         "Every object's reset weights must be finite, non-negative and of positive sum.")
             cached = self._fixed_object_tables = (key, every)
+        if near_weight is None:
+            return cached[1], None, None
         fixed = self.__dict__.get("_fixed_near_tables")
         if fixed is None or fixed[0] is not near_weight:
             _, rows = self._grasp_index()
             grasp, grasps = self._slot_grasps()
+            if near_weight.dim() != 2 or near_weight.shape[1] != len(rows):
+                raise ValueError(f"The near weights need one row of {len(rows)} slot weights per physics bin; got "
+                                 f"{tuple(near_weight.shape)}.")
             with torch.inference_mode(False):
                 own = near_weight.to(torch.float64)
                 require(torch.isfinite(own).all() & (own >= 0).all(), ValueError,
                         "The near weights must be finite and non-negative.")
-                has_near = torch.zeros(grasps, dtype=torch.long, device=self._device).index_add_(
-                    0, grasp, (own > 0).long()) > 0
-                fixed = self._fixed_near_tables = (near_weight, torch.cumsum(own[rows], 0), has_near)
+                has_near = torch.zeros(len(own), grasps, dtype=torch.long, device=self._device).index_add_(
+                    1, grasp, (own > 0).long()) > 0
+                fixed = self._fixed_near_tables = (near_weight, torch.cumsum(own[:, rows].reshape(-1), 0),
+                                                   has_near.reshape(-1))
         return cached[1], fixed[1], fixed[2]
 
     @staticmethod
@@ -575,64 +594,55 @@ class ResetScene(ManagerTermBase):
         position = torch.searchsorted(cdf, threshold, right=True)
         return rows[torch.minimum(torch.maximum(position, low), high - 1)]
 
-    def _sample_start_type_and_slots(self, count: int, env_ids: torch.Tensor, near_weight: torch.Tensor,
-                                     near_share: float) -> tuple[torch.Tensor, torch.Tensor]:
-        """Start-type rule 甲 (user 11-27: "每个物体的每个grasp都有百分之50"): per reset the grasp first, among all of the
-        environment's object's grasps by the sampler's probabilities, with one of its rows uniformly (the hover row);
-        then the start type, a coin independent of the grasp - near with probability ``near_share``, else hover
-        (``coin`` (count,) bool). A near coin on a grasp with a near-capable row (``near_weight`` (T,) per slot > 0)
-        takes the row among the grasp's rows by ``near_weight`` (the FR3 reset: its near-capable rows alike); every
-        other reset - hover, or a grasp without one (its coin ignored: a hover start) - the hover row (_start_tables).
-        So every near-capable grasp starts near with probability ``near_share`` whatever its probability. Two searches,
-        one uniform each, and the coin selects. The smoothness lanes keep their fixed rows (their coin stands; the
-        caller starts them near only on a near-capable row). Returns (slots, coin). Needs the object catalog. No host
-        synchronization."""
+    def _rank_index(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """The object index's flat slot order (_object_index) as ONE interval over every target this term holds (the
+        rank's, rank-local): a search in it draws among all of them. Built once."""
+        cached = self.__dict__.get("_fixed_rank_index")
+        if cached is None:
+            offsets, rows = self._object_index()
+            cached = self._fixed_rank_index = (torch.stack((offsets[0], offsets[-1])), rows)
+        return cached
+
+    def _draw_grasp_rows(self, count: int, near_share) -> tuple[torch.Tensor, torch.Tensor]:
+        """Start-type rule 甲's first draw (user 11-27: "每个物体的每个grasp都有百分之50") over EVERY target this term
+        holds, not only the environment's object's (the reset then gives the environment the drawn target's object,
+        _swap_objects): per reset the grasp by the sampler's probabilities - a row's share is its grasp's probability
+        over the grasp's rows (_target_sampling_probabilities) - with one of its rows uniformly, the hover row (one
+        uniform searched in the cumulative row table, _start_tables / _rank_index); then the start type, a coin: near
+        with probability ``near_share`` - a float for every grasp (rule 甲), or (T,) float64 per slot (the unified start
+        pool's near coin, _near_coin_shares), gathered at the drawn hover row. The coin's uniform is drawn first, as
+        rule 甲 drew it. Returns (hover rows, coin) (count,). Needs the object catalog. No host synchronization."""
         if count == 0:
             empty = torch.empty(0, dtype=torch.long, device=self._device)
             return empty, empty.bool()
-        objects = self._object_catalog.env_object_index[env_ids]
-        coin = torch.rand(count, device=self._device) < near_share
-        uniform = torch.rand(2, count, dtype=torch.float64, device=self._device)
-        every, near, has_near = self._start_tables(near_weight)
-        hover = self._search_rows(every, self._object_index(), objects, uniform[0])
-        grasp = self._slot_grasps()[0][hover]
-        sampled = torch.where(coin & has_near[grasp], self._search_rows(near, self._grasp_index(), grasp, uniform[1]),
-                              hover)
-        lanes = getattr(self._env, "smoothness_lanes", None)
-        if lanes is not None:
-            sampled = self._smoothness_lane_slots(lanes, env_ids, sampled)
-        torch._assert_async((self._target_slot_object[sampled] == objects).all())
-        return sampled, coin
+        coin_uniform = torch.rand(count, device=self._device)
+        uniform = torch.rand(count, dtype=torch.float64, device=self._device)
+        every = self._start_tables(None)[0]
+        hover = self._search_rows(every, self._rank_index(), torch.zeros(count, dtype=torch.long, device=self._device),
+                                  uniform)
+        share = near_share.index_select(0, hover) if isinstance(near_share, torch.Tensor) else near_share
+        return hover, coin_uniform < share
 
-    def _smoothness_lane_slots(self, lanes, env_ids, sampled):
-        """With a dataset-object catalog: each smoothness lane's fixed target is one of its own object's targets, the
-        lanes of one object spread evenly over that object's targets (offset by the rank)."""
-        if self._smoothness_lane_slot is None:
-            # Batched (Codex r11: a per-object loop with two host selections each): lane j of object k, the n-th of
-            # k's lanes in lane order, takes k's target (k's slots ascending) n + rank * (k's lane count) modulo k's
-            # target count.
-            device = self._device
-            lane_ids = lanes.lane_ids.to(device)
-            lane_objects = self._object_catalog.env_object_index[lane_ids]
-            count = self._object_catalog.count
-            ones = torch.ones_like(lane_objects)
-            lane_count = torch.zeros(count, dtype=torch.long, device=device).index_add_(0, lane_objects, ones)
-            order = torch.argsort(lane_objects, stable=True)
-            ordinal = torch.empty_like(order)
-            ordinal[order] = (torch.arange(len(order), device=device)
-                              - (torch.cumsum(lane_count, 0) - lane_count)[lane_objects[order]])
-            target_objects = self._target_slot_object
-            target_count = torch.zeros(count, dtype=torch.long, device=device).index_add_(
-                0, target_objects, torch.ones_like(target_objects))
-            target_order = torch.argsort(target_objects, stable=True)
-            own = target_count[lane_objects]
-            torch._assert_async((own > 0).all(), "A smoothness lane's object has no selected target.")
-            position = ordinal + lanes.rank * lane_count[lane_objects]
-            lane_slot = torch.full((self._env.num_envs,), -1, dtype=torch.long, device=device)
-            lane_slot[lane_ids] = target_order[(torch.cumsum(target_count, 0) - target_count)[lane_objects]
-                                               + position % own.clamp_min(1)]
-            self._smoothness_lane_slot = lane_slot
-        return torch.where(lanes.mask[env_ids], self._smoothness_lane_slot[env_ids], sampled)
+    def _near_rows(self, hover: torch.Tensor, coin: torch.Tensor, near_weight: torch.Tensor,
+                   bins: torch.Tensor) -> torch.Tensor:
+        """Start-type rule 甲's second draw, after the object swap and the physics bins (``bins`` (count,) int64, the
+        environments' bins at their new objects and masses): a near coin on a grasp with a row near-capable in the
+        reset's bin (``near_weight`` (B, T) per bin and slot > 0) takes the row among the grasp's rows by its bin's
+        ``near_weight`` (the FR3 reset: its rows near-capable in the bin alike, start choice v8); every other reset -
+        hover, or a grasp without one in the bin (its coin ignored: a hover start) - the hover row. So every grasp
+        near-capable in a bin starts near with probability ``near_share`` there whatever its probability. One uniform,
+        one search. Returns the slots (count,). No host synchronization."""
+        count = len(hover)
+        if count == 0:
+            return hover
+        _, near, has_near = self._start_tables(near_weight)
+        grasp_of, grasps = self._slot_grasps()
+        group = bins * grasps + grasp_of[hover]
+        slots = near_weight.shape[1]
+        uniform = torch.rand(count, dtype=torch.float64, device=self._device)
+        return torch.where(coin & has_near[group],
+                           self._search_rows(near, self._near_index(near_weight.shape[0]), group, uniform) % slots,
+                           hover)
 
     def _open_hand_at(
         self,
@@ -718,49 +728,16 @@ class ResetScene(ManagerTermBase):
         )
         return start
 
-    def _prime_broadphase(self, env, env_ids, object_root_pose, object_root_velocity, joint_position,
-                          joint_velocity) -> None:
-        """Once, at the first full reset (BROADPHASE_PRIMING_LIFT_M): every object BROADPHASE_PRIMING_LIFT_M above the
-        reset pose just written for BROADPHASE_PRIMING_TICKS physics ticks (every hand / object pair lost), the objects
-        back at their reset poses BROADPHASE_PRIMING_BATCH environments per physics tick, then the exact reset state
-        written back - the objects' poses and velocities, every joint position and velocity - so the episodes start
-        exactly there."""
-        lifted = object_root_pose.clone()
-        lifted[:, 2] += BROADPHASE_PRIMING_LIFT_M
-        self._object.write_root_pose_to_sim_index(root_pose=lifted, env_ids=env_ids)
-        for _ in range(BROADPHASE_PRIMING_TICKS):
-            env.sim.step(render=False)
-        batches = torch.arange(len(env_ids), device=env_ids.device).split(BROADPHASE_PRIMING_BATCH)
-        for rows in batches:
-            self._object.write_root_pose_to_sim_index(root_pose=object_root_pose[rows], env_ids=env_ids[rows])
-            self._object.write_root_velocity_to_sim_index(root_velocity=object_root_velocity[rows], env_ids=env_ids[rows])
-            env.sim.step(render=False)
-        self._object.write_root_pose_to_sim_index(root_pose=object_root_pose, env_ids=env_ids)
-        self._object.write_root_velocity_to_sim_index(root_velocity=object_root_velocity, env_ids=env_ids)
-        self._robot.write_joint_position_to_sim_index(position=joint_position, env_ids=env_ids)
-        self._robot.write_joint_velocity_to_sim_index(velocity=joint_velocity, env_ids=env_ids)
-        self._broadphase_primed = True
-        print(f"[INFO] Broadphase priming: {len(env_ids)} environments, objects {BROADPHASE_PRIMING_LIFT_M} m away for "
-              f"{BROADPHASE_PRIMING_TICKS} ticks, back {BROADPHASE_PRIMING_BATCH} per tick in {len(batches)} ticks "
-              f"({BROADPHASE_PRIMING_TICKS + len(batches)} physics ticks before the first episode).")
-
-
     def _record_outcomes(self, env: ManagerBasedEnv, env_ids: torch.Tensor) -> None:
-        """The resetting environments' ending episodes to the block monitor (SAPG) and the target sampler: fixed-shape
-        eligibility masks over the candidates instead of host selections of their ids (Codex r11: two nonzero
-        synchronizations per reset). The sampler pools the training lanes of every SAPG block (12-07; before, the
-        leader's only); the smoothness lanes reach neither."""
+        """The resetting environments' ending episodes to the block monitor (SAPG) and the target sampler, every
+        environment a training lane (no host selection of the ids). The sampler pools every SAPG block (12-07; before,
+        the leader's only)."""
         outcome_ids = self._outcome_candidates(env_ids)
-        eligible = None
-        lanes = getattr(env, "smoothness_lanes", None)
-        if lanes is not None:
-            # The smoothness lanes' episodes reach neither the sampler nor the block monitor.
-            eligible = ~lanes.mask[outcome_ids]
         sapg = getattr(env, "sapg", None)
         if sapg is not None:
             # SAPG (core/rl/sapg.py): every block is monitored on its own.
-            self._record_block_outcomes(env, outcome_ids, sapg, eligible)
-        self._record_target_outcomes(env, outcome_ids, eligible)
+            self._record_block_outcomes(env, outcome_ids, sapg)
+        self._record_target_outcomes(env, outcome_ids)
 
     def _apply_reset(
         self,
@@ -808,9 +785,6 @@ class ResetScene(ManagerTermBase):
         self._robot.write_joint_velocity_to_sim_index(
             velocity=joint_velocity, env_ids=env_ids
         )
-        if not self._broadphase_primed and env_ids.numel() == env.num_envs:
-            self._prime_broadphase(env, env_ids, object_root_pose, object_root_velocity, joint_position,
-                                   joint_velocity)
         self._after_write(env, env_ids, start)
 
     def _outcome_candidates(self, env_ids: torch.Tensor) -> torch.Tensor:
@@ -851,11 +825,13 @@ class LadderTargetSampling:
       modes); a reset draws the grasp by its probability and the row as its placement (ResetScene._start_tables).
 
     - Counted episodes: as every sampler's (``_record_target_outcomes``: the training lanes of every SAPG block, the
-      environment's first episode after startup or a load not counted) and only native hover starts
-      (``ended_source == LADDER_START_SOURCE_NATIVE_HOVER``: neither near starts nor continuation-pool restores).
+      environment's first episode after startup or a load not counted) and only native starts - hover and near, each
+      to its own item of the unified start pool (``ended_source``; continuation-pool restores are left out).
     - At a reset the counted endings are queued as event rows (LADDER_OUTCOME_COLUMNS: end step, rank, environment,
-      target slot, the confirmed rows ``ended_h``) with a validity column, without a host selection; nothing is applied
-      there.
+      target slot, the confirmed rows ``ended_h``, the start type) with a validity column, without a host selection;
+      nothing is applied there.
+    - The unified start pool's near items: the grasps with a row near-capable in some physics bin
+      (``_near_capable_slots``, the stage's start table); the draw's near coin per slot (``_near_coin_shares``).
     - At the PPO update boundary the queue becomes one packet (``target_outcome_packet``) that the sampler applies in
       the canonical order: ``synchronize_target_outcomes`` - the runner's before-update callback on one rank, and on N
       ranks inside stages/adjustontable/rank_local.LocalLadderTaskState.synchronize: rank-local, every rank's sampler
@@ -869,8 +845,12 @@ class LadderTargetSampling:
         # Event-row blocks (LADDER_OUTCOME_COLUMNS + the validity column) since the last update boundary.
         self._target_outcome_queue: list[torch.Tensor] = []
         self._outcome_rank = int(os.environ.get("RANK", "0"))
+        # The unified start pool's near items, once the stage's start table is built.
+        self._target_sampler.set_near_items(self._near_capable_slots())
 
     def _new_target_sampler(self, env) -> LadderTargetSampler:
+        from .settled_wrap import WRAP_START_SHARE      # here: settled_wrap imports this module
+
         if self._object_catalog is None:
             raise ValueError("The ladder target sampler draws within each environment's object: it needs the "
                              "dataset-object catalog.")
@@ -878,7 +858,24 @@ class LadderTargetSampling:
         return LadderTargetSampler(self._selected_target_ids, self._target_slot_object, self._object_catalog.count,
                                    env.device, row_labels=self._ladder_row_labels(env),
                                    grasp_of_target=tuple(grasp_ids[int(t)] for t in self._selected_target_ids),
-                                   reports=int(os.environ.get("WORLD_SIZE", "1")) == 1)
+                                   near_share=WRAP_START_SHARE, reports=int(os.environ.get("WORLD_SIZE", "1")) == 1)
+
+    def _near_capable_slots(self) -> torch.Tensor:
+        """(T,) bool: the slots with a near start in some physics bin (the unified start pool's near items); the stage
+        implements it."""
+        raise NotImplementedError
+
+    def _near_coin_shares(self, share: float):
+        """The unified start pool's near coin per slot (LadderTargetSampler.near_coin: its grasp's near item's share of
+        the grasp's items); without statistics (playback) rule 甲's ``share``."""
+        return self._target_sampler.near_coin if self._update_statistics else share
+
+    def _record_start_types(self, coin: torch.Tensor, near: torch.Tensor) -> None:
+        if self._update_statistics:
+            self._target_sampler.record_starts(coin, near)
+
+    def _sampler_load_options(self, sampler_from_version_3: bool) -> dict:
+        return {"from_version_3": bool(sampler_from_version_3)}
 
     def _slot_grasps(self) -> tuple[torch.Tensor, int]:
         """The sampler's parent grasps (its statistics' rows)."""
@@ -890,19 +887,25 @@ class LadderTargetSampling:
         raise NotImplementedError
 
     def _sampler_counts(self, env_ids: torch.Tensor) -> torch.Tensor:
-        """Native hover starts only (the ending episode's ``ended_source``; near starts and restores are left out)."""
-        return get_task_state(self._env).ladder.ended_source[env_ids] == LADDER_START_SOURCE_NATIVE_HOVER
+        """Native starts, hover and near (the ending episode's ``ended_source``; continuation-pool restores are left
+        out), without the ones the solver fault ended (no outcome, core/newton/solver_health.py; the environment's next
+        episode still counts)."""
+        source = get_task_state(self._env).ladder.ended_source[env_ids]
+        native = (source == LADDER_START_SOURCE_NATIVE_HOVER) | (source == LADDER_START_SOURCE_NATIVE_NEAR)
+        return native & ~faulted(self._env, env_ids)
 
     def _observe_target_outcomes(self, env, env_ids, slots, counted) -> None:
         """Queue every environment of ``env_ids`` as an event row, the ``counted`` ones valid: the episode's end step,
-        this rank, the environment, its target slot and the ladder snapshot's confirmed rows ``ended_h``."""
+        this rank, the environment, its target slot, the ladder snapshot's confirmed rows ``ended_h`` and its start
+        type (1: a native near start)."""
         ladder = get_task_state(env).ladder
         ids = env_ids.to(torch.long)
         require(~counted | (self._target_ids[slots.clamp_min(0)] == ladder.ended_target[ids]), RuntimeError,
                 "The ladder snapshot of an ending episode names another target than the episode's.")
         self._target_outcome_queue.append(torch.stack((
             torch.full_like(ids, int(env.common_step_counter)), torch.full_like(ids, self._outcome_rank), ids,
-            slots, ladder.ended_h[ids], counted.to(torch.long)), 1))
+            slots, ladder.ended_h[ids], (ladder.ended_source[ids] == LADDER_START_SOURCE_NATIVE_NEAR).long(),
+            counted.to(torch.long)), 1))
 
     def target_outcome_packet(self) -> torch.Tensor:
         """This rank's endings since the last call, ``(M, len(LADDER_OUTCOME_COLUMNS))`` int64 (M may be 0, the width
@@ -925,8 +928,8 @@ class LadderTargetSampling:
         """Drop the queued endings (a load or a distributed rebase replaces the sampler state)."""
         self._target_outcome_queue.clear()
 
-    def load_state_dict(self, payload: dict) -> None:
-        super().load_state_dict(payload)
+    def load_state_dict(self, payload: dict, *, sampler_from_version_3: bool = False) -> None:
+        super().load_state_dict(payload, sampler_from_version_3=sampler_from_version_3)
         self.discard_target_outcomes()
 
     def _samples_adaptively(self) -> bool:
@@ -939,16 +942,13 @@ class LadderTargetSampling:
 
     def _target_sampling_probabilities(self) -> torch.Tensor:
         """The rows' shares the last update boundary published (their grasps' probabilities over the grasps' rows;
-        without statistics, e.g. in playback, within an object every grasp alike, then its rows alike)."""
+        without statistics, e.g. in playback, every grasp of the rank alike, then its rows alike)."""
         if self._update_statistics:
             return self._target_sampler.probability
         return self._target_sampler.uniform_probability
 
 
 __all__ = [
-    "BROADPHASE_PRIMING_LIFT_M",
-    "BROADPHASE_PRIMING_TICKS",
-    "BROADPHASE_PRIMING_BATCH",
     "LadderTargetSampling",
     "OBJECT_YAW_RANGE_RAD",
     "RESET_STATE_SCHEMA",

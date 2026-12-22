@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -40,6 +41,20 @@ class MetricTable:
             return tags.ravel(), values.ravel()
         return tags[self.present], values[self.present]
 
+    def encoded_cells(self, prefix: str = "") -> tuple[np.ndarray, np.ndarray]:
+        """cells() with UTF-8 bytes tags (the target_metrics files'), joined as bytes over the cells that have a value
+        only (12-20, fix 4: the (R, C) unicode tags of a large run's report, then encoded, took ~2 s per report)."""
+        def encoded(strings):
+            return np.strings.encode(np.asarray(strings, dtype=np.str_), "utf-8")
+
+        heads, tails = encoded([prefix + head + "/" for head in self.heads]), encoded(["/" + tail for tail in self.tails])
+        rows, values = encoded(self.rows), np.asarray(self.values, dtype=np.float64)
+        if self.present is None:
+            return (np.strings.add(np.strings.add(heads[None, :], rows[:, None]), tails[None, :]).ravel(),
+                    values.ravel())
+        row, column = np.nonzero(self.present)
+        return np.strings.add(np.strings.add(heads[column], rows[row]), tails[column]), values[row, column]
+
     def column(self, head: str, tail: str) -> np.ndarray:
         """(R,) the values of the column (head, tail)."""
         return self.values[:, list(zip(self.heads, self.tails)).index((head, tail))]
@@ -47,6 +62,16 @@ class MetricTable:
     def scalars(self, prefix: str = "") -> dict[str, float]:
         tags, values = self.cells(prefix)
         return dict(zip(tags.tolist(), values.tolist()))
+
+
+class EpisodePair(NamedTuple):
+    """One step log's contribution to an episode metric as a device-side [sum, count] pair (0-d tensors), for a value
+    that exists only for some batches (e.g. a rate over sampled seconds): ``count`` 0 adds nothing, so the logged
+    mean is over the batches that had it and the tag is dropped when no batch did (metric_totals) - without the host
+    read a Python ``if`` on the value would need."""
+
+    sum: torch.Tensor
+    count: torch.Tensor
 
 
 @dataclass(frozen=True, eq=False)
@@ -100,26 +125,59 @@ def expand_tables(metrics):
     return expanded
 
 
+def writer_means_view(logger, means):
+    """The writer process's episode means of one report: every MetricTable expanded into its scalars (a run within
+    PER_TARGET_TENSORBOARD_LIMIT); above it, only the per-target episode family's tables (TARGET_EPISODE_FAMILY: the
+    cells a stage's readable names rename one by one, AdjustOnTable's ``Targets/<id>/...``), every other table whole
+    (12-20, fix 4: in a large run the expanded tables cost ~3 s of Python per report
+    in the writer, which then fell behind the updates and dropped reports). A whole table's cells go to the
+    target_metrics file as arrays (divert_target_metrics) and to the console as their families' sums from its columns
+    (console_tables): the tags and the sums the expanded cells gave. A console that reads the cells one by one expands
+    them itself (expand_tables)."""
+    if not diverts_target_metrics(logger):
+        return expand_tables(means)
+    view = {}
+    for key, value in means.items():
+        if isinstance(value, MetricTable) and TARGET_EPISODE_FAMILY in value.heads:
+            view.update(value.scalars())
+        else:
+            view[key] = value
+    return view
+
+
 def metric_totals(entries):
-    """Return host sums/counts; copy tensor values once per device, never upload host scalars."""
+    """Return host sums/counts; copy tensor values once per device, never upload host scalars. A tensor adds its elements
+    and their number; an EpisodePair adds its sum and its count (a tag whose pairs all had count 0 keeps count 0: the
+    means drop it)."""
     totals, tensors = {}, {}
     for entry in entries:
         for key, value in entry.items():
+            if isinstance(value, MetricTable):
+                # Already means (a writer's report, writer_means_view): as it is.
+                totals[key] = value
+                continue
             totals.setdefault(key, [0.0, 0])
-            if isinstance(value, torch.Tensor):
-                tensors.setdefault(value.device, []).append((key, value.detach().reshape(-1)))
+            if isinstance(value, EpisodePair):
+                parts = tensors.setdefault(value.sum.device, [])
+                parts.append((key, value.sum.detach().reshape(1), 0))
+                parts.append((key, value.count.detach().reshape(1), 1))
+            elif isinstance(value, torch.Tensor):
+                tensors.setdefault(value.device, []).append((key, value.detach().reshape(-1), None))
             elif isinstance(value, (int, float)):
                 totals[key][0] += float(value)
                 totals[key][1] += 1
             else:
-                tensors.setdefault(torch.device("cpu"), []).append((key, torch.as_tensor(value).reshape(-1)))
+                tensors.setdefault(torch.device("cpu"), []).append((key, torch.as_tensor(value).reshape(-1), None))
     for entries in tensors.values():
-        values = torch.cat([value for _, value in entries]).to(torch.float64).cpu().tolist()
+        values = torch.cat([value for _, value, _ in entries]).to(torch.float64).cpu().tolist()
         offset = 0
-        for key, tensor in entries:
+        for key, tensor, part in entries:
             count = tensor.numel()
-            totals[key][0] += sum(values[offset:offset + count])
-            totals[key][1] += count
+            if part is None:
+                totals[key][0] += sum(values[offset:offset + count])
+                totals[key][1] += count
+            else:
+                totals[key][part] += values[offset]
             offset += count
     return totals
 
@@ -266,13 +324,29 @@ def flush_target_metrics(logger, iteration) -> None:
     folder = Path(getattr(logger, "staging_dir", None) or logger.log_dir) / "target_metrics"
     folder.mkdir(parents=True, exist_ok=True)
     # UTF-8 bytes, not a unicode array: a quarter of the data to deflate.
-    tags = [np.array([tag.encode() for tag in buffer], dtype=bytes)]
+    tags = [np.strings.encode(np.asarray(list(buffer), dtype=np.str_), "utf-8")]
     values = [np.fromiter(buffer.values(), dtype=np.float64, count=len(buffer))]
     for prefix, table in tables:
-        table_tags, table_values = table.cells(prefix)
-        tags.append(np.strings.encode(table_tags, "utf-8"))
+        table_tags, table_values = table.encoded_cells(prefix)
+        tags.append(table_tags)
         values.append(table_values)
-    np.savez_compressed(folder / f"it_{int(iteration):06d}.npz", tags=np.concatenate(tags), values=np.concatenate(values))
+    write_npz(folder / f"it_{int(iteration):06d}.npz", tags=np.concatenate(tags), values=np.concatenate(values))
+
+
+TARGET_METRICS_COMPRESSLEVEL = 3
+"""The target_metrics files' deflate level (12-20, fix 4; a large run's report on one core: numpy's
+savez_compressed 1.0 s for 6.9 MB, level 3 0.33 s for 8.3 MB, level 1 0.28 s for 9.0 MB)."""
+
+
+def write_npz(path, **arrays) -> None:
+    """np.savez_compressed's file (a zip of .npy members, np.load reads it) at TARGET_METRICS_COMPRESSLEVEL."""
+    import zipfile
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED,
+                         compresslevel=TARGET_METRICS_COMPRESSLEVEL) as archive:
+        for name, array in arrays.items():
+            with archive.open(f"{name}.npy", "w", force_zip64=True) as handle:
+                np.lib.format.write_array(handle, np.asanyarray(array), allow_pickle=False)
 
 
 def read_target_metrics(run_dir, prefixes=("",)) -> dict:
@@ -433,19 +507,24 @@ def pool_episode_totals(every_rank):
 
 def episode_means(logger):
     # DistributedLogger has already drained every rank and pooled sums/counts (the writer's logger: its pooled means,
-    # every MetricTable already expanded, TaskLogger.write_log).
+    # writer_means_view's MetricTables as they are, TaskLogger.write_log).
     if logger.gpu_world_size == 1:
         return totals_means(local_episode_totals(logger))
-    totals = metric_totals(logger.ep_extras)
-    return {key: total / count for key, (total, count) in totals.items() if count}
+    return totals_means(metric_totals(logger.ep_extras))
 
 
 TARGET_EPISODE_FAMILY = "Metrics/target"
 """TargetEpisodeMetrics' family: its tags ``Metrics/target/<id>/<name>``."""
 
+TARGET_FAULT_FAMILY = "Metrics/target_solver_fault"
+"""TargetEpisodeMetrics' solver-fault family: ``Metrics/target_solver_fault/<id>/episode_rate`` - the target's ending
+episodes the solver fault ended (core/newton/solver_health.py), which every other statistic leaves out: a target whose
+episodes fault systematically (e.g. an object's own table contacts overflowing the constraint rows) shows here."""
+
 
 class TargetEpisodeMetrics:
-    """Mean of per-reset target means, matching the previous logger's weighting.
+    """Mean of per-reset target means, matching the previous logger's weighting; and per target its ending episodes
+    and those the solver fault ended (``ended`` / ``faults``, counted episodes or not).
 
     Accumulate on the simulation device. Only the rollout boundary exports the
     small target/metric table; labels stay int64 throughout.
@@ -457,14 +536,21 @@ class TargetEpisodeMetrics:
         self.names = None
         self.sums = None
         self.counts = torch.zeros(len(target_ids), device=device, dtype=torch.float64)
+        self.ended = torch.zeros(len(target_ids), device=device, dtype=torch.float64)
+        self.faults = torch.zeros_like(self.ended)
 
-    def add(self, labels, values):
-        names = tuple(values)
+    def bind_names(self, names) -> None:
+        """The metric columns' names: the first add's (or a fused add's, core/rl/target_episode_kernel.py, before its
+        first launch); the same names at every later add."""
+        names = tuple(names)
         if self.names is None:
             self.names = names
             self.sums = torch.zeros((len(self.labels), len(names)), device=self.labels.device, dtype=torch.float64)
         elif self.names != names:
             raise ValueError("Target episode metric columns changed during training")
+
+    def add(self, labels, values):
+        self.bind_names(values)
         labels = labels.detach().long()
         slots = torch.searchsorted(self.labels, labels).clamp_max(len(self.labels) - 1)
         valid = (labels >= 0) & (self.labels[slots] == labels)
@@ -474,23 +560,45 @@ class TargetEpisodeMetrics:
         self.sums.add_(sums / counts.clamp_min(1)[:, None])
         self.counts.add_(counts > 0)
 
+    def count_ended(self, labels, faulted):
+        """The torch path's ending episodes (``labels`` (E,) their targets, ``faulted`` (E,) bool: ended by the solver
+        fault) into ``ended`` / ``faults`` (the fused path: core/rl/target_episode_kernel.py)."""
+        labels = labels.detach().long()
+        slots = torch.searchsorted(self.labels, labels).clamp_max(len(self.labels) - 1)
+        valid = (labels >= 0) & (self.labels[slots] == labels)
+        self.ended.index_add_(0, slots, valid.to(torch.float64))
+        self.faults.index_add_(0, slots, (valid & faulted).to(torch.float64))
+
     @torch.inference_mode()
     def drain(self):
-        """{"Metrics/target": PairTable} - per target with an episode since the last drain (count != 0) its column sums
-        and its count (the pairs ``Metrics/target/<id>/<name>``: [sum, count]) - one host transfer; {} before the first
-        add."""
-        if self.names is None:
-            return {}
-        rows = torch.cat((self.counts[:, None], self.sums), dim=1).cpu().numpy()
+        """One host transfer: {"Metrics/target": PairTable} - per target with a counted episode since the last drain
+        (count != 0) its column sums and its count (the pairs ``Metrics/target/<id>/<name>``: [sum, count]), none before
+        the first add -; {TARGET_FAULT_FAMILY: PairTable} - per target with an ending episode its solver faults over its
+        ending episodes -; and the pairs ``Metrics/solver/fault_target_share`` (the targets with an ending episode that
+        had a fault) and ``Metrics/solver/fault_episode_rate`` (faulted over ending episodes)."""
+        parts = (self.counts[:, None], self.ended[:, None], self.faults[:, None])
+        rows = torch.cat(parts if self.sums is None else (*parts, self.sums), dim=1).cpu().numpy()
         self.clear()
-        seen = rows[:, 0] != 0
-        counts = rows[seen, :1]
-        return {TARGET_EPISODE_FAMILY: PairTable(
-            head=TARGET_EPISODE_FAMILY, tails=self.names, ids=self.host_label_array[seen], sums=rows[seen, 1:],
-            counts=np.repeat(counts, len(self.names), axis=1))}
+        ended, faults = rows[:, 1], rows[:, 2]
+        present = ended != 0
+        out = {}
+        if present.any():   # a host array
+            out[TARGET_FAULT_FAMILY] = PairTable(
+                head=TARGET_FAULT_FAMILY, tails=("episode_rate",), ids=self.host_label_array[present],
+                sums=faults[present, None], counts=ended[present, None])
+            out["Metrics/solver/fault_target_share"] = [float(np.count_nonzero(faults[present])), float(present.sum())]
+            out["Metrics/solver/fault_episode_rate"] = [float(faults.sum()), float(ended.sum())]
+        if self.names is not None:
+            seen = rows[:, 0] != 0
+            out[TARGET_EPISODE_FAMILY] = PairTable(
+                head=TARGET_EPISODE_FAMILY, tails=self.names, ids=self.host_label_array[seen], sums=rows[seen, 3:],
+                counts=np.repeat(rows[seen, :1], len(self.names), axis=1))
+        return out
 
     @torch.inference_mode()
     def clear(self):
         if self.sums is not None:
             self.sums.zero_()
         self.counts.zero_()
+        self.ended.zero_()
+        self.faults.zero_()

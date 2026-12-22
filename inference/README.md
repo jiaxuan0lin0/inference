@@ -61,71 +61,59 @@ The other code paths read only files from this repository or the paths set in `i
 
 ## The MuJoCo test (`evalbench/`)
 
-**Status (2026-12-22): does not run on this branch.** It still imports the earlier runtime; its replacement for the current
-line follows separately. As of 2026-12-12 it was not ported to the then deployed checkpoint's line either. The policy side (`evalbench/policy/`: the
-clipped action map, the actor inputs without the pose age and the reference progress, the family of
-`aot_fr3_cumhold_main_r3/model_6000.pt`) is ported, and the policy steps in the MuJoCo plant. The judge still reads the
-earlier training line's task state (the lift certificate C, put-backs, the lift windows' verdicts, the direction
-condition), which training code `436c133bc` replaced by the cumulative lift hold; it stops at the first tick. The
-bundle's robot scene export also carries the no-tie-ears adapter, while this checkpoint trained with the V3 AxialNut
-adapter. The text, commands and checks below are those of `model_7000.pt`, which runs on commit `9a3d931` of this
-repository.
+`evalbench/play.py` plays a checkpoint in CPU MuJoCo 4.2.0 and judges every episode by the training's own success and
+failure rules. It is an evaluation tool for the cluster; the robot does not use it.
 
-Our policy, aot_fr3_T5_nt `model_7000.pt`, SAPG block 1, on frozen benchmark episodes in CPU MuJoCo 4.0 (FR3 + Sharpa
-Wave, the training's domain randomization), judged by the benchmark's endpoint judge (the formal
-success; the native ladder judge alongside). The command path (action delays and misses) is the training's in every
-run; the observation tier (`--perception`) sets what the policy reads:
-
-| Tier | What the policy reads |
-|---|---|
-| `gt` | The live state: joints and object pose, no delay, no noise. |
-| `gt_noise` | The training's sensor model: proprioception delay, hand joint reading noise; the object pose in 30 Hz frames with delay and jitter, bias, fit residual, 2.5 % dropout. |
-| `fp_oracle_mask` | `gt_noise`, except the object pose and its age: one or two simulated L515 (640 x 360, 0.6 m, elevation 20 deg) -> FoundationPose (registration on the object's mask, then tracking with 1 refiner iteration) -> `perception/pose_fusion.py`. The age is now minus the fused capture stamp, as `runtime/runtime.py` computes it. |
-
-How `fp_oracle_mask` differs from the robot:
-
-- FoundationPose is NVlabs' PyTorch implementation with its published weights; the robot runs Isaac ROS / TensorRT.
-- The registration mask is the renderer's object mask (an oracle); the robot uses SAM 3.
-- The object is rendered, and given to FoundationPose, untextured in one colour, so a symmetric object's equivalent
-  poses cannot be told apart.
-- An estimate reaches the fusion after the training's object pose delay; a registration also takes 2.0 s
-  (`env/PERCEPTION.md`). A camera re-registers when the fusion asks, as the ROS 2 selector does.
-- The episode starts once the fused stream has started on the static start scene.
-- The camera placements are fixed (two cameras at azimuth 0 and 150 deg, one camera at 60 deg, around the table
-  centre), not chosen for the FR3 scene.
-
-### What it needs
-
-| Item | Source |
-|---|---|
-| This repository: `evalbench/`, `manipulation/`, `inference/perception/pose_fusion.py`, `assets/` with the `sharpa_wave` submodule | git (`git submodule update --init assets/sharpa_wave`) |
-| The data bundle `mujoco_test/` (1.82 GB, 303 files): the T50 manifest and a 6-episode subset (`ids/gate6.ids.jsonl`), the scene exports, the TargetSets with their objects' USD and geometry files, the per-target judge tables, the training's shape and point-token tables. Layout: `evalbench/assets/bundle.py` of the functional_grasping repository; sizes and sha256 in `mujoco_test/FILES.json` | Hugging Face `GayunLam/functional-grasping-checkpoints`, `mujoco_test/`, revision `141298bbd2c8e0e6654aad2ddb6aab375619fe0e` |
-| The checkpoint `aot_fr3_T5_nt/model_7000.pt` (sha256 `e7b38e6a...319f`) | Same repository, revision `917985135bc2544a3a7619ae80628d7dade6b7df` |
-| Python: the runtime environment (`env/requirements-runtime.txt`, Isaac Lab's source packages) and `mujoco==4.0.0`; EGL for the renders | pip |
-| For `fp_oracle_mask`: a checkout of `github.com/NVlabs/FoundationPose` with its two weight folders in `weights/` (the official download in its README; not hosted here) and its Python dependencies (nvdiffrast, kornia, open3d, trimesh, omegaconf, opencv); a CUDA GPU | NVlabs |
-
-The checks below ran with torch 2.11.0+cu128, warp-lang 1.19.0, numpy 2.3.5, scipy 1.18.1, mujoco 4.0.0 on one
-RTX 5090; other versions, GPUs or lane counts can change the results numerically.
+- **Policy:** the deployed runtime itself (`inference/runtime`). It gets the readings a robot would send and returns the
+  commands a robot would receive.
+- **Plant** (`scene.py`, `plant.py`): the MuJoCo model that the training simulator's own solver compiled (robot,
+  colliders, drives, table), with each episode's object put in. The arm controller's ramp and velocity envelope, the
+  hand's MIT drive and the arm's gravity compensation follow the training, at 240 Hz.
+- **Contacts** (`contacts.py`): the training's contact law, written into MuJoCo's contacts before each solve: friction
+  per pair of surfaces, soft fingertip pads whose torsional friction grows with their compression.
+- **Sensing** (`sensing.py`), `--perception`: `gt_noise` (default) is the sensor model the checkpoint records: command and
+  reading delays, missed commands, held joints, joint noise, object poses at 30 Hz with delay, bias, jitter and dropout.
+  `gt` reads the live state and delivers commands at once.
+- **Judge** (`judge.py`): thumb and finger contact, a reference grasp that clears the table, the final grasp held for
+  0.2 s, then the lift rows with their cumulative holds. Failures: force limits, the object off the table, 15 s.
+- `--randomization training` also draws the gains, frictions, pad stiffness, object mass and table height from the
+  ranges the checkpoint records; the default is the nominal plant.
 
 ### Run
 
+The start states, objects and targets come from a bundle that is exported once per target set, in the training
+environment (Isaac Lab on Newton, the training tree first on the path; the options are at the top of `export.py`):
+
 ```bash
-hf download GayunLam/functional-grasping-checkpoints --revision 141298bbd2c8e0e6654aad2ddb6aab375619fe0e --include "mujoco_test/*" --local-dir DATA
-hf download GayunLam/functional-grasping-checkpoints aot_fr3_T5_nt/model_7000.pt \
-    --revision 917985135bc2544a3a7619ae80628d7dade6b7df --local-dir DATA
-export EVALBENCH_DATA=DATA/mujoco_test
-bash evalbench/mujoco_test.sh DATA/aot_fr3_T5_nt/model_7000.pt gt_noise runs/gt_noise
-FOUNDATIONPOSE=/path/to/FoundationPose CAMERAS=2 bash evalbench/mujoco_test.sh DATA/aot_fr3_T5_nt/model_7000.pt \
-    fp_oracle_mask runs/fp2
+PYTHONPATH=<training tree>:. OMNI_KIT_ACCEPT_EULA=Y <training python> evalbench/export.py --out <bundle> \
+    --target-set <target set> --starts 64 --headless --device cuda:0 [env.<path>=<value> ...]
 ```
 
-`IDS=all` runs the whole T50 manifest (1,322 targets); `LANES` sets the lanes of the one process. Each episode's
-result is a line of `<out>/results.jsonl`; under `fp_oracle_mask` its `compute.notes.perception` holds the pose error
-the policy read, the age, the registrations, rejected estimates and the FoundationPose time.
+Playing needs only `env/requirements-runtime.txt` (EGL for `--video`), no GPU:
 
-### Checks (2026-12-09)
+```bash
+python -m evalbench.play --checkpoint model.pt --shape-encoder frozen_shape_encoder_v2_local.pt --bundle <bundle> \
+    --block 2 --perception gt_noise --workers 12 --out results.json [--video films/]
+```
 
-`gt_noise` on `ids/gate6.ids.jsonl` (6 lanes, one process, model_7000 block 1) from this repository and the bundle
-reproduced the functional_grasping branch `exp/eval-fp-observation-20261209` (the benchmark's own tree and data)
-bitwise in every result field, and read no file outside this repository, the bundle, the checkpoint and the Python
-environment. `fp_oracle_mask` ran with two cameras (2 episodes) and one camera (1 episode).
+`results.json` holds the summary and, per episode, the outcome, the last stage reached and the final errors. An episode
+of 15 s takes about 6 s on one core. `--block` picks the exploration block to play; compare checkpoints at their best
+block.
+
+### Agreement with the training simulator (2026-12-22)
+
+One checkpoint (update 15200, block 0), the same starts in Newton (Isaac Lab) and here, nominal plant:
+
+| Check | Result |
+|---|---|
+| Success, 38 starts with `gt` | Newton 12, MuJoCo 14 |
+| Success, 59 starts with `gt_noise` | Newton 18, MuJoCo 15 |
+| The judge on Newton's recorded trajectories (contact forces recomputed here) | 37 of 38 outcomes equal; the other is a force-limit ending |
+| Palm and fingertip errors of the judge | equal within 1e-5 (m, rad) |
+| Newton's commands replayed for one second, 3 starts | arm within 4e-5 rad, hand joints within 1e-5 rad until fingers touch |
+
+Single episodes differ once contacts begin: MuJoCo finds its own contact points where the training uses Newton's, and
+solves in double precision. Compare success rates over many episodes, not single ones.
+
+Not covered: starts with the hand already near or holding the object, and object poses from a simulated camera and
+FoundationPose.

@@ -4,16 +4,23 @@
 
 
 # 12-16: right_pinky_MC on the high-fidelity hulls, its labels transferred from the reviewed ones (user-approved).
-PALMAR_ANNOTATION_SHA256 = "c6a731246a34848b1009d31c3dd3760ef58e87d0afda8e24b0b6310619e33198"
+# Schema 2 (Newton port, 12-18): the pad bindings are surfaces of their DP bodies, in the DP frame
+# (scripts/functional_grasping/convert_pad_data_to_dp_frame.py; the reviewed labels unchanged).
+# Schema 3 (12-18): the pad bindings on the Newton pad hulls (the physics' colliders, 0.4-0.6 mm from the old elastomer
+# STL), their labels carried over with the congruent pad surface (scripts/functional_grasping/
+# transfer_pad_labels_to_newton_hulls.py).
+PALMAR_ANNOTATION_SHA256 = "54fb1be6410ac173d49710268ccfc7663e914b522c1c49c849a5d394c3ae0fac"
 
 
 PALMAR_SOURCE_ANNOTATION_SHA256 = "c98c802719f772d7e3f3ce6dea062bc1e3ab437f90613ffb2abd39d3926628b5"
 
 
-PALMAR_ANNOTATION_SCHEMA_VERSION = 1
+PALMAR_ANNOTATION_SCHEMA_VERSION = 3
 
 
-PALMAR_CLASSIFICATION_REVISION = "closest_cooked_collision_triangle_inner_side_region_compatible_normal"
+# 12-18 Newton: the contact row's point in its body frame and the geometric contact normal (hand -> object); the
+# reviewed faces mapped into the Newton carrier bodies (the pads into their DP bodies).
+PALMAR_CLASSIFICATION_REVISION = "newton_body_frame_point_geometric_normal_closest_reviewed_triangle_inner_side_region"
 
 
 PALMAR_ACCEPTED_SURFACE_LABELS = ("palmar", "side")
@@ -36,7 +43,7 @@ PALMAR_SURFACE_CONTRACT = {
     "distance_gate": None,
     "accepted_contact_partner": "Object",
     "accepted_surface_labels": list(PALMAR_ACCEPTED_SURFACE_LABELS),
-    "force_aggregation": "sum_absolute_contact_normal_load_per_distinct_finger",
+    "force_aggregation": "sum_mjwarp_contact_normal_force_per_distinct_finger",
     "finger_force_threshold_n": 0.1,
     "palm_counts_as_finger": False,
 }

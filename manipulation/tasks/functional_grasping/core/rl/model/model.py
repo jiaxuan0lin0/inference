@@ -26,6 +26,7 @@ from ...mdp.observations import (
 from ..distributed_normalization import GoalErrorAwareNormalization
 from .action_distribution import SqrtGaussianDistribution
 from .action_mapping import ACTION_LAYOUTS
+from .heads import RESIDUAL_LAYOUT, build_head, head_contract, validate_head
 
 OBJECT_INDEX_COLUMN = STATE_OBSERVATION_DIM + GOAL_ERROR_DIM
 FINAL_TARGET_START = OBJECT_INDEX_COLUMN + OBJECT_INDEX_DIM
@@ -114,7 +115,20 @@ class GoalConditionedPointNetModel(MLPModel):
         normalized_selections: list | tuple = (),
         normalized_columns: dict | None = None,
         hand_object_attention: dict | None = None,
+        head: str = "plain",
+        residual_layout: tuple[int, int, int] = RESIDUAL_LAYOUT,
+        readout_gain: float = 1.0,
     ) -> None:
+        # The MLP head (heads.py; agent.actor_mlp_head / agent.critic_mlp_head write each role's structure): "plain"
+        # rsl_rl's MLP, "layernorm" Linear -> LayerNorm -> ELU per hidden layer, "residual" the pre-LN residual head of
+        # ``residual_layout`` (heads.RESIDUAL_LAYOUT; another layout only in tests), "resnet" the staged pre-LN residual
+        # stream and "postln" the post-LN residual stream from the recurrent output over hidden_dims (a recurrent
+        # model); the output layer's initial weight times ``readout_gain`` (agent.actor_readout_gain /
+        # agent.critic_readout_gain).
+        validate_head(head, residual_layout, readout_gain)
+        self.head_kind, self.head_hidden_dims = str(head), tuple(int(width) for width in hidden_dims)
+        self.readout_gain = float(readout_gain)
+        self.residual_layout = tuple(int(value) for value in residual_layout)
         # MLPModel calls _get_latent_dim() during its constructor, so these
         # scalar dimensions must exist before calling super().__init__().
         self.zero_goal_progress_inputs = bool(zero_goal_progress_inputs)
@@ -302,6 +316,24 @@ class GoalConditionedPointNetModel(MLPModel):
             obs_normalization=False,
             distribution_cfg=distribution_cfg,
         )
+        if self.head_kind != "plain":
+            # The base built rsl_rl's MLP; a normalized head replaces it (same input and output widths). The resnet /
+            # postln stream starts at the recurrent output, the head input's leading columns (a recurrent model only).
+            # The head draws its weights from its own CPU stream, seeded by a number drawn from the global one, which
+            # then continues as after the plain head (Codex p2heads1 Medium 1): every other parameter - the LSTM, the
+            # block embedding, the attention, the split head, the critic built after the actor - draws what it draws
+            # with the plain head at the same seed, so a head comparison compares the heads only.
+            plain = self.mlp
+            with torch.random.fork_rng(devices=[]):
+                torch.default_generator.manual_seed(int(torch.randint(2 ** 62, ())))
+                self.mlp = build_head(self.head_kind, plain[0].in_features, plain[-1].out_features, hidden_dims,
+                                      activation, self.residual_layout,
+                                      stream_dim=getattr(self, "recurrent_hidden_size", None))
+                if self.distribution is not None:
+                    self.distribution.init_mlp_weights(self.mlp)
+        if self.readout_gain != 1.0:
+            with torch.no_grad():
+                self.mlp[-1].weight.mul_(self.readout_gain)
 
         # A recurrent subclass inserts its recurrence between the fused inputs and the heads here.
         self._build_trunk()
@@ -364,7 +396,7 @@ class GoalConditionedPointNetModel(MLPModel):
             self.distribution.register_buffer("log_std_param", initial)
         self.block_embedding: nn.Parameter | None = None
         if self.policy_block_group is not None:
-            like = self.mlp[0].weight
+            like = self.mlp[-1].weight                          # the output Linear: every head ends with one
             self.block_embedding = nn.Parameter(
                 torch.randn(self.policy_blocks, self.policy_block_embedding_dim).to(like))
         # Built last: the other layers draw the same initial weights as without it.
@@ -372,7 +404,11 @@ class GoalConditionedPointNetModel(MLPModel):
         if self.hand_object_attention_config is not None:
             from .hand_object_attention import HandObjectAttention
 
-            self.hand_object_attention = HandObjectAttention(**self.hand_object_attention_config).to(self.mlp[0].weight)
+            self.hand_object_attention = HandObjectAttention(**self.hand_object_attention_config).to(self.mlp[-1].weight)
+
+    def head_contract(self) -> dict:
+        """The MLP head's kind, widths and readout gain (heads.py)."""
+        return head_contract(self.head_kind, self.head_hidden_dims, self.residual_layout, self.mlp, self.readout_gain)
 
     def _build_trunk(self) -> None:
         """Feed-forward: the fused inputs enter the heads directly."""

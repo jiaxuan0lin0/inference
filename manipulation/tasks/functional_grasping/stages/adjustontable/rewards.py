@@ -9,6 +9,8 @@ from isaaclab.managers import ManagerTermBase, RewardTermCfg as RewTerm
 from manipulation.tensor_rows import fill_rows, row_index
 from isaaclab.utils.configclass import configclass
 from manipulation.tasks.functional_grasping.core.mdp.balanced_failure import BalancedFailureTail, early_failure_rate
+from manipulation.tasks.functional_grasping.core.newton.solver_health import (SOLVER_FAULT_REWARD,
+                                                                              zero_reward_on_solver_fault)
 from manipulation.tasks.functional_grasping.core.constants import (DECIMATION, DISCOUNT, PHYSICS_FREQUENCY_HZ,
                                                                     TABLE_FORCE_EXCESS_COST_RATE)
 from manipulation.tasks.functional_grasping.stages.adjustontable.best_progress import BestProgressReward
@@ -184,10 +186,10 @@ class HandObjectForceCost(ManagerTermBase):
 
 # The fall claw-back (arm B; best_progress.ARMS "fall_clawback"): the endings' own price terms (the claw-back's fixed
 # price replaces their sum on a claw-back ending), and the terms whose rewards S does not count - those prices, the
-# failure settlement and the claw-back itself (the last term).
+# failure settlement, the claw-back itself (the last term before the solver fault's zeroing) and that zeroing.
 FALL_CLAWBACK_TERM = "fall_clawback"
 FALL_CLAWBACK_PRICES = ("time_out", "overload", "object_out_of_bounds")
-FALL_CLAWBACK_UNCOUNTED = FALL_CLAWBACK_PRICES + ("balanced_failure_tail", FALL_CLAWBACK_TERM)
+FALL_CLAWBACK_UNCOUNTED = FALL_CLAWBACK_PRICES + ("balanced_failure_tail", FALL_CLAWBACK_TERM, SOLVER_FAULT_REWARD)
 
 
 class FallClawback(ManagerTermBase):
@@ -201,9 +203,9 @@ class FallClawback(ManagerTermBase):
     ``fall_price`` whatever ending prices fired (FALL_CLAWBACK_PRICES: an out-of-bounds ending on the time limit's step,
     or with an overload, pays one price): the episode nets min(S, 0) - fall_price (+ the balanced tail, <= 0). A
     time-out alone or a success never claws back. S is also the critic's signed balance
-    (tracker.fall_clawback_balance, the fall_clawback_context group). The last reward term (it reads the earlier terms'
-    values of this step), weight 1, returns the step's value / dt. In an arm without the claw-back it returns 0 and keeps
-    nothing. Batched over the environments, no host synchronisation."""
+    (tracker.fall_clawback_balance, the fall_clawback_context group). The last reward term before the solver fault's
+    zeroing (it reads the earlier terms' values of this step), weight 1, returns the step's value / dt. In an arm
+    without the claw-back it returns 0 and keeps nothing. Batched over the environments, no host synchronisation."""
 
     def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv) -> None:
         super().__init__(cfg, env)
@@ -227,8 +229,9 @@ class FallClawback(ManagerTermBase):
 
     def _bind(self, env: ManagerBasedRLEnv) -> None:
         names = list(env.reward_manager.active_terms)
-        if names[-1] != FALL_CLAWBACK_TERM:
-            raise ValueError("fall_clawback must be the last reward term: it reads every earlier term of the step.")
+        if [name for name in names if name != SOLVER_FAULT_REWARD][-1] != FALL_CLAWBACK_TERM:
+            raise ValueError("fall_clawback must be the last reward term (before the solver fault's zeroing): it reads "
+                             "every earlier term of the step.")
         device = self.earned.device
         # Device indices: a Python list index uploads (and synchronises) at every step.
         self._fixed_counted = torch.tensor([i for i, name in enumerate(names) if name not in FALL_CLAWBACK_UNCOUNTED],
@@ -330,5 +333,8 @@ class AdjustOnTableRewardsCfg:
                                             params={"update_steps": 16, "initial_g": 0.0, "initial_cost_rate": 1.6,
                                                     "delta": early_failure_rate(DISCOUNT, DECIMATION / PHYSICS_FREQUENCY_HZ)
                                                     - CLIP_MAP_WAITING_COST_OFFSET})
-    # Arm B's claw-back (FallClawback; 0 in the other arms): the last term.
+    # Arm B's claw-back (FallClawback; 0 in the other arms): the last term before the solver fault's zeroing.
     fall_clawback: RewTerm = RewTerm(func=FallClawback, weight=1.0)
+    # The solver-faulted environments' rewards of the step zeroed (core/newton/solver_health.py): after every other
+    # term, before the reward manager sums the step and the episode.
+    zero_reward_on_solver_fault: RewTerm = RewTerm(func=zero_reward_on_solver_fault, weight=1.0)

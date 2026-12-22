@@ -160,20 +160,19 @@ class ContactSafetyState:
         """Clear safety state for all or selected environments."""
 
         ids = row_index(env_ids)
-        fill_rows(self.cumulative_table_cost, ids, 0.0)
-        fill_rows(self.table_contact_duration_s, ids, 0.0)
-        fill_rows(self.table_excess_impulse_n_s, ids, 0.0)
-        fill_rows(self.table_peak_force_n, ids, 0.0)
-        fill_rows(self.object_peak_force_n, ids, 0.0)
-        fill_rows(self.table_force_ema_n, ids, 0.0)
-        fill_rows(self.step_table_force_max_n, ids, 0.0)
-        fill_rows(self.step_object_force_max_n, ids, 0.0)
-        fill_rows(self.table_contact_events, ids, 0)
-        fill_rows(self.table_sustained_force_steps, ids, 0)
-        fill_rows(self.object_sustained_force_steps, ids, 0)
-        fill_rows(self._table_was_contacting, ids, False)
-        fill_rows(self.severe_table_collision_latched, ids, False)
-        fill_rows(self.excessive_object_contact_latched, ids, False)
+        for buffer, value in self.reset_rows():
+            fill_rows(buffer, ids, value)
+
+    def reset_rows(self) -> list:
+        """The (buffer, value) row fills of a reset (the tracker's reset writes them in one launch)."""
+        return [
+            (self.cumulative_table_cost, 0.0), (self.table_contact_duration_s, 0.0),
+            (self.table_excess_impulse_n_s, 0.0), (self.table_peak_force_n, 0.0), (self.object_peak_force_n, 0.0),
+            (self.table_force_ema_n, 0.0), (self.step_table_force_max_n, 0.0), (self.step_object_force_max_n, 0.0),
+            (self.table_contact_events, 0), (self.table_sustained_force_steps, 0),
+            (self.object_sustained_force_steps, 0), (self._table_was_contacting, False),
+            (self.severe_table_collision_latched, False), (self.excessive_object_contact_latched, False),
+        ]
 
     def update(
         self,

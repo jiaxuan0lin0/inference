@@ -1,4 +1,4 @@
-"""The ladder sampler's ordered row-reach update as one Warp kernel, and its per-object segment sums as another
+"""The ladder sampler's ordered row-reach update as one Warp kernel
 (core/targets/target_sampling.py).
 
 One thread per state row (the sampler's parent grasps) walks that row's events in their canonical order and applies the
@@ -52,60 +52,6 @@ def _ordered_row_reach(
     outcomes[slot] = samples
 
 
-@wp.kernel
-def _object_segment_sums(
-    offsets: wp.array(dtype=wp.int64),
-    order: wp.array(dtype=wp.int64),
-    weight: wp.array(dtype=wp.float64),
-    mastered: wp.array(dtype=wp.bool),
-    unfinished_weight: wp.array(dtype=wp.float64),
-    mastered_count: wp.array(dtype=wp.int64),
-):
-    """One thread per object: its slots ``order[offsets[o]:offsets[o + 1]]`` (ascending id) summed in that order - the
-    unfinished slots' weights and the mastered count."""
-    obj = wp.tid()
-    total = wp.float64(0.0)
-    count = wp.int64(0)
-    for position in range(int(offsets[obj]), int(offsets[obj + 1])):
-        slot = order[position]
-        if mastered[slot]:
-            count = count + wp.int64(1)
-        else:
-            total = total + weight[slot]
-    unfinished_weight[obj] = total
-    mastered_count[obj] = count
-
-
-class ObjectSegmentSums:
-    """``sums(weight, mastered, unfinished_weight, mastered_count)``: per object the sum of its unfinished slots'
-    ``weight`` (S,) float64 and the count of its ``mastered`` (S,) bool slots, into (objects,) float64 / int64 in place
-    - the slots are the ladder sampler's state rows, its parent grasps (``slot_object`` (S,) their objects, ``slot_ids``
-    their global grasp ids). Each object's slots are summed sequentially in ascending id (``order``, ``offsets``: the
-    slots sorted by (object, id), and each object's run in it), so an object's sums are the same bit for bit whatever
-    other objects' grasps a sampler holds (one process over every grasp and a rank over its own objects) - unlike a
-    dense (objects, grasps) reduction, whose width follows the grasp count, or atomics."""
-
-    def __init__(self, slot_object: torch.Tensor, slot_ids: tuple[int, ...], object_count: int) -> None:
-        self.device = slot_object.device
-        ids = torch.tensor(slot_ids, dtype=torch.int64, device=self.device)
-        order = torch.argsort(ids, stable=True)
-        self.order = order.index_select(0, torch.argsort(slot_object.index_select(0, order), stable=True))
-        counts = torch.bincount(slot_object, minlength=object_count)
-        self.object_slot_count = counts
-        """(objects,) int64: each object's slots."""
-        self.offsets = torch.cat((counts.new_zeros(1), torch.cumsum(counts, 0)))
-        self._launch = CachedLaunch(_object_segment_sums, self.device) if self.device.type == "cuda" else None
-
-    def __call__(self, weight: torch.Tensor, mastered: torch.Tensor, unfinished_weight: torch.Tensor,
-                 mastered_count: torch.Tensor) -> None:
-        args = (self.offsets, self.order, weight.contiguous(), mastered.contiguous(), unfinished_weight, mastered_count)
-        if self._launch is not None:
-            self._launch(len(unfinished_weight), args)
-            return
-        wp.launch(_object_segment_sums, dim=len(unfinished_weight), inputs=[wp.from_torch(arg) for arg in args],
-                  device="cpu")
-
-
 class OrderedRowReach:
     """``update(group_start, group_count, rows, reach, outcomes)``: the kernel over every state row (the sampler's
     grasps), in place on ``reach`` (G, K) float64 and ``outcomes`` (G,) int64; ``rows`` (M,) int64 are the events'
@@ -128,4 +74,4 @@ class OrderedRowReach:
                   device="cpu")
 
 
-__all__ = ["ObjectSegmentSums", "OrderedRowReach"]
+__all__ = ["OrderedRowReach"]

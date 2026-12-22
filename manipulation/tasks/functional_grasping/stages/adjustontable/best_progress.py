@@ -233,8 +233,8 @@ QUANTITIES = (
     # The palm toward the reference: the configured palm metric's straight error (palm_points: the wrist's distance, or
     # m6) - no finger detour mixed in (the user 11-27; 11-30: the straight one exactly as before) - and its rotation, in
     # both ladders (the user 11-30, as arm R-noobj's P0 / P1 on layout R).
-    Quantity("palm_position_error", True, every_arm(37.5, 37.5), "palm_progress", "every_row", True, "m"),
-    Quantity("palm_rotation_error", True, every_arm(4.0, 4.0), "palm_progress", "every_row", True, "rad"),
+    Quantity("palm_position_error", True, every_arm(37.5, 75.0), "palm_progress", "every_row", True, "m"),
+    Quantity("palm_rotation_error", True, every_arm(4.0, 8.0), "palm_progress", "every_row", True, "rad"),
     # A0's pad reach (the user 11-30, "A0 的专门引导 没问题"; Codex round 4): while A0 is the step-start row, the thumb's
     # distal pad and the nearest other distal pad toward the object - each pad's palmar surface point to the object's
     # hull (object_reach.py; 0 once that pad carries the possession threshold) - 7.5 / m each of a new low, the first
@@ -249,7 +249,7 @@ QUANTITIES = (
     # B3's direction-aware reference recall (2a03b80b core/mdp/reference_contact.py; the user 11-27): Q = mean_F (0.5
     # + 0.25 L_f (1 + c_f)) l / (l + D_f); l = 1 cm, F the target's distinct validated reference fingers
     # (reference_guidance.ReferenceRecall), A = 4 Q on the recall rows (B1 .. B10).
-    Quantity("reference_recall_direction", False, every_arm(0.0, 4.0), "reference_recall_progress", "recall_rows",
+    Quantity("reference_recall_direction", False, every_arm(0.0, 8.0), "reference_recall_progress", "recall_rows",
              False, "1"),
     # The finger part in ladder B (REF_ROW_RULES_v2.md 8.3): per finger f the START-RELATIVE progress P_f = D_f,0 - D_f
     # of the finger chain's rope value D_f (hand_rope.py: v3, the sum over its points), D_f,0 its value at A10's confirmation
@@ -257,24 +257,24 @@ QUANTITIES = (
     # D_f,0 - max_f (D_f,0 - P_f) at 24 / m; the five distal pads' link angles the same way at 0.48 / rad per finger and
     # 2.4 / rad; the 22 hand joints' error (RMS and largest) at 0.1. On the finger rows (B0 .. B10, the lift rows).
     # At the frontier (B9 -> B10) every finger quantity is a two-way level (frontier_two_way; the palm stays a record).
-    *(Quantity(f"chain_progress_{finger}", False, every_arm(0.0, 2.4), "finger_progress", "finger_rows", True,
+    *(Quantity(f"chain_progress_{finger}", False, every_arm(0.0, 4.8), "finger_progress", "finger_rows", True,
                "m", family="chain", frontier_two_way=True) for finger in FINGERS),
-    Quantity("chain_progress_worst", False, every_arm(0.0, 24.0), "finger_progress", "finger_rows", True, "m",
+    Quantity("chain_progress_worst", False, every_arm(0.0, 48.0), "finger_progress", "finger_rows", True, "m",
              family="chain", frontier_two_way=True),
-    *(Quantity(f"pad_angle_progress_{finger}", False, every_arm(0.0, 0.48), "finger_progress", "finger_rows",
+    *(Quantity(f"pad_angle_progress_{finger}", False, every_arm(0.0, 0.96), "finger_progress", "finger_rows",
                True, "rad", family="pad_angle", frontier_two_way=True) for finger in FINGERS),
-    Quantity("pad_angle_progress_worst", False, every_arm(0.0, 2.4), "finger_progress", "finger_rows", True,
+    Quantity("pad_angle_progress_worst", False, every_arm(0.0, 4.8), "finger_progress", "finger_rows", True,
              "rad", family="pad_angle", frontier_two_way=True),
-    Quantity("joint_error_rms", True, every_arm(0.0, 0.1), "finger_progress", "finger_rows", True, "rad",
+    Quantity("joint_error_rms", True, every_arm(0.0, 0.2), "finger_progress", "finger_rows", True, "rad",
              frontier_two_way=True),
-    Quantity("joint_error_max", True, every_arm(0.0, 0.1), "finger_progress", "finger_rows", True, "rad",
+    Quantity("joint_error_max", True, every_arm(0.0, 0.2), "finger_progress", "finger_rows", True, "rad",
              frontier_two_way=True),
     # The reference hand's live depth below the table top (the user 12-03: "既然有倒扣那我们完全可以用实际侵入深度了"): D =
     # max(0, -h) (reference_depth.live_depth; h the reference hand's lowest point above the table top at the object's
     # current pose, the node launch's per-tick term). T5's seated depth semantics (the user 12-07): a best-so-far record
     # at 80 / m in the guidance window at the step-start row, frozen off the table, never reset; uncoupled; every target;
     # a separate term from the approach excess. 12-03 .. 12-07 a two-way level open off the table.
-    Quantity("live_depth", True, every_arm(80.0, 80.0), "depth_progress", "guidance_window", False, "m",
+    Quantity("live_depth", True, every_arm(80.0, 160.0), "depth_progress", "guidance_window", False, "m",
              frozen_off_table=True, resets=False),
     # The reference hand's approach beyond 100 deg (the user 12-07, T5's cone; 12-02 .. 12-07 90 deg; the user 12-02, "改成引导到90度…把它变成类似接触保持的一个量…不管深度了就只管
     # 接近角朝向"): e = max(0, theta - APPROACH_CONE_RAD), theta the reference hand's approach direction (FR3 link8 +z)
@@ -283,14 +283,14 @@ QUANTITIES = (
     # step-start row, frozen off the table, rebased at every new high, open only while the live depth's record before
     # the step is above 0 (T5's seated depth's); uncoupled; every target. 12-02 .. 12-07 a two-way level closed off the
     # table, without the depth condition.
-    Quantity("approach_excess", True, every_arm(20.0, 20.0), "approach_progress", "guidance_window", False, "rad",
+    Quantity("approach_excess", True, every_arm(20.0, 40.0), "approach_progress", "guidance_window", False, "rad",
              frozen_off_table=True, while_live_depth=True),
     # The contact hold: Phi = G_A times the contact memory's value (q ? 1 - its 1 s grace included - : the S2 run's
     # share of 0.2 s; 0 once the grace expired), a two-way level at 4 (the user 11-29, B3-style) through the on-table
     # phase: the guidance window, judged at the step-start row; no record reset. While A0 is the step-start row its value
     # is A0's own run instead (the user 11-30 with Codex round 4): G_A times A0's count / 12 (the thumb pad and another
     # pad held; a break clears it), 1 at the boundary that confirms A0; B0 and later keep the contact memory.
-    Quantity("contact_hold", False, every_arm(4.0, 4.0), "contact_hold_progress", "guidance_window", False, "1",
+    Quantity("contact_hold", False, every_arm(4.0, 8.0), "contact_hold_progress", "guidance_window", False, "1",
              resets=False, two_way=True),
     # The object centre's height error |z_obj - T| / dH (two-sided; lift.py's target T, the true centre height, over
     # the rise dH = T - z_obj(B10) left at B10's confirmation; d4a30f14e) at HEIGHT_PROGRESS_TOTAL on the lift rows
@@ -1565,23 +1565,24 @@ class BestProgress:
         self._seed_requested = False
         self._cache_refreshed = False
 
-    def reset(self, env_ids=None) -> None:
-        ids = row_index(env_ids)
-        fill_rows(self.best, ids, float("nan"))
-        fill_rows(self.start, ids, float("nan"))
-        fill_rows(self.gap, ids, 0.0)
-        fill_rows(self.critic, ids, 0.0)
-        fill_rows(self.episode, ids, 0.0)
-        fill_rows(self.reset_slack, ids, 0.0)
-        fill_rows(self.shadow, ids, float("nan"))
-        fill_rows(self.reset_repaid, ids, 0.0)
-        fill_rows(self.seed_pending, ids, True)
-        fill_rows(self.height_armed, ids, False)
-        fill_rows(self.height_origin, ids, float("nan"))
-        fill_rows(self.height_funded, ids, 0.0)
-        fill_rows(self.frontier_entered, ids, False)
+    def reset_rows(self) -> list:
+        """The (buffer, value) row fills of a reset (the tracker's reset writes them in one launch, then restart)."""
+        nan = float("nan")
+        return [(self.best, nan), (self.start, nan), (self.gap, 0.0), (self.critic, 0.0), (self.episode, 0.0),
+                (self.reset_slack, 0.0), (self.shadow, nan), (self.reset_repaid, 0.0), (self.seed_pending, True),
+                (self.height_armed, False), (self.height_origin, nan), (self.height_funded, 0.0),
+                (self.frontier_entered, False)]
+
+    def restart(self) -> None:
+        """A reset's ledger flags: the reset rows are seeded at the next refresh."""
         self._seed_requested = True
         self._cache_refreshed = False
+
+    def reset(self, env_ids=None) -> None:
+        ids = row_index(env_ids)
+        for buffer, value in self.reset_rows():
+            fill_rows(buffer, ids, value)
+        self.restart()
 
     def cache_refreshed(self) -> None:
         """The tracker's target cache holds the current state (task_state.refresh_target_cache)."""
@@ -1642,7 +1643,7 @@ class BestProgress:
             self.object_reach = ObjectReach(self.tracker)
         t = self.tracker
         return self.object_reach(t._robot.data.body_link_pose_w.torch, t._asset.data.root_link_pose_w.torch,
-                                 t._get_palmar_contact_tracker().pad_contacts, t.ladder.h, t.ladder.step_h_delta)
+                                 t.contact_sensing.pad_contacts, t.ladder.h, t.ladder.step_h_delta)
 
     def exposure_tables(self) -> tuple:
         """The seated exposure's tables of the node term (hand_nodes.HandNodeWay.exposure_tables), on this ledger's
@@ -1730,14 +1731,15 @@ class ResetSlackLog:
         self.sums = torch.zeros(2 * len(terms), dtype=torch.float64, device=device)
         self.count = torch.zeros(1, dtype=torch.float64, device=device)
 
-    def add(self, ids: torch.Tensor) -> None:
-        """The ended episodes of ``ids`` (the training lanes': ladder.LadderState.training_lanes), before their reset."""
-        lanes = (ids < self.ledger.tracker.ladder.training_lanes).to(torch.float64)
+    def add(self, ids: torch.Tensor, weight: torch.Tensor | None = None) -> None:
+        """The ended episodes of ``ids``, before their reset; ``weight`` (len(ids),) float64 1 for a counted episode, 0
+        for one the solver fault ended (None: all counted)."""
         ledger = self.ledger
         values = torch.cat((ledger.reset_slack[ids].index_select(1, self._columns),
                             ledger.reset_repaid[ids].index_select(1, self._columns)), -1).to(torch.float64)
-        self.sums += (values * lanes[:, None]).sum(0)
-        self.count += lanes.sum()
+        counted = values.new_ones(values.shape[0]) if weight is None else weight
+        self.sums += (values * counted[:, None]).sum(0)
+        self.count += counted.sum()
 
     def clear(self) -> None:
         self.sums.zero_()

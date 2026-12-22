@@ -9,8 +9,6 @@ recurrence: AdjustOnTable's critic-only contact memory) and, under SAPG (core/rl
 form the heads' input. The actor and the critic each append their own block table after the recurrence, so the encoder
 and the memory are shared by every block and depend on the observation history only: every lane carries one memory
 stream, and a continuation-pool frame restored into a lane of any block carries exactly the memory that block would have.
-The smoothness lanes (core/rl/smoothness_lanes.py) act with the policy mean from a memory of their own (mean_step); the
-hand high-pass replays their windows from that saved memory (policy_stats_sequence).
 """
 from __future__ import annotations
 
@@ -55,7 +53,7 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         # The base sees only the recurrence's inputs (and strips the block group itself).
         super().__init__(obs, {**obs_groups, obs_set: [group for group in groups if group not in bypass]}, obs_set,
                          output_dim, **kwargs)
-        # Every group this model reads, including the bypass groups (the actor's input allowlist and the high-pass).
+        # Every group this model reads, including the bypass groups (the actor's input allowlist).
         self.obs_groups = groups
         # Live episode memory of the training lanes: never a parameter or a checkpoint buffer.
         self._memory: tuple[Tensor, Tensor] | None = None
@@ -84,7 +82,8 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
                     "layers": self.recurrent_num_layers, "tbptt_steps": self.recurrent_sequence_length,
                     "bypass_groups": list(self.recurrent_bypass_groups),
                     "std": "none_state_independent_block_vector" if self.conditional_std_enabled else None,
-                    "output_norm": None if self.recurrent_output_norm is None else "layer_norm_affine"}
+                    "output_norm": None if self.recurrent_output_norm is None else "layer_norm_affine",
+                    "mlp_head": self.head_contract()}
         if self.policy_block_group is not None:
             contract["policy_block_embedding"] = "after_recurrence"
         return contract
@@ -148,8 +147,8 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         return fused.reshape(*shape, fused.shape[-1])
 
     def _run_lstm(self, features: Tensor, state):
-        # The high-pass runs the actor in eval(), but cuDNN must reserve its backward workspace when gradients are
-        # enabled. A single LSTM layer without dropout has identical train/eval equations.
+        # An actor run in eval() with gradients enabled still needs cuDNN's backward workspace. A single LSTM layer
+        # without dropout has identical train/eval equations.
         training = self.lstm.training
         self.lstm.training = training or torch.is_grad_enabled()
         try:
@@ -225,7 +224,7 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
 
     def policy_stats(self, obs):
         raise RuntimeError("A recurrent policy's statistics need its memory: use the sequence forward (masks and saved "
-                           "memory), policy_stats_sequence or mean_step")
+                           "memory)")
 
     def hidden_output(self, obs):
         raise RuntimeError("A recurrent critic's features come from its saved sequences (sequence_head)")
@@ -238,43 +237,6 @@ class RecurrentPointNetModel(GoalConditionedPointNetModel):
         for layer in layers[:-1]:
             hidden = layer(hidden)
         return hidden, layers[-1](hidden)
-
-    def mean_step(self, obs: TensorDict, state) -> tuple[Tensor, tuple[Tensor, Tensor]]:
-        """One step of the policy mean from the memory ``state`` (the smoothness lanes' own, independent of the training
-        lanes'): the deterministic action and the next memory; never advances the rollout memory."""
-        out, next_state = self._run_lstm(self._features(obs).unsqueeze(0), state)
-        mean = self.mean_output(self._head_latent(self._recurrent_output(out.squeeze(0)), obs), obs)
-        return self.distribution.deterministic_output(mean), next_state
-
-    def policy_stats_sequence(self, obs: TensorDict, hidden_state, valid: Tensor | None = None):
-        """Mean and log std of (steps, lanes) observations from their starting memory, for the hand high-pass; never
-        advances rollout memory. Steps where ``valid`` is false keep the previous memory and give a zero latent; the
-        recurrence restarts its gradient every 16 steps."""
-        latent = self.sequence_latent(obs, hidden_state, valid)
-        return self.mean_output(latent, obs), self._log_std(latent, obs)
-
-    def sequence_latent(self, obs: TensorDict, hidden_state, valid: Tensor | None = None) -> Tensor:
-        """The heads' input over (steps, lanes) observations from their starting memory (policy_stats_sequence)."""
-        features = self._features(obs)
-        state = tuple(value.detach() for value in hidden_state)
-        outputs = []
-        for start in range(0, len(features), self.recurrent_sequence_length):
-            state = tuple(value.detach() for value in state)
-            end = min(start + self.recurrent_sequence_length, len(features))
-            if valid is None:
-                out, state = self._run_lstm(features[start:end], state)
-                outputs.append(out)
-            else:
-                for step in range(start, end):
-                    out, proposed = self._run_lstm(features[step:step + 1], state)
-                    mask = valid[step].reshape(1, -1, 1)
-                    state = tuple(torch.where(mask, new, old) for new, old in zip(proposed, state))
-                    outputs.append(out)
-        # The output norm once over all steps; an invalid step's output is zero (after the norm, which maps zero to its bias).
-        out = self._recurrent_output(torch.cat(outputs))
-        if valid is not None:
-            out = torch.where(valid.reshape(len(features), -1, 1), out, 0.0)
-        return self._head_latent(out, obs)
 
 
 __all__ = ["RECURRENT_KIND", "RecurrentPointNetModel"]

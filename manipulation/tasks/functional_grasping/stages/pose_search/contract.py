@@ -139,10 +139,8 @@ def build_stage_contract(runner) -> Built:
     return Built(value,sources)
 
 def build_training_contract(runner) -> Built:
-    value = {"lanes":"every_environment_but_the_smoothness_lanes_is_a_ppo_training_lane", "episode_noise":episode_noise_contract(),
-        "hand_command_smoothness":runner.alg.hand_command_smoothness.contract()}
+    value = {"lanes":"every_environment_is_a_ppo_training_lane", "episode_noise":episode_noise_contract()}
     if runner.alg.advantage_weighting is not None:
         value["advantage_weighting"] = runner.alg.advantage_weighting.contract()
     return Built(value,{"lanes":"core.rl.runner", "episode_noise":"stages.pose_search.episode_noise",
-        "advantage_weighting":"agent.conditional_advantage_scale",
-        "hand_command_smoothness":"agent.hand_command_smoothness"})
+        "advantage_weighting":"agent.conditional_advantage_scale"})

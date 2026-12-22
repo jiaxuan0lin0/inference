@@ -1,21 +1,15 @@
 from __future__ import annotations
 
-from typing import ClassVar
-
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg
 from isaaclab.scene import InteractiveSceneCfg
-from isaaclab.sensors import ContactSensorCfg
 from isaaclab.utils.configclass import configclass
-from isaaclab_physx.sim.schemas import PhysxRigidBodyPropertiesCfg
 
 from manipulation.robots import (
     BRACKET_BODY_NAME,
     FR3_SHARPA_CFG,
     FLOATING_SHARPA_CFG,
     FLOATING_SHARPA_RUBBER_USD_PATH,
-    SHARPA_FINGERTIP_CONTACT_BODY_NAMES,
-    SHARPA_PALM_BODY_NAME,
 )
 from manipulation.tasks.functional_grasping.core.scene.assets import (
     DEX_CUBE_USD,
@@ -23,7 +17,13 @@ from manipulation.tasks.functional_grasping.core.scene.assets import (
     OAK_MATERIAL_MDL,
 )
 
-"""Standalone tabletop scene for the official floating Sharpa hand."""
+"""The tabletop scenes on Newton.
+
+The table is a static collider (no rigid body): Newton's static shapes cost no solver rows and never move. The scene
+holds no contact sensor: the hand / arm / object contacts are read from Newton's contact rows (core/sensing); the
+``*_CONTACT_SENSOR_NAMES`` tuples below are the row names those readers keep (the PhysX line's sensor layout).
+"""
+
 
 
 GRASP_HAND_QPOS: tuple[float, ...] = (
@@ -148,113 +148,15 @@ HAND_OBJECT_TABLE_CONTACT_SENSOR_NAMES: tuple[str, ...] = (
 )
 
 
-def _fingertip_contact_sensor(body_name: str) -> ContactSensorCfg:
-    """Track force-only fingertip contact against Object then Table."""
 
-    return ContactSensorCfg(
-        prim_path=f"{{ENV_REGEX_NS}}/Robot/{body_name}",
-        update_period=0.0,
-        history_length=0,
-        debug_vis=False,
-        filter_prim_paths_expr=["{ENV_REGEX_NS}/Object", "{ENV_REGEX_NS}/Table"],
-        # The task state uses the filtered normal-force magnitude for grasp
-        # contacts and table-safety costs. Detailed point/friction/pose tracking
-        # remains off because neither signal needs a full contact wrench.
-        track_pose=False,
-        track_contact_points=False,
-        track_friction_forces=False,
-        max_contact_data_count_per_prim=1,
-    )
-
-
-def _hand_body_contact_sensor(body_name: str) -> ContactSensorCfg:
-    """Track force-only hand-body contact against Object then Table."""
-
-    return ContactSensorCfg(
-        prim_path=f"{{ENV_REGEX_NS}}/Robot/{body_name}",
-        update_period=0.0,
-        history_length=0,
-        debug_vis=False,
-        filter_prim_paths_expr=["{ENV_REGEX_NS}/Object", "{ENV_REGEX_NS}/Table"],
-        track_contact_points=False,
-        max_contact_data_count_per_prim=1,
-    )
-
-
-def object_table_contact_sensor() -> ContactSensorCfg:
-    """Measure Object normal force on the already instrumented Table body."""
-    return ContactSensorCfg(
-        prim_path="{ENV_REGEX_NS}/Table",
-        filter_prim_paths_expr=["{ENV_REGEX_NS}/Object"],
-        update_period=0.0,
-        history_length=0,
-        debug_vis=False,
-        track_pose=False,
-        track_contact_points=False,
-        track_friction_forces=False,
-        max_contact_data_count_per_prim=1,
-    )
-
-
-@configclass
-class LockedBodyPropertiesCfg(PhysxRigidBodyPropertiesCfg):
-    """PhysxRigidBodyAPI with its locked-axis bit masks (``physxRigidBody:lockedPosAxis`` / ``lockedRotAxis``,
-    x | y | z = 1 | 2 | 4), which Isaac Lab's rigid-body properties do not expose."""
-
-    _usd_applied_schema: ClassVar[str | None] = "PhysxRigidBodyAPI"
-    _usd_namespace: ClassVar[str | None] = "physxRigidBody"
-
-    locked_pos_axis: int | None = None
-    locked_rot_axis: int | None = None
-
-
-def _oak_cuboid(
-    size: tuple[float, float, float],
-    *,
-    locked: bool = False,
-) -> sim_utils.CuboidCfg:
-    """An oak box: a static collider, or with ``locked`` the scene's Table body - a dynamic rigid body with all three
-    translation and rotation axes locked, no gravity and no sleeping, with the contact report API for the hand / arm
-    sensors' Table filter and the Table/Object sensor.
-
-    The Table is not kinematic (11-24, logs/analysis/fr3_run_20261121/objtab_1124): PhysX GPU solves a dynamic body's
-    contacts with kinematic or static bodies right, but REPORTS every such contact's impulse about ceil(M / 16) times
-    when the dynamic body has M > 16 shape pairs with kinematic / static bodies in all (speculative pairs within the
-    contact offset included; counted over all those bodies, e.g. two kinematic table halves under one object) - the
-    force matrix, the net force and the raw contact data, filtered or not; a resting convex-decomposed object read 2 or
-    3 m g. Pairs of two dynamic bodies report right for every M, and with every axis locked the Table stays as immovable
-    as a kinematic body (the same slip onset and lift-off; resting objects no less still; the solve path differs, so
-    closed-loop trajectories are not bit-identical). Sleep threshold 0: the Table's islands never sleep, so their contact
-    reports never go stale."""
+def _oak_cuboid(size: tuple[float, float, float]) -> sim_utils.CuboidCfg:
+    """An oak box: a static collider (no rigid body). Its material's friction is the shape's own value; the contact
+    friction of a hand / object / table pair is the pair table's (written per contact, not per shape)."""
     return sim_utils.CuboidCfg(
         size=size,
-        rigid_props=(
-            LockedBodyPropertiesCfg(
-                kinematic_enabled=False,
-                disable_gravity=True,
-                locked_pos_axis=7,
-                locked_rot_axis=7,
-                sleep_threshold=0.0,
-                # The fewest solver iterations (the Table never moves): PhysX solves a scene with the largest count of
-                # its bodies, and the API's default 16 / 1 had doubled every TGS substep from the object's and the
-                # robot's 8 / 1 (and so changed the physics against the kinematic Table's).
-                solver_position_iteration_count=1,
-                solver_velocity_iteration_count=0,
-            )
-            if locked
-            else None
-        ),
-        collision_props=sim_utils.CollisionPropertiesCfg(),
-        activate_contact_sensors=locked,
-        # Keep one scene-global table material instead of cloning one material
-        # per component into every environment.  At 8192 environments, the
-        # latter would exhaust PhysX's 64K material limit.
-        physics_material_path="/World/PhysicsMaterials/OakTable",
-        physics_material=sim_utils.RigidBodyMaterialCfg(
-            static_friction=0.5,
-            dynamic_friction=0.5,
-            restitution=0.0,
-        ),
+        collision_props=[sim_utils.UsdPhysicsCollisionCfg(collision_enabled=True)],
+        physics_material=sim_utils.RigidBodyMaterialBaseCfg(static_friction=0.5, dynamic_friction=0.5,
+                                                            restitution=0.0),
         visual_material=sim_utils.MdlFileCfg(
             mdl_path=str(OAK_MATERIAL_MDL),
             project_uvw=True,
@@ -265,10 +167,8 @@ def _oak_cuboid(
 
 @configclass
 class TabletopSceneCfg(InteractiveSceneCfg):
-    """Floating hand, DexCube, workbench, contacts, and lighting."""
-
-    # Grasp opts in; Contact must still be able to establish a grasp on the table.
-    table_object_contact: ContactSensorCfg | None = None
+    """Floating hand, DexCube, workbench and lighting (the floating-hand stages; not ported to Newton: the floating
+    hand's USD is the PhysX asset)."""
 
     ground = AssetBaseCfg(
         prim_path="/World/GroundPlane",
@@ -276,10 +176,10 @@ class TabletopSceneCfg(InteractiveSceneCfg):
         init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, -0.78)),
     )
 
-    table = RigidObjectCfg(
+    table = AssetBaseCfg(
         prim_path="{ENV_REGEX_NS}/Table",
-        spawn=_oak_cuboid(size=(1.2, 0.9, 0.05), locked=True),
-        init_state=RigidObjectCfg.InitialStateCfg(
+        spawn=_oak_cuboid(size=(1.2, 0.9, 0.05)),
+        init_state=AssetBaseCfg.InitialStateCfg(
             pos=(0.0, 0.0, -0.025),
             rot=(0.0, 0.0, 0.7071068, 0.7071068),
         ),
@@ -307,10 +207,7 @@ class TabletopSceneCfg(InteractiveSceneCfg):
 
     robot: ArticulationCfg = FLOATING_SHARPA_CFG.replace(
         prim_path="{ENV_REGEX_NS}/Robot",
-        spawn=FLOATING_SHARPA_CFG.spawn.replace(
-            usd_path=str(FLOATING_SHARPA_RUBBER_USD_PATH),
-            activate_contact_sensors=True,
-        ),
+        spawn=FLOATING_SHARPA_CFG.spawn.replace(usd_path=str(FLOATING_SHARPA_RUBBER_USD_PATH)),
         # Reset open and centered above the cube. The saved closed grasp remains
         # reference data only and is not used to initialize the environment.
         init_state=FLOATING_SHARPA_CFG.init_state.replace(
@@ -320,73 +217,15 @@ class TabletopSceneCfg(InteractiveSceneCfg):
         ),
     )
 
+    # The single-object scene's DexCube; a dataset-object scene replaces the spawn with its objects' variants
+    # (env_cfg.configure_dataset_objects). Newton reads the USD's rigid body and mass properties.
     object: RigidObjectCfg = RigidObjectCfg(
         prim_path="{ENV_REGEX_NS}/Object",
-        spawn=sim_utils.UsdFileCfg(
-            usd_path=str(DEX_CUBE_USD),
-            scale=(1, 1, 1),
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(
-                solver_position_iteration_count=8,
-                solver_velocity_iteration_count=1,
-                max_angular_velocity=1000.0,
-                max_linear_velocity=1000.0,
-                max_depenetration_velocity=5.0,
-                disable_gravity=False,
-            ),
-        ),
+        spawn=sim_utils.UsdFileCfg(usd_path=str(DEX_CUBE_USD), scale=(1, 1, 1)),
         init_state=RigidObjectCfg.InitialStateCfg(
             pos=OBJECT_INITIAL_POSITION_M,
             rot=(0.0, 0.0, 0.0, 1.0),
         ),
-    )
-
-    thumb_object_contact = _fingertip_contact_sensor(
-        SHARPA_FINGERTIP_CONTACT_BODY_NAMES[0]
-    )
-    index_object_contact = _fingertip_contact_sensor(
-        SHARPA_FINGERTIP_CONTACT_BODY_NAMES[1]
-    )
-    middle_object_contact = _fingertip_contact_sensor(
-        SHARPA_FINGERTIP_CONTACT_BODY_NAMES[2]
-    )
-    ring_object_contact = _fingertip_contact_sensor(
-        SHARPA_FINGERTIP_CONTACT_BODY_NAMES[3]
-    )
-    pinky_object_contact = _fingertip_contact_sensor(
-        SHARPA_FINGERTIP_CONTACT_BODY_NAMES[4]
-    )
-
-    # One force sensor per hand shell body (HARD_HAND_OBJECT_CONTACT_SENSOR_NAMES; robots SHARPA_HARD_HAND_BODY_NAMES).
-    palm_object_contact = _hand_body_contact_sensor("right_hand_C_MC")
-    thumb_cmc_vl_object_contact = _hand_body_contact_sensor("right_thumb_CMC_VL")
-    thumb_mc_object_contact = _hand_body_contact_sensor("right_thumb_MC")
-    thumb_mcp_vl_object_contact = _hand_body_contact_sensor("right_thumb_MCP_VL")
-    thumb_pp_object_contact = _hand_body_contact_sensor("right_thumb_PP")
-    thumb_distal_object_contact = _hand_body_contact_sensor("right_thumb_DP")
-    index_mcp_vl_object_contact = _hand_body_contact_sensor("right_index_MCP_VL")
-    index_pp_object_contact = _hand_body_contact_sensor("right_index_PP")
-    index_mp_object_contact = _hand_body_contact_sensor("right_index_MP")
-    index_distal_object_contact = _hand_body_contact_sensor("right_index_DP")
-    middle_mcp_vl_object_contact = _hand_body_contact_sensor("right_middle_MCP_VL")
-    middle_pp_object_contact = _hand_body_contact_sensor("right_middle_PP")
-    middle_mp_object_contact = _hand_body_contact_sensor("right_middle_MP")
-    middle_distal_object_contact = _hand_body_contact_sensor("right_middle_DP")
-    ring_mcp_vl_object_contact = _hand_body_contact_sensor("right_ring_MCP_VL")
-    ring_pp_object_contact = _hand_body_contact_sensor("right_ring_PP")
-    ring_mp_object_contact = _hand_body_contact_sensor("right_ring_MP")
-    ring_distal_object_contact = _hand_body_contact_sensor("right_ring_DP")
-    pinky_mc_object_contact = _hand_body_contact_sensor("right_pinky_MC")
-    pinky_mcp_vl_object_contact = _hand_body_contact_sensor("right_pinky_MCP_VL")
-    pinky_pp_object_contact = _hand_body_contact_sensor("right_pinky_PP")
-    pinky_mp_object_contact = _hand_body_contact_sensor("right_pinky_MP")
-    pinky_distal_object_contact = _hand_body_contact_sensor("right_pinky_DP")
-
-    palm_table_contact = ContactSensorCfg(
-        prim_path=f"{{ENV_REGEX_NS}}/Robot/{SHARPA_PALM_BODY_NAME}",
-        update_period=0.0,
-        history_length=0,
-        debug_vis=False,
-        filter_prim_paths_expr=["{ENV_REGEX_NS}/Table"],
     )
 
     dome_light = AssetBaseCfg(
@@ -413,46 +252,28 @@ ARM_CONTACT_BODY_NAMES: tuple[str, ...] = ("fr3_link4", "fr3_link5", "fr3_link6"
 ARM_CONTACT_SENSOR_NAMES: tuple[str, ...] = tuple(f"{name}_contact" for name in ARM_CONTACT_BODY_NAMES)
 
 
-def _arm_body_contact_sensor(body_name: str) -> ContactSensorCfg:
-    """Force-only arm/bracket contact against Object then Table (the hand sensors' filter order)."""
-    return ContactSensorCfg(
-        prim_path=f"{{ENV_REGEX_NS}}/Robot/{body_name}",
-        update_period=0.0,
-        history_length=0,
-        debug_vis=False,
-        filter_prim_paths_expr=["{ENV_REGEX_NS}/Object", "{ENV_REGEX_NS}/Table"],
-        track_pose=False,
-        track_contact_points=False,
-        track_friction_forces=False,
-        max_contact_data_count_per_prim=0,
-    )
-
-
 def _box_center(bounds_x: tuple[float, float], bounds_y: tuple[float, float], top: float, thickness: float):
     return (0.5 * (bounds_x[0] + bounds_x[1]), 0.5 * (bounds_y[0] + bounds_y[1]), top - 0.5 * thickness)
 
 
 @configclass
 class ArmTabletopSceneCfg(TabletopSceneCfg):
-    """The FR3-mounted Sharpa hand at the box table: the same object, hand sensors and lighting; the floor at the box's
-    bottom; one extra force-only sensor per arm/bracket body that can reach the table."""
+    """The FR3-mounted Sharpa hand at the box table: the same object and lighting; the floor at the box's bottom."""
 
     ground = AssetBaseCfg(
         prim_path="/World/GroundPlane",
         spawn=sim_utils.GroundPlaneCfg(usd_path=str(GROUND_PLANE_USD)),
         init_state=AssetBaseCfg.InitialStateCfg(pos=(0.0, 0.0, -ARM_TABLE_THICKNESS_M)),
     )
-    # The box table's physics is _oak_cuboid's (the locked Table body, the scene-global OakTable physics material:
-    # friction 0.5, restitution 0); its look is plain (user 11-22, "资产还简单点" - "我觉得可以"): no oak MDL, the default display
-    # color like the pedestal below (and, like it, no UsdPreviewSurface material). Visual only.
-    table = RigidObjectCfg(
+    # The box table: a static collider (friction 0.5, restitution 0); its look is plain (user 11-22, "资产还简单点" -
+    # "我觉得可以"): no oak MDL, the default display color like the pedestal below.
+    table = AssetBaseCfg(
         prim_path="{ENV_REGEX_NS}/Table",
         spawn=_oak_cuboid(
             size=(ARM_TABLE_X_BOUNDS_M[1] - ARM_TABLE_X_BOUNDS_M[0], ARM_TABLE_Y_BOUNDS_M[1] - ARM_TABLE_Y_BOUNDS_M[0],
                   ARM_TABLE_THICKNESS_M),
-            locked=True,
         ).replace(visual_material=None),
-        init_state=RigidObjectCfg.InitialStateCfg(
+        init_state=AssetBaseCfg.InitialStateCfg(
             pos=_box_center(ARM_TABLE_X_BOUNDS_M, ARM_TABLE_Y_BOUNDS_M, 0.0, ARM_TABLE_THICKNESS_M),
             rot=(0.0, 0.0, 0.0, 1.0),
         ),
@@ -469,9 +290,6 @@ class ArmTabletopSceneCfg(TabletopSceneCfg):
             size=(ARM_PEDESTAL_X_BOUNDS_M[1] - ARM_PEDESTAL_X_BOUNDS_M[0], 2.0 * ARM_PEDESTAL_HALF_WIDTH_M,
                   ARM_TABLE_THICKNESS_M),
             collision_props=None,
-            # No material: a UsdPreviewSurface material queries USD's shader registry (Sdr) at the spawn, and that
-            # first query hung one or two of four ranks in three of four 8192-environment launches (11-20, a TBB worker
-            # spinning in CreateShaderPrimFromSdrCommand). The pedestal renders in the default display color.
             visual_material=None,
         ),
         init_state=AssetBaseCfg.InitialStateCfg(
@@ -479,17 +297,11 @@ class ArmTabletopSceneCfg(TabletopSceneCfg):
                             ARM_TABLE_THICKNESS_M),
         ),
     )
-    robot: ArticulationCfg = FR3_SHARPA_CFG.replace(
-        prim_path="{ENV_REGEX_NS}/Robot",
-        spawn=FR3_SHARPA_CFG.spawn.replace(activate_contact_sensors=True),
-    )
-    fr3_link4_contact = _arm_body_contact_sensor(ARM_CONTACT_BODY_NAMES[0])
-    fr3_link5_contact = _arm_body_contact_sensor(ARM_CONTACT_BODY_NAMES[1])
-    fr3_link6_contact = _arm_body_contact_sensor(ARM_CONTACT_BODY_NAMES[2])
-    fr3_link7_contact = _arm_body_contact_sensor(ARM_CONTACT_BODY_NAMES[3])
-    sharpa_bracket_contact = _arm_body_contact_sensor(ARM_CONTACT_BODY_NAMES[4])
+    robot: ArticulationCfg = FR3_SHARPA_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
 
 
 __all__ = ['ARM_CONTACT_BODY_NAMES', 'ARM_CONTACT_SENSOR_NAMES', 'ARM_TABLE_THICKNESS_M', 'ARM_TABLE_X_BOUNDS_M',
-           'ARM_TABLE_Y_BOUNDS_M', 'ArmTabletopSceneCfg', 'FINGERTIP_CONTACT_SENSOR_NAMES', 'GRASP_HAND_QPOS', 'GRASP_PALM_POSITION_OBJECT_M', 'GRASP_PALM_QUATERNION_OBJECT_XYZW', 'HAND_OBJECT_TABLE_CONTACT_SENSOR_NAMES', 'HARD_HAND_OBJECT_CONTACT_SENSOR_NAMES', 'INITIAL_HAND_ROOT_POSITION_M', 'INITIAL_HAND_ROOT_QUATERNION_XYZW', 'OBJECT_INITIAL_POSITION_M', 'STAGE2_GRASP_HAND_QPOS', 'TabletopSceneCfg']
-
+           'ARM_TABLE_Y_BOUNDS_M', 'ArmTabletopSceneCfg', 'FINGERTIP_CONTACT_SENSOR_NAMES', 'GRASP_HAND_QPOS',
+           'GRASP_PALM_POSITION_OBJECT_M', 'GRASP_PALM_QUATERNION_OBJECT_XYZW', 'HAND_OBJECT_TABLE_CONTACT_SENSOR_NAMES',
+           'HARD_HAND_OBJECT_CONTACT_SENSOR_NAMES', 'INITIAL_HAND_ROOT_POSITION_M', 'INITIAL_HAND_ROOT_QUATERNION_XYZW',
+           'OBJECT_INITIAL_POSITION_M', 'STAGE2_GRASP_HAND_QPOS', 'TabletopSceneCfg']

@@ -5,8 +5,8 @@ import math
 import os
 import torch
 from isaaclab.utils.configclass import configclass
+from manipulation.controllers.projected_joint_force import projected_joint_forces
 from manipulation.robots import SHARPA_PALM_BODY_NAME
-from manipulation.tasks.functional_grasping.core.rl.smoothness_lanes import training_lanes
 from manipulation.tasks.functional_grasping.core.sensing.possession import POSSESSION_FINGER_NAMES
 from manipulation.tasks.functional_grasping.core.sensing.pose_metrics import pose_qualified_lift_quality
 from manipulation.tasks.functional_grasping.core.mdp.potential import AbsolutePotentialCredit
@@ -343,13 +343,9 @@ class PoseSearchTaskState(TaskStateTracker):
         if self._fixed_search_stop_effort is None:
             self._fixed_search_stop_effort = select_joints(joint_effort_limits(robot, explicit_only=True), hand,
                                                           "_joint_ids")
-        forces = robot.root_view.get_dof_projected_joint_forces()
-        if not isinstance(forces, torch.Tensor):
-            import warp as wp
-
-            forces = wp.to_torch(forces)
+        forces = projected_joint_forces(robot)
         self.search_state.sample_stop_support(
-            projected=select_joints(forces.reshape(self._env.num_envs, -1), hand, "_joint_ids"),
+            projected=select_joints(forces, hand, "_joint_ids"),
             applied=select_joints(robot.data.applied_torque.torch, hand, "_joint_ids"),
             joint_pos=select_joints(robot.data.joint_pos.torch, hand, "_joint_ids"),
             limits=select_joints(robot.data.joint_pos_limits.torch, hand, "_joint_ids"),
@@ -413,12 +409,7 @@ class PoseSearchTaskState(TaskStateTracker):
         hand = self._env.action_manager.get_term("hand")
         # The hand joints' largest load relative to their effort limits (the hand_joint_load cost's measure) and the
         # hand's accepted normal force on the object (qualified fingers and the palm) at the success.
-        joint_forces = hand._asset.root_view.get_dof_projected_joint_forces()
-        if not isinstance(joint_forces, torch.Tensor):
-            import warp as wp
-
-            joint_forces = wp.to_torch(joint_forces)
-        joint_forces = joint_forces.reshape(self._env.num_envs, -1).to(body_pose.dtype)
+        joint_forces = projected_joint_forces(hand._asset).to(body_pose.dtype)
         joint_load = (select_joints(joint_forces, hand, "_joint_ids")
                       / select_joints(joint_effort_limits(hand._asset), hand, "_joint_ids")).abs().amax(dim=-1)
         normal_force = place.finger_forces_n.sum(dim=-1) + place.palm_object_force_n
@@ -448,8 +439,7 @@ class PoseSearchTaskState(TaskStateTracker):
         if self.episode_noise is not None:
             # Provenance only: the noise scale the endpoint's episode acted with.
             state["noise_scale"] = self.episode_noise.scales
-        # The smoothness lanes' (core/rl/smoothness_lanes.py) successes are not harvested.
-        place.record_endpoints(success & training_lanes(self._env), slots, state)
+        place.record_endpoints(success, slots, state)
         return kappa
 
     def _update_place_closure(self) -> None:

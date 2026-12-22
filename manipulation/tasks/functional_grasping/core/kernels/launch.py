@@ -85,4 +85,24 @@ class CachedLaunch:
         launch.launch(self._current_stream())
 
 
-__all__ = ["CachedLaunch"]
+class KernelLaunch:
+    """``launch(dim, args)`` on the tensors' device: a CachedLaunch on CUDA, ``wp.launch`` (converting every argument)
+    on the CPU - for code that also runs on CPU tensors (the test fakes)."""
+
+    def __init__(self, kernel, device: torch.device | str) -> None:
+        self.kernel, self.device = kernel, torch.device(device)
+        self._cached = CachedLaunch(kernel, self.device) if self.device.type == "cuda" else None
+        self._array_dtypes = [arg.type.dtype if is_array(arg.type) else None for arg in kernel.adj.args]
+
+    def __call__(self, dim: int | tuple[int, ...], args: Sequence) -> None:
+        if self._cached is not None:
+            self._cached(dim, args)
+            return
+        if (dim if isinstance(dim, int) else min(dim)) <= 0:
+            return
+        inputs = [value if dtype is None else wp.from_torch(value, dtype=dtype, requires_grad=False)
+                  for value, dtype in zip(args, self._array_dtypes)]
+        wp.launch(self.kernel, dim=dim, inputs=inputs, device=str(self.device))
+
+
+__all__ = ["CachedLaunch", "KernelLaunch"]

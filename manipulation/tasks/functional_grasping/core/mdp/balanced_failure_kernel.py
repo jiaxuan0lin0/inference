@@ -1,10 +1,10 @@
 """The balanced failure tail's per-step ladder bookkeeping as one Warp kernel (core/mdp/balanced_failure.py).
 
 Per environment and control step (after the termination terms; the ladder's end-of-step snapshot ``tracker.ladder`` is
-this step's): the first step of the episode with a paid row is latched; an ending episode of a SAPG block's training
-lane (``block`` >= 0; the smoothness lanes carry -1) that failed adds its tail and its latched rate to its own
-environment's row (no atomics: summed per block once per update); one of a native hover start adds 1 to the columns of
-its block's start-update cohort (TailColumns: the layout's K rows). The cohort counts are integers in float32: exact
+this step's): the first step of the episode with a paid row is latched; an ending episode (``done``; every environment
+is a training lane of its SAPG ``block``) that failed adds its tail and its latched rate to its own environment's row
+(no atomics: summed per block once per update); one of a native hover start adds 1 to the columns of its block's
+start-update cohort (TailColumns: the layout's K rows). The cohort counts are integers in float32: exact
 and order-free under atomic adds up to 2^24 per entry.
 """
 
@@ -80,7 +80,7 @@ def _ladder_tail_counts(
     earned = paid[n] > wp.int64(0)
     if earned and first_paid[n] < wp.int64(0):
         first_paid[n] = elapsed[n]
-    if not done[n] or block[n] < wp.int64(0):
+    if not done[n]:
         return
     if failure[n]:
         failures[n, 0] = failures[n, 0] - tail[n]
@@ -127,7 +127,7 @@ def _ladder_tail_counts(
 class LadderTailCounts:
     """The kernel over every environment (CachedLaunch on CUDA, ``wp.launch`` on CPU) for a layout of ``rows`` = K rows
     with the final-hold row ``final_hold_row`` (1-based): ``cohorts`` is (cohort slots, blocks, TailColumns.count),
-    ``block`` every environment's statistics block (-1 outside every block)."""
+    ``block`` every environment's SAPG block."""
 
     def __init__(self, device: torch.device | str, step_dt: float, rows: int, final_hold_row: int) -> None:
         self.device = torch.device(device)

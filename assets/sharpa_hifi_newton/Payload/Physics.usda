@@ -1,0 +1,1729 @@
+#usda 1.0
+(
+    "converted from sharpa-urdf-usd-xml@8007f8aba499 wave_01/sharpa_wave_high_fidelity/right_sharpa_wave_high_fidelity/right_sharpa_wave_MITmode.xml"
+    customLayerData = {
+        string creator = "MuJoCo USD Converter v0.11.0"
+    }
+    defaultPrim = "right_sharpa_wave_high_res_MITmode"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "right_sharpa_wave_high_res_MITmode"
+{
+    def Scope "Physics"
+    {
+        def Material "PhysicsMaterial" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "NewtonMaterialAPI"]
+        )
+        {
+            float newton:contactDamping = 100
+            float newton:contactStiffness = 2500
+            float newton:rollingFriction = 0.0001
+            float newton:torsionalFriction = 0.005
+            float physics:dynamicFriction = 0.6
+            float physics:staticFriction = 0.6
+        }
+
+        def Material "PhysicsMaterial_1" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "NewtonMaterialAPI"]
+        )
+        {
+            float newton:contactDamping = 100
+            float newton:contactStiffness = 2500
+            float newton:rollingFriction = 0.0001
+            float newton:torsionalFriction = 0.005
+            float physics:dynamicFriction = 0.1
+            float physics:staticFriction = 0.1
+        }
+
+        def Material "PhysicsMaterial_2" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "NewtonMaterialAPI"]
+        )
+        {
+            float newton:contactDamping = 33.333332
+            float newton:contactStiffness = 342.93552
+            float newton:rollingFriction = 0.0001
+            float newton:torsionalFriction = 0.005
+            float physics:dynamicFriction = 0.8
+            float physics:staticFriction = 0.8
+        }
+
+        def Material "PhysicsMaterial_3" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "NewtonMaterialAPI"]
+        )
+        {
+            float newton:contactDamping = 33.333332
+            float newton:contactStiffness = 342.93552
+            float newton:rollingFriction = 0.0001
+            float newton:torsionalFriction = 0.005
+            float physics:dynamicFriction = 0.8
+            float physics:staticFriction = 0.8
+        }
+
+        def Material "PhysicsMaterial_4" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "NewtonMaterialAPI"]
+        )
+        {
+            float newton:contactDamping = 33.333332
+            float newton:contactStiffness = 342.93552
+            float newton:rollingFriction = 0.0001
+            float newton:torsionalFriction = 0.005
+            float physics:dynamicFriction = 0.8
+            float physics:staticFriction = 0.8
+        }
+
+        def Material "PhysicsMaterial_5" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "NewtonMaterialAPI"]
+        )
+        {
+            float newton:contactDamping = 33.333332
+            float newton:contactStiffness = 342.93552
+            float newton:rollingFriction = 0.0001
+            float newton:torsionalFriction = 0.005
+            float physics:dynamicFriction = 0.8
+            float physics:staticFriction = 0.8
+        }
+
+        def Material "PhysicsMaterial_6" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "NewtonMaterialAPI"]
+        )
+        {
+            float newton:contactDamping = 33.333332
+            float newton:contactStiffness = 342.93552
+            float newton:rollingFriction = 0.0001
+            float newton:torsionalFriction = 0.005
+            float physics:dynamicFriction = 0.8
+            float physics:staticFriction = 0.8
+        }
+
+        def MjcActuator "right_thumb_CMC_FE_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -13.562998815, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [13.562998815, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_CMC_FE>
+        }
+
+        def MjcActuator "right_thumb_CMC_AA_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -13.375985367, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [13.375985367, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_CMC_AA>
+        }
+
+        def MjcActuator "right_thumb_MCP_FE_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -23.491730805, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [23.491730805, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_MCP_FE>
+        }
+
+        def MjcActuator "right_thumb_MCP_AA_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -23.641741632, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [23.641741632, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP/right_thumb_MCP_AA>
+        }
+
+        def MjcActuator "right_thumb_IP_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -1.6231195662, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [1.6231195662, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP/right_thumb_DP/right_thumb_IP>
+        }
+
+        def MjcActuator "right_index_MCP_FE_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -4.0172957802, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [4.0172957802, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_MCP_FE>
+        }
+
+        def MjcActuator "right_index_MCP_AA_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -5.368395744, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [5.368395744, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MCP_AA>
+        }
+
+        def MjcActuator "right_index_PIP_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -1.6231195662, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [1.6231195662, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MP/right_index_PIP>
+        }
+
+        def MjcActuator "right_index_DIP_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -0.6200457066, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [0.6200457066, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MP/right_index_DP/right_index_DIP>
+        }
+
+        def MjcActuator "right_middle_MCP_FE_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -4.0172957802, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [4.0172957802, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_MCP_FE>
+        }
+
+        def MjcActuator "right_middle_MCP_AA_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -5.368395744, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [5.368395744, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MCP_AA>
+        }
+
+        def MjcActuator "right_middle_PIP_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -1.6231195662, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [1.6231195662, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MP/right_middle_PIP>
+        }
+
+        def MjcActuator "right_middle_DIP_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -0.6200457066, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [0.6200457066, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MP/right_middle_DP/right_middle_DIP>
+        }
+
+        def MjcActuator "right_ring_MCP_FE_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -4.0172957802, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [4.0172957802, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_MCP_FE>
+        }
+
+        def MjcActuator "right_ring_MCP_AA_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -5.368395744, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [5.368395744, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MCP_AA>
+        }
+
+        def MjcActuator "right_ring_PIP_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -1.6231195662, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [1.6231195662, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MP/right_ring_PIP>
+        }
+
+        def MjcActuator "right_ring_DIP_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -0.6200457066, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [0.6200457066, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MP/right_ring_DP/right_ring_DIP>
+        }
+
+        def MjcActuator "right_pinky_CMC_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -1.7501289126, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [1.7501289126, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_CMC>
+        }
+
+        def MjcActuator "right_pinky_MCP_FE_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -4.0172957802, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [4.0172957802, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_MCP_FE>
+        }
+
+        def MjcActuator "right_pinky_MCP_AA_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -5.368395744, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [5.368395744, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MCP_AA>
+        }
+
+        def MjcActuator "right_pinky_PIP_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -1.6231195662, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [1.6231195662, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MP/right_pinky_PIP>
+        }
+
+        def MjcActuator "right_pinky_DIP_ctrl"
+        {
+            uniform double[] mjc:biasPrm = [0, -0.6200457066, 0.9, 0, 0, 0, 0, 0, 0, 0]
+            uniform token mjc:biasType = "affine"
+            uniform double[] mjc:gainPrm = [0.6200457066, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            uniform double mjc:inheritRange = 1
+            rel mjc:target = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MP/right_pinky_DP/right_pinky_DIP>
+        }
+    }
+
+    def "Geometry"
+    {
+        def "right_hand_C_MC" (
+            prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsArticulationRootAPI", "NewtonArticulationRootAPI", "PhysicsFilteredPairsAPI"]
+        )
+        {
+            uniform bool newton:jointsAddMobility = 1
+            point3f physics:centerOfMass = (-0.00216, 0.00536, 0.04011)
+            float3 physics:diagonalInertia = (0.000814964, 0.000674257, 0.00027314)
+            prepend rel physics:filteredPairs = [
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL>,
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC>,
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC>,
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL>,
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP>,
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL>,
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP>,
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL>,
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP>,
+                </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC>,
+            ]
+            float physics:mass = 0.6506
+            quatf physics:principalAxes = (0.71383184, -0.06593639, 0.07572389, 0.6930818)
+
+            over "piece_000_right_hand_C_MC_gray_002_shell_000" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                uniform int mjc:condim = 4
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_001_right_hand_C_MC_gray_002_shell_001" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                uniform int mjc:condim = 4
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_002_right_hand_C_MC_gray_002_shell_002" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                uniform int mjc:condim = 4
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_003_right_hand_C_MC_gray_002_shell_003" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                uniform int mjc:condim = 4
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_004_right_hand_C_MC_gray_002_shell_004" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                uniform int mjc:condim = 4
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_005_right_hand_C_MC_gray_002_shell_005" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                uniform int mjc:condim = 4
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_006_right_hand_C_MC_remaining_body_000" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_007_right_hand_C_MC_remaining_body_001" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_008_right_hand_C_MC_remaining_body_002" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_009_right_hand_C_MC_remaining_body_003" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_010_right_hand_C_MC_remaining_body_004" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_011_right_hand_C_MC_remaining_body_007" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_012_right_hand_C_MC_remaining_body_011" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_013_right_hand_C_MC_remaining_body_012" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_014_right_hand_C_MC_remaining_body_016" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_015_right_hand_C_MC_remaining_body_017" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_016_right_hand_C_MC_remaining_body_018" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_017_right_hand_C_MC_remaining_body_019" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            over "piece_018_right_hand_C_MC_remaining_body_020" (
+                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+            )
+            {
+                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                uniform int mjc:group = 3
+                uniform token mjc:inertia = "legacy"
+                uniform double[] mjc:solref = [0.02, 1]
+                float newton:contactGap = 0
+                uniform token physics:approximation = "convexHull"
+                float physics:density = 0
+            }
+
+            def PhysicsFixedJoint "PhysicsFixedJoint"
+            {
+                rel physics:body0 = </right_sharpa_wave_high_res_MITmode>
+                rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC>
+                point3f physics:localPos0 = (0, 0, 0)
+                point3f physics:localPos1 = (0, 0, 0)
+                quatf physics:localRot0 = (1, 0, 0, 0)
+                quatf physics:localRot1 = (1, 0, 0, 0)
+            }
+
+            def "right_thumb_CMC_VL" (
+                prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+            )
+            {
+                point3f physics:centerOfMass = (-0.00065, 0.0002, 0)
+                float3 physics:diagonalInertia = (2.6e-7, 2.12661e-7, 1.34339e-7)
+                float physics:mass = 0.0025
+                quatf physics:principalAxes = (0.43475395, 0.5576639, -0.43475395, 0.5576639)
+
+                over "piece_045_right_thumb_CMC_VL_hull_000" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                    uniform int mjc:group = 3
+                    uniform token mjc:inertia = "legacy"
+                    uniform double[] mjc:solref = [0.02, 1]
+                    float newton:contactGap = 0
+                    uniform token physics:approximation = "convexHull"
+                    float physics:density = 0
+                }
+
+                def PhysicsRevoluteJoint "right_thumb_CMC_FE" (
+                    prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                )
+                {
+                    float newton:armature = 0.0032
+                    float newton:damping = 7.330383e-7
+                    float newton:friction = 0.132
+                    uniform token physics:axis = "Z"
+                    rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC>
+                    rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL>
+                    point3f physics:localPos0 = (0.01, 0.026, 0.0214)
+                    point3f physics:localPos1 = (0, 0, 0)
+                    quatf physics:localRot0 = (-0.000002597341, 0.7071053, 0.70710826, -0.000002597351)
+                    quatf physics:localRot1 = (1, 0, 0, 0)
+                    float physics:lowerLimit = -9.998114
+                    float physics:upperLimit = 110.00217
+                }
+
+                def "right_thumb_MC" (
+                    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                )
+                {
+                    point3f physics:centerOfMass = (0.03643, -0.01024, 0.00517)
+                    float3 physics:diagonalInertia = (0.0000469153, 0.0000429066, 0.0000192101)
+                    prepend rel physics:filteredPairs = [
+                        </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL>,
+                        </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP>,
+                    ]
+                    float physics:mass = 0.13587
+                    quatf physics:principalAxes = (-0.15125906, 0.6969433, -0.15446205, 0.6837633)
+
+                    over "piece_047_right_thumb_MC_hull_000" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                        uniform int mjc:condim = 4
+                        uniform int mjc:group = 3
+                        uniform token mjc:inertia = "legacy"
+                        uniform double[] mjc:solref = [0.02, 1]
+                        float newton:contactGap = 0
+                        uniform token physics:approximation = "convexHull"
+                        float physics:density = 0
+                    }
+
+                    def PhysicsRevoluteJoint "right_thumb_CMC_AA" (
+                        prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                    )
+                    {
+                        float newton:armature = 0.0032
+                        float newton:damping = 7.330383e-7
+                        float newton:friction = 0.132
+                        uniform token physics:axis = "Z"
+                        rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL>
+                        rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC>
+                        point3f physics:localPos0 = (-3.469447e-18, -0.005, 3.469447e-18)
+                        point3f physics:localPos1 = (0, 0, 0)
+                        quatf physics:localRot0 = (0.65328026, -0.6532822, 0.2705981, 0.2705991)
+                        quatf physics:localRot1 = (1, 0, 0, 0)
+                        float physics:lowerLimit = -20.001957
+                        float physics:upperLimit = 20.001957
+                    }
+
+                    def "right_thumb_MCP_VL" (
+                        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                    )
+                    {
+                        point3f physics:centerOfMass = (-1.29e-9, -1.1e-10, 0)
+                        float3 physics:diagonalInertia = (2.6e-7, 2.12661e-7, 1.34339e-7)
+                        prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP>
+                        float physics:mass = 0.0025
+                        quatf physics:principalAxes = (0.5151628, 0.4843628, -0.5151628, 0.4843628)
+
+                        over "piece_048_right_thumb_MCP_VL_hull_000" (
+                            prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                            uniform int mjc:group = 3
+                            uniform token mjc:inertia = "legacy"
+                            uniform double[] mjc:solref = [0.02, 1]
+                            float newton:contactGap = 0
+                            uniform token physics:approximation = "convexHull"
+                            float physics:density = 0
+                        }
+
+                        def PhysicsRevoluteJoint "right_thumb_MCP_FE" (
+                            prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                        )
+                        {
+                            float newton:armature = 0.00265
+                            float newton:damping = 4.1538837e-7
+                            float newton:friction = 0.07456
+                            uniform token physics:axis = "Z"
+                            rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC>
+                            rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL>
+                            point3f physics:localPos0 = (0.065, -0.006, 0.010392)
+                            point3f physics:localPos1 = (0, 0, 0)
+                            quatf physics:localRot0 = (0.9659256, 0.25882, 1.6653345e-16, 5.551115e-17)
+                            quatf physics:localRot1 = (1, 0, 0, 0)
+                            float physics:lowerLimit = -30.00007
+                            float physics:upperLimit = 80.0021
+                        }
+
+                        def "right_thumb_PP" (
+                            prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                        )
+                        {
+                            point3f physics:centerOfMass = (0.021256, -0.00095, -0.00092)
+                            float3 physics:diagonalInertia = (0.00000608344, 0.00000591207, 0.00000122148)
+                            prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP/right_thumb_DP>
+                            float physics:mass = 0.03078
+                            quatf physics:principalAxes = (0.44357973, 0.5116127, 0.48363072, 0.55460864)
+
+                            over "piece_049_right_thumb_PP_hull_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.02, 1]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            over "piece_050_right_thumb_PP_hull_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                                uniform int mjc:condim = 4
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.02, 1]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            def PhysicsRevoluteJoint "right_thumb_MCP_AA" (
+                                prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                            )
+                            {
+                                float newton:armature = 0.00265
+                                float newton:damping = 4.1538837e-7
+                                float newton:friction = 0.07456
+                                uniform token physics:axis = "Z"
+                                rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL>
+                                rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP>
+                                point3f physics:localPos0 = (1.3877788e-17, -2.1684043e-19, -3.469447e-18)
+                                point3f physics:localPos1 = (0, 0, 0)
+                                quatf physics:localRot0 = (0.7071053, -0.70710826, 5.551115e-17, -1.110223e-16)
+                                quatf physics:localRot1 = (1, 0, 0, 0)
+                                float physics:lowerLimit = -20.001957
+                                float physics:upperLimit = 20.001957
+                            }
+
+                            def "right_thumb_DP" (
+                                prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+                            )
+                            {
+                                point3f physics:centerOfMass = (0.00821817, -0.00177722, -0.000997218)
+                                float3 physics:diagonalInertia = (0.0000010905, 0.00000104136, 2.95182e-7)
+                                float physics:mass = 0.007981
+                                quatf physics:principalAxes = (-0.25598508, 0.71384823, -0.18744107, 0.6243062)
+
+                                over "piece_046_right_thumb_DP_hull_000" (
+                                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                                )
+                                {
+                                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                                    uniform int mjc:condim = 4
+                                    uniform int mjc:group = 3
+                                    uniform token mjc:inertia = "legacy"
+                                    uniform double[] mjc:solref = [0.02, 1]
+                                    float newton:contactGap = 0
+                                    uniform token physics:approximation = "convexHull"
+                                    float physics:density = 0
+                                }
+
+                                over "piece_054_right_thumb_elastomer_elastomer_000" (
+                                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                                )
+                                {
+                                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_2>
+                                    uniform int mjc:condim = 4
+                                    uniform int mjc:group = 3
+                                    uniform token mjc:inertia = "legacy"
+                                    uniform double[] mjc:solref = [0.06, 0.9]
+                                    float newton:contactGap = 0
+                                    uniform token physics:approximation = "convexHull"
+                                    float physics:density = 0
+                                }
+
+                                def PhysicsRevoluteJoint "right_thumb_IP" (
+                                    prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                                )
+                                {
+                                    float newton:armature = 0.0006
+                                    float newton:damping = 7.086037e-8
+                                    float newton:friction = 0.01276
+                                    uniform token physics:axis = "Z"
+                                    rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP>
+                                    rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_thumb_CMC_VL/right_thumb_MC/right_thumb_MCP_VL/right_thumb_PP/right_thumb_DP>
+                                    point3f physics:localPos0 = (0.039, 1.3877788e-17, -1.6263033e-19)
+                                    point3f physics:localPos1 = (0, 0, 0)
+                                    quatf physics:localRot0 = (0.7071053, 0.70710826, -5.551115e-17, 1.110223e-16)
+                                    quatf physics:localRot1 = (1, 0, 0, 0)
+                                    float physics:lowerLimit = 0
+                                    float physics:upperLimit = 99.99832
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            def "right_index_MCP_VL" (
+                prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+            )
+            {
+                point3f physics:centerOfMass = (-0.0092, 0.0013, 0)
+                float3 physics:diagonalInertia = (2.23e-7, 1.77435e-7, 1.09965e-7)
+                prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP>
+                float physics:mass = 0.00221
+                quatf physics:principalAxes = (0.5196862, 0.47950622, -0.5196862, 0.47950622)
+
+                over "piece_020_right_index_MCP_VL_hull_000" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                    uniform int mjc:group = 3
+                    uniform token mjc:inertia = "legacy"
+                    uniform double[] mjc:solref = [0.02, 1]
+                    float newton:contactGap = 0
+                    uniform token physics:approximation = "convexHull"
+                    float physics:density = 0
+                }
+
+                def PhysicsRevoluteJoint "right_index_MCP_FE" (
+                    prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                )
+                {
+                    float newton:armature = 0.00265
+                    float newton:damping = 4.1538837e-7
+                    float newton:friction = 0.07456
+                    uniform token physics:axis = "Z"
+                    rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC>
+                    rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL>
+                    point3f physics:localPos0 = (0.001, 0.0303, 0.0959)
+                    point3f physics:localPos1 = (0, 0, 0)
+                    quatf physics:localRot0 = (-0.499998, 0.500002, 0.5, 0.5)
+                    quatf physics:localRot1 = (1, 0, 0, 0)
+                    float physics:lowerLimit = -10
+                    float physics:upperLimit = 90.00021
+                }
+
+                def "right_index_PP" (
+                    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                )
+                {
+                    point3f physics:centerOfMass = (0.027, 0.00055, 0.00068)
+                    float3 physics:diagonalInertia = (0.0000114061, 0.0000110467, 0.00000215425)
+                    prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MP>
+                    float physics:mass = 0.04741
+                    quatf physics:principalAxes = (0.5125649, 0.5048129, 0.50271887, 0.47928587)
+
+                    over "piece_023_right_index_PP_hull_000" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                        uniform int mjc:group = 3
+                        uniform token mjc:inertia = "legacy"
+                        uniform double[] mjc:solref = [0.02, 1]
+                        float newton:contactGap = 0
+                        uniform token physics:approximation = "convexHull"
+                        float physics:density = 0
+                    }
+
+                    over "piece_024_right_index_PP_hull_000" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                        uniform int mjc:condim = 4
+                        uniform int mjc:group = 3
+                        uniform token mjc:inertia = "legacy"
+                        uniform double[] mjc:solref = [0.02, 1]
+                        float newton:contactGap = 0
+                        uniform token physics:approximation = "convexHull"
+                        float physics:density = 0
+                    }
+
+                    def PhysicsRevoluteJoint "right_index_MCP_AA" (
+                        prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                    )
+                    {
+                        float newton:armature = 0.00265
+                        float newton:damping = 4.1538837e-7
+                        float newton:friction = 0.07456
+                        uniform token physics:axis = "Z"
+                        rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL>
+                        rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP>
+                        point3f physics:localPos0 = (0, 0, 3.469447e-18)
+                        point3f physics:localPos1 = (0, 0, 0)
+                        quatf physics:localRot0 = (0.7071053, -0.70710826, 9.6139934e-17, 5.551115e-17)
+                        quatf physics:localRot1 = (1, 0, 0, 0)
+                        float physics:lowerLimit = -20.001957
+                        float physics:upperLimit = 20.001957
+                    }
+
+                    def "right_index_MP" (
+                        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                    )
+                    {
+                        point3f physics:centerOfMass = (0.01212, -0.00116, 0.00058)
+                        float3 physics:diagonalInertia = (0.00000200683, 0.0000019229, 5.68878e-7)
+                        prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MP/right_index_DP>
+                        float physics:mass = 0.01824
+                        quatf physics:principalAxes = (-0.026640795, 0.73255783, -0.018927297, 0.67991984)
+
+                        over "piece_021_right_index_MP_hull_000" (
+                            prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                            uniform int mjc:group = 3
+                            uniform token mjc:inertia = "legacy"
+                            uniform double[] mjc:solref = [0.02, 1]
+                            float newton:contactGap = 0
+                            uniform token physics:approximation = "convexHull"
+                            float physics:density = 0
+                        }
+
+                        over "piece_022_right_index_MP_hull_000" (
+                            prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                            uniform int mjc:condim = 4
+                            uniform int mjc:group = 3
+                            uniform token mjc:inertia = "legacy"
+                            uniform double[] mjc:solref = [0.02, 1]
+                            float newton:contactGap = 0
+                            uniform token physics:approximation = "convexHull"
+                            float physics:density = 0
+                        }
+
+                        def PhysicsRevoluteJoint "right_index_PIP" (
+                            prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                        )
+                        {
+                            float newton:armature = 0.0006
+                            float newton:damping = 7.086037e-8
+                            float newton:friction = 0.01276
+                            uniform token physics:axis = "Z"
+                            rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP>
+                            rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MP>
+                            point3f physics:localPos0 = (0.047, 3.469447e-18, 0)
+                            point3f physics:localPos1 = (0, 0, 0)
+                            quatf physics:localRot0 = (0.7071053, 0.70710826, 7.039267e-17, 5.551115e-17)
+                            quatf physics:localRot1 = (1, 0, 0, 0)
+                            float physics:lowerLimit = 0
+                            float physics:upperLimit = 99.99832
+                        }
+
+                        def "right_index_DP" (
+                            prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+                        )
+                        {
+                            point3f physics:centerOfMass = (0.0124885, -0.00257289, -0.000107611)
+                            float3 physics:diagonalInertia = (3.15336e-7, 3.09757e-7, 1.34861e-7)
+                            float physics:mass = 0.004651
+                            quatf physics:principalAxes = (-0.049291607, 0.7166281, -0.058364306, 0.69325906)
+
+                            over "piece_019_right_index_DP_hull_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                                uniform int mjc:condim = 4
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.02, 1]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            over "piece_055_right_index_elastomer_elastomer_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_3>
+                                uniform int mjc:condim = 4
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.06, 0.9]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            def PhysicsRevoluteJoint "right_index_DIP" (
+                                prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                            )
+                            {
+                                float newton:armature = 0.00042
+                                float newton:damping = 2.1118485e-8
+                                float newton:friction = 0.00378738
+                                uniform token physics:axis = "Z"
+                                rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MP>
+                                rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_index_MCP_VL/right_index_PP/right_index_MP/right_index_DP>
+                                point3f physics:localPos0 = (0.0315, 2.1684043e-19, -3.469447e-18)
+                                point3f physics:localPos1 = (0, 0, 0)
+                                quatf physics:localRot0 = (1, 0, 0, 0)
+                                quatf physics:localRot1 = (1, 0, 0, 0)
+                                float physics:lowerLimit = 0
+                                float physics:upperLimit = 80.0021
+                            }
+                        }
+                    }
+                }
+            }
+
+            def "right_middle_MCP_VL" (
+                prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+            )
+            {
+                point3f physics:centerOfMass = (-0.0092, 0.0013, 0)
+                float3 physics:diagonalInertia = (2.23e-7, 1.77435e-7, 1.09965e-7)
+                prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP>
+                float physics:mass = 0.00221
+                quatf physics:principalAxes = (0.5196862, 0.47950622, -0.5196862, 0.47950622)
+
+                over "piece_026_right_middle_MCP_VL_hull_000" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                    uniform int mjc:group = 3
+                    uniform token mjc:inertia = "legacy"
+                    uniform double[] mjc:solref = [0.02, 1]
+                    float newton:contactGap = 0
+                    uniform token physics:approximation = "convexHull"
+                    float physics:density = 0
+                }
+
+                def PhysicsRevoluteJoint "right_middle_MCP_FE" (
+                    prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                )
+                {
+                    float newton:armature = 0.00265
+                    float newton:damping = 4.1538837e-7
+                    float newton:friction = 0.07456
+                    uniform token physics:axis = "Z"
+                    rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC>
+                    rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL>
+                    point3f physics:localPos0 = (0, 0.01, 0.0989)
+                    point3f physics:localPos1 = (0, 0, 0)
+                    quatf physics:localRot0 = (-0.499998, 0.500002, 0.5, 0.5)
+                    quatf physics:localRot1 = (1, 0, 0, 0)
+                    float physics:lowerLimit = -10
+                    float physics:upperLimit = 90.00021
+                }
+
+                def "right_middle_PP" (
+                    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                )
+                {
+                    point3f physics:centerOfMass = (0.027, 0.00055, 0.00068)
+                    float3 physics:diagonalInertia = (0.0000114061, 0.0000110467, 0.00000215425)
+                    prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MP>
+                    float physics:mass = 0.04741
+                    quatf physics:principalAxes = (0.5125649, 0.5048129, 0.50271887, 0.47928587)
+
+                    over "piece_029_right_middle_PP_hull_000" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                        uniform int mjc:group = 3
+                        uniform token mjc:inertia = "legacy"
+                        uniform double[] mjc:solref = [0.02, 1]
+                        float newton:contactGap = 0
+                        uniform token physics:approximation = "convexHull"
+                        float physics:density = 0
+                    }
+
+                    over "piece_030_right_middle_PP_hull_000" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                        uniform int mjc:condim = 4
+                        uniform int mjc:group = 3
+                        uniform token mjc:inertia = "legacy"
+                        uniform double[] mjc:solref = [0.02, 1]
+                        float newton:contactGap = 0
+                        uniform token physics:approximation = "convexHull"
+                        float physics:density = 0
+                    }
+
+                    def PhysicsRevoluteJoint "right_middle_MCP_AA" (
+                        prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                    )
+                    {
+                        float newton:armature = 0.00265
+                        float newton:damping = 4.1538837e-7
+                        float newton:friction = 0.07456
+                        uniform token physics:axis = "Z"
+                        rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL>
+                        rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP>
+                        point3f physics:localPos0 = (-1.3877788e-17, 0, 0)
+                        point3f physics:localPos1 = (0, 0, 0)
+                        quatf physics:localRot0 = (0.7071053, -0.70710826, 9.6139934e-17, 5.551115e-17)
+                        quatf physics:localRot1 = (1, 0, 0, 0)
+                        float physics:lowerLimit = -20.001957
+                        float physics:upperLimit = 20.001957
+                    }
+
+                    def "right_middle_MP" (
+                        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                    )
+                    {
+                        point3f physics:centerOfMass = (0.01212, -0.00116, 0.00058)
+                        float3 physics:diagonalInertia = (0.00000200683, 0.0000019229, 5.68878e-7)
+                        prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MP/right_middle_DP>
+                        float physics:mass = 0.01824
+                        quatf physics:principalAxes = (-0.026640795, 0.73255783, -0.018927297, 0.67991984)
+
+                        over "piece_027_right_middle_MP_hull_000" (
+                            prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                            uniform int mjc:group = 3
+                            uniform token mjc:inertia = "legacy"
+                            uniform double[] mjc:solref = [0.02, 1]
+                            float newton:contactGap = 0
+                            uniform token physics:approximation = "convexHull"
+                            float physics:density = 0
+                        }
+
+                        over "piece_028_right_middle_MP_hull_000" (
+                            prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                            uniform int mjc:condim = 4
+                            uniform int mjc:group = 3
+                            uniform token mjc:inertia = "legacy"
+                            uniform double[] mjc:solref = [0.02, 1]
+                            float newton:contactGap = 0
+                            uniform token physics:approximation = "convexHull"
+                            float physics:density = 0
+                        }
+
+                        def PhysicsRevoluteJoint "right_middle_PIP" (
+                            prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                        )
+                        {
+                            float newton:armature = 0.0006
+                            float newton:damping = 7.086037e-8
+                            float newton:friction = 0.01276
+                            uniform token physics:axis = "Z"
+                            rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP>
+                            rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MP>
+                            point3f physics:localPos0 = (0.047, -1.7347235e-18, 0)
+                            point3f physics:localPos1 = (0, 0, 0)
+                            quatf physics:localRot0 = (0.7071053, 0.70710826, 7.039267e-17, 5.551115e-17)
+                            quatf physics:localRot1 = (1, 0, 0, 0)
+                            float physics:lowerLimit = 0
+                            float physics:upperLimit = 99.99832
+                        }
+
+                        def "right_middle_DP" (
+                            prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+                        )
+                        {
+                            point3f physics:centerOfMass = (0.0124885, -0.00257289, -0.000107611)
+                            float3 physics:diagonalInertia = (3.15336e-7, 3.09757e-7, 1.34861e-7)
+                            float physics:mass = 0.004651
+                            quatf physics:principalAxes = (-0.049291607, 0.7166281, -0.058364306, 0.69325906)
+
+                            over "piece_025_right_middle_DP_hull_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                                uniform int mjc:condim = 4
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.02, 1]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            over "piece_051_right_middle_elastomer_elastomer_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_4>
+                                uniform int mjc:condim = 4
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.06, 0.9]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            def PhysicsRevoluteJoint "right_middle_DIP" (
+                                prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                            )
+                            {
+                                float newton:armature = 0.00042
+                                float newton:damping = 2.1118485e-8
+                                float newton:friction = 0.00378738
+                                uniform token physics:axis = "Z"
+                                rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MP>
+                                rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_middle_MCP_VL/right_middle_PP/right_middle_MP/right_middle_DP>
+                                point3f physics:localPos0 = (0.0315, 0, 0)
+                                point3f physics:localPos1 = (0, 0, 0)
+                                quatf physics:localRot0 = (1, 0, 0, 0)
+                                quatf physics:localRot1 = (1, 0, 0, 0)
+                                float physics:lowerLimit = 0
+                                float physics:upperLimit = 80.0021
+                            }
+                        }
+                    }
+                }
+            }
+
+            def "right_ring_MCP_VL" (
+                prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+            )
+            {
+                point3f physics:centerOfMass = (-0.0092, 0.0013, 0)
+                float3 physics:diagonalInertia = (2.23e-7, 1.77435e-7, 1.09965e-7)
+                prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP>
+                float physics:mass = 0.00221
+                quatf physics:principalAxes = (0.5196862, 0.47950622, -0.5196862, 0.47950622)
+
+                over "piece_040_right_ring_MCP_VL_hull_000" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                    uniform int mjc:group = 3
+                    uniform token mjc:inertia = "legacy"
+                    uniform double[] mjc:solref = [0.02, 1]
+                    float newton:contactGap = 0
+                    uniform token physics:approximation = "convexHull"
+                    float physics:density = 0
+                }
+
+                def PhysicsRevoluteJoint "right_ring_MCP_FE" (
+                    prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                )
+                {
+                    float newton:armature = 0.00265
+                    float newton:damping = 4.1538837e-7
+                    float newton:friction = 0.07456
+                    uniform token physics:axis = "Z"
+                    rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC>
+                    rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL>
+                    point3f physics:localPos0 = (0.0015, -0.0103, 0.0929)
+                    point3f physics:localPos1 = (0, 0, 0)
+                    quatf physics:localRot0 = (-0.499998, 0.500002, 0.5, 0.5)
+                    quatf physics:localRot1 = (1, 0, 0, 0)
+                    float physics:lowerLimit = -10
+                    float physics:upperLimit = 90.00021
+                }
+
+                def "right_ring_PP" (
+                    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                )
+                {
+                    point3f physics:centerOfMass = (0.027, 0.00055, 0.00068)
+                    float3 physics:diagonalInertia = (0.0000114061, 0.0000110467, 0.00000215425)
+                    prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MP>
+                    float physics:mass = 0.04741
+                    quatf physics:principalAxes = (0.5125649, 0.5048129, 0.50271887, 0.47928587)
+
+                    over "piece_043_right_ring_PP_hull_000" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                        uniform int mjc:group = 3
+                        uniform token mjc:inertia = "legacy"
+                        uniform double[] mjc:solref = [0.02, 1]
+                        float newton:contactGap = 0
+                        uniform token physics:approximation = "convexHull"
+                        float physics:density = 0
+                    }
+
+                    over "piece_044_right_ring_PP_hull_000" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                        uniform int mjc:condim = 4
+                        uniform int mjc:group = 3
+                        uniform token mjc:inertia = "legacy"
+                        uniform double[] mjc:solref = [0.02, 1]
+                        float newton:contactGap = 0
+                        uniform token physics:approximation = "convexHull"
+                        float physics:density = 0
+                    }
+
+                    def PhysicsRevoluteJoint "right_ring_MCP_AA" (
+                        prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                    )
+                    {
+                        float newton:armature = 0.00265
+                        float newton:damping = 4.1538837e-7
+                        float newton:friction = 0.07456
+                        uniform token physics:axis = "Z"
+                        rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL>
+                        rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP>
+                        point3f physics:localPos0 = (-1.3877788e-17, 2.1684043e-19, -1.7347235e-18)
+                        point3f physics:localPos1 = (0, 0, 0)
+                        quatf physics:localRot0 = (0.7071053, -0.70710826, 9.6139934e-17, 5.551115e-17)
+                        quatf physics:localRot1 = (1, 0, 0, 0)
+                        float physics:lowerLimit = -20.001957
+                        float physics:upperLimit = 20.001957
+                    }
+
+                    def "right_ring_MP" (
+                        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                    )
+                    {
+                        point3f physics:centerOfMass = (0.01212, -0.00116, 0.00058)
+                        float3 physics:diagonalInertia = (0.00000200683, 0.0000019229, 5.68878e-7)
+                        prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MP/right_ring_DP>
+                        float physics:mass = 0.01824
+                        quatf physics:principalAxes = (-0.026640795, 0.73255783, -0.018927297, 0.67991984)
+
+                        over "piece_041_right_ring_MP_hull_000" (
+                            prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                            uniform int mjc:group = 3
+                            uniform token mjc:inertia = "legacy"
+                            uniform double[] mjc:solref = [0.02, 1]
+                            float newton:contactGap = 0
+                            uniform token physics:approximation = "convexHull"
+                            float physics:density = 0
+                        }
+
+                        over "piece_042_right_ring_MP_hull_000" (
+                            prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                            uniform int mjc:condim = 4
+                            uniform int mjc:group = 3
+                            uniform token mjc:inertia = "legacy"
+                            uniform double[] mjc:solref = [0.02, 1]
+                            float newton:contactGap = 0
+                            uniform token physics:approximation = "convexHull"
+                            float physics:density = 0
+                        }
+
+                        def PhysicsRevoluteJoint "right_ring_PIP" (
+                            prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                        )
+                        {
+                            float newton:armature = 0.0006
+                            float newton:damping = 7.086037e-8
+                            float newton:friction = 0.01276
+                            uniform token physics:axis = "Z"
+                            rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP>
+                            rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MP>
+                            point3f physics:localPos0 = (0.047, 1.7347235e-18, 0)
+                            point3f physics:localPos1 = (0, 0, 0)
+                            quatf physics:localRot0 = (0.7071053, 0.70710826, 7.039267e-17, 5.551115e-17)
+                            quatf physics:localRot1 = (1, 0, 0, 0)
+                            float physics:lowerLimit = 0
+                            float physics:upperLimit = 99.99832
+                        }
+
+                        def "right_ring_DP" (
+                            prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+                        )
+                        {
+                            point3f physics:centerOfMass = (0.0124885, -0.00257289, -0.000107611)
+                            float3 physics:diagonalInertia = (3.15336e-7, 3.09757e-7, 1.34861e-7)
+                            float physics:mass = 0.004651
+                            quatf physics:principalAxes = (-0.049291607, 0.7166281, -0.058364306, 0.69325906)
+
+                            over "piece_039_right_ring_DP_hull_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                                uniform int mjc:condim = 4
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.02, 1]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            over "piece_053_right_ring_elastomer_elastomer_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_5>
+                                uniform int mjc:condim = 4
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.06, 0.9]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            def PhysicsRevoluteJoint "right_ring_DIP" (
+                                prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                            )
+                            {
+                                float newton:armature = 0.00042
+                                float newton:damping = 2.1118485e-8
+                                float newton:friction = 0.00378738
+                                uniform token physics:axis = "Z"
+                                rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MP>
+                                rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_ring_MCP_VL/right_ring_PP/right_ring_MP/right_ring_DP>
+                                point3f physics:localPos0 = (0.0315, 0, -3.469447e-18)
+                                point3f physics:localPos1 = (0, 0, 0)
+                                quatf physics:localRot0 = (1, 0, 0, 0)
+                                quatf physics:localRot1 = (1, 0, 0, 0)
+                                float physics:lowerLimit = 0
+                                float physics:upperLimit = 80.0021
+                            }
+                        }
+                    }
+                }
+            }
+
+            def "right_pinky_MC" (
+                prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+            )
+            {
+                point3f physics:centerOfMass = (0.0107985, 0.00598801, -0.0335125)
+                float3 physics:diagonalInertia = (0.0000447765, 0.0000372569, 0.0000169876)
+                prepend rel physics:filteredPairs = [
+                    </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL>,
+                    </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP>,
+                ]
+                float physics:mass = 0.12541
+                quatf physics:principalAxes = (0.70695597, -0.0008323919, -0.026804697, 0.70674896)
+
+                over "piece_032_right_pinky_MC_hull_000" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                    uniform int mjc:condim = 4
+                    uniform int mjc:group = 3
+                    uniform token mjc:inertia = "legacy"
+                    uniform double[] mjc:solref = [0.02, 1]
+                    float newton:contactGap = 0
+                    uniform token physics:approximation = "convexHull"
+                    float physics:density = 0
+                }
+
+                over "piece_033_right_pinky_MC_hull_000" (
+                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                )
+                {
+                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                    uniform int mjc:group = 3
+                    uniform token mjc:inertia = "legacy"
+                    uniform double[] mjc:solref = [0.02, 1]
+                    float newton:contactGap = 0
+                    uniform token physics:approximation = "convexHull"
+                    float physics:density = 0
+                }
+
+                def PhysicsRevoluteJoint "right_pinky_CMC" (
+                    prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                )
+                {
+                    float newton:armature = 0.00012
+                    float newton:damping = 7.330383e-7
+                    float newton:friction = 0.012
+                    uniform token physics:axis = "Z"
+                    rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC>
+                    rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC>
+                    point3f physics:localPos0 = (0.01136, -0.0263, 0.0869)
+                    point3f physics:localPos1 = (0, 0, 0)
+                    quatf physics:localRot0 = (-0.00000367321, 0, 0, 1)
+                    quatf physics:localRot1 = (1, 0, 0, 0)
+                    float physics:lowerLimit = 0
+                    float physics:upperLimit = 15.000035
+                }
+
+                def "right_pinky_MCP_VL" (
+                    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                )
+                {
+                    point3f physics:centerOfMass = (-0.0092, 0.0013, 0)
+                    float3 physics:diagonalInertia = (2.23e-7, 1.77435e-7, 1.09965e-7)
+                    prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP>
+                    float physics:mass = 0.00221
+                    quatf physics:principalAxes = (0.5196862, 0.47950622, -0.5196862, 0.47950622)
+
+                    over "piece_034_right_pinky_MCP_VL_hull_000" (
+                        prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                    )
+                    {
+                        rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                        uniform int mjc:group = 3
+                        uniform token mjc:inertia = "legacy"
+                        uniform double[] mjc:solref = [0.02, 1]
+                        float newton:contactGap = 0
+                        uniform token physics:approximation = "convexHull"
+                        float physics:density = 0
+                    }
+
+                    def PhysicsRevoluteJoint "right_pinky_MCP_FE" (
+                        prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                    )
+                    {
+                        float newton:armature = 0.00265
+                        float newton:damping = 4.1538837e-7
+                        float newton:friction = 0.07456
+                        uniform token physics:axis = "Z"
+                        rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC>
+                        rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL>
+                        point3f physics:localPos0 = (0.00836, 0.0048, 0)
+                        point3f physics:localPos1 = (0, 0, 0)
+                        quatf physics:localRot0 = (-0.499998, -0.5, 0.5, -0.500002)
+                        quatf physics:localRot1 = (1, 0, 0, 0)
+                        float physics:lowerLimit = -10
+                        float physics:upperLimit = 90.00021
+                    }
+
+                    def "right_pinky_PP" (
+                        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                    )
+                    {
+                        point3f physics:centerOfMass = (0.027, 0.00055, 0.00068)
+                        float3 physics:diagonalInertia = (0.0000114061, 0.0000110467, 0.00000215425)
+                        prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MP>
+                        float physics:mass = 0.04741
+                        quatf physics:principalAxes = (0.5125649, 0.5048129, 0.50271887, 0.47928587)
+
+                        over "piece_037_right_pinky_PP_hull_000" (
+                            prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                            uniform int mjc:group = 3
+                            uniform token mjc:inertia = "legacy"
+                            uniform double[] mjc:solref = [0.02, 1]
+                            float newton:contactGap = 0
+                            uniform token physics:approximation = "convexHull"
+                            float physics:density = 0
+                        }
+
+                        over "piece_038_right_pinky_PP_hull_000" (
+                            prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                        )
+                        {
+                            rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                            uniform int mjc:condim = 4
+                            uniform int mjc:group = 3
+                            uniform token mjc:inertia = "legacy"
+                            uniform double[] mjc:solref = [0.02, 1]
+                            float newton:contactGap = 0
+                            uniform token physics:approximation = "convexHull"
+                            float physics:density = 0
+                        }
+
+                        def PhysicsRevoluteJoint "right_pinky_MCP_AA" (
+                            prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                        )
+                        {
+                            float newton:armature = 0.00265
+                            float newton:damping = 4.1538837e-7
+                            float newton:friction = 0.07456
+                            uniform token physics:axis = "Z"
+                            rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL>
+                            rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP>
+                            point3f physics:localPos0 = (1.3877788e-17, 0, -3.469447e-18)
+                            point3f physics:localPos1 = (0, 0, 0)
+                            quatf physics:localRot0 = (-0.7071053, 0.70710826, 7.7598594e-17, 1.110223e-16)
+                            quatf physics:localRot1 = (1, 0, 0, 0)
+                            float physics:lowerLimit = -20.001957
+                            float physics:upperLimit = 20.001957
+                        }
+
+                        def "right_pinky_MP" (
+                            prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI", "PhysicsFilteredPairsAPI"]
+                        )
+                        {
+                            point3f physics:centerOfMass = (0.01212, -0.00116, 0.00058)
+                            float3 physics:diagonalInertia = (0.00000200683, 0.0000019229, 5.68878e-7)
+                            prepend rel physics:filteredPairs = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MP/right_pinky_DP>
+                            float physics:mass = 0.01824
+                            quatf physics:principalAxes = (-0.026640795, 0.73255783, -0.018927297, 0.67991984)
+
+                            over "piece_035_right_pinky_MP_hull_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_1>
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.02, 1]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            over "piece_036_right_pinky_MP_hull_000" (
+                                prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                            )
+                            {
+                                rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                                uniform int mjc:condim = 4
+                                uniform int mjc:group = 3
+                                uniform token mjc:inertia = "legacy"
+                                uniform double[] mjc:solref = [0.02, 1]
+                                float newton:contactGap = 0
+                                uniform token physics:approximation = "convexHull"
+                                float physics:density = 0
+                            }
+
+                            def PhysicsRevoluteJoint "right_pinky_PIP" (
+                                prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                            )
+                            {
+                                float newton:armature = 0.0006
+                                float newton:damping = 7.086037e-8
+                                float newton:friction = 0.01276
+                                uniform token physics:axis = "Z"
+                                rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP>
+                                rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MP>
+                                point3f physics:localPos0 = (0.047, 3.469447e-18, 0)
+                                point3f physics:localPos1 = (0, 0, 0)
+                                quatf physics:localRot0 = (-0.7071053, -0.70710826, -7.7598594e-17, -1.110223e-16)
+                                quatf physics:localRot1 = (1, 0, 0, 0)
+                                float physics:lowerLimit = 0
+                                float physics:upperLimit = 99.99832
+                            }
+
+                            def "right_pinky_DP" (
+                                prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+                            )
+                            {
+                                point3f physics:centerOfMass = (0.0124885, -0.00257289, -0.000107611)
+                                float3 physics:diagonalInertia = (3.15336e-7, 3.09757e-7, 1.34861e-7)
+                                float physics:mass = 0.004651
+                                quatf physics:principalAxes = (-0.049291607, 0.7166281, -0.058364306, 0.69325906)
+
+                                over "piece_031_right_pinky_DP_hull_000" (
+                                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                                )
+                                {
+                                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial>
+                                    uniform int mjc:condim = 4
+                                    uniform int mjc:group = 3
+                                    uniform token mjc:inertia = "legacy"
+                                    uniform double[] mjc:solref = [0.02, 1]
+                                    float newton:contactGap = 0
+                                    uniform token physics:approximation = "convexHull"
+                                    float physics:density = 0
+                                }
+
+                                over "piece_052_right_pinky_elastomer_elastomer_000" (
+                                    prepend apiSchemas = ["PhysicsCollisionAPI", "NewtonCollisionAPI", "MjcCollisionAPI", "PhysicsMeshCollisionAPI", "NewtonMeshCollisionAPI", "MjcMeshCollisionAPI", "PhysicsMassAPI", "MaterialBindingAPI"]
+                                )
+                                {
+                                    rel material:binding:physics = </right_sharpa_wave_high_res_MITmode/Physics/PhysicsMaterial_6>
+                                    uniform int mjc:condim = 4
+                                    uniform int mjc:group = 3
+                                    uniform token mjc:inertia = "legacy"
+                                    uniform double[] mjc:solref = [0.06, 0.9]
+                                    float newton:contactGap = 0
+                                    uniform token physics:approximation = "convexHull"
+                                    float physics:density = 0
+                                }
+
+                                def PhysicsRevoluteJoint "right_pinky_DIP" (
+                                    prepend apiSchemas = ["MjcJointAPI", "NewtonJointAPI"]
+                                )
+                                {
+                                    float newton:armature = 0.00042
+                                    float newton:damping = 2.1118485e-8
+                                    float newton:friction = 0.00378738
+                                    uniform token physics:axis = "Z"
+                                    rel physics:body0 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MP>
+                                    rel physics:body1 = </right_sharpa_wave_high_res_MITmode/Geometry/right_hand_C_MC/right_pinky_MC/right_pinky_MCP_VL/right_pinky_PP/right_pinky_MP/right_pinky_DP>
+                                    point3f physics:localPos0 = (0.0315, -4.3368087e-19, -3.469447e-18)
+                                    point3f physics:localPos1 = (0, 0, 0)
+                                    quatf physics:localRot0 = (1, 0, 0, 0)
+                                    quatf physics:localRot1 = (1, 0, 0, 0)
+                                    float physics:lowerLimit = 0
+                                    float physics:upperLimit = 80.0021
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

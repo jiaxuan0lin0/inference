@@ -3,9 +3,9 @@ design (b) of the thin-plate study, logs/analysis/fr3_ladder_20261125/thin_plate
 hand including the fingertip pads with no allowance, the user's final decision 11-26 - the study's census variant iii).
 
 The whole REFERENCE hand placed on the object's CURRENT pose, independent of where the real hand is: every Sharpa hand
-body's collider (the palm, every finger link, the five fingertip elastomer pads) at the target's reference joints on its
-reference palm pose, plus the rigid tool (the Sharpa bracket's convex pieces with the collar and FR3 link7's collider).
-Its depth below the table top
+body's collider (the palm, every finger link; the distal phalanges with their fingertip pads) at the target's reference
+joints on its reference palm pose, plus the rigid tool (the Sharpa bracket's convex pieces with the collar and FR3
+link7's collider). Its depth below the table top
 
     D = max(0, -min_i (z_i - z_table))   [m]
 
@@ -15,16 +15,16 @@ root pose (p, q), xyzw like the free-way kernels) and z_table the table top (the
 state's table_surface_height_m, as tracker._sample_object_clearance). D = 0: the reference grasp sits above the table at
 this object pose.
 
-The points (assets/fr3_sharpa/fr3_sharpa_collision_hulls.npz - every collider's hull vertices in its body's frame, the
-composed asset's - and the mount of robots/fr3_sharpa_geometry), in two sets:
+The points (assets/fr3_sharpa/fr3_sharpa_hifi_newton_collision_hulls.npz - every collider's hull vertices in its body's
+frame, the composed asset's - and the mount of robots/fr3_sharpa_geometry), in two sets:
 
     shared  rigid in the palm (right_hand_C_MC) frame, the same for every target: the vertices of the convex hull of the
-            palm's hull, the bracket pieces and link7's hull (with the S2 bracket 614 vertices, 151 on the joint hull;
+            palm's hull, the bracket pieces and link7's hull (with the S2 bracket 576 vertices, 126 on the joint hull;
             the 11-26 study's point set, sutai_out/census/href_points.npz, was the Rev D bracket's), placed by the
             target's reference palm
             pose (TargetSet palm_position_object_m / palm_quaternion_object_xyzw);
     grasp   per grasp - the targets deduplicated by (reference palm pose, reference joints): the rest modes of a grasp
-            share its object-frame placement - the 27 other collision bodies' hull vertices (one hull per body) posed
+            share its object-frame placement - the 22 other collision bodies' hull vertices (one hull per body) posed
             by the hull file's own joint tree (core/mdp/arm_starts.HandKinematics: the USD joint frames the vertices are
             expressed in) at the
             reference joints on the reference palm pose, in the object frame, kept where they are vertices of the convex
@@ -81,8 +81,9 @@ REFERENCE_DEPTH_RULE = {
     "kind": "reference_hand_depth_below_the_table_top_at_the_live_object_pose",
     "depth": "D=max(0,-min_i(z_i-z_table)),z_i=p_z+(R(q)x_i)_z,x_i_in_the_object_frame,z_table=env_origin_z+table_"
              "surface_height_m,nan_for_a_nonfinite_pose_or_table_or_an_unknown_target",
-    "points": "the_collider_hull_vertices_of_every_sharpa_hand_body_incl_the_fingertip_elastomer_pads_at_the_reference_"
-              "joints_on_the_reference_palm_pose_plus_the_bracket_pieces_with_the_collar_and_fr3_link7_no_allowance",
+    "points": "the_collider_hull_vertices_of_every_sharpa_hand_body_incl_the_fingertip_pads_of_the_distal_phalanges_at_"
+              "the_reference_joints_on_the_reference_palm_pose_plus_the_bracket_pieces_with_the_collar_and_fr3_link7_"
+              "no_allowance",
     "shared": "palm_hull_bracket_pieces_link7_hull_in_the_palm_frame_reduced_to_their_joint_convex_hull_placed_by_the_"
               "targets_reference_palm_pose",
     "grasp": "the_other_hand_bodies_hull_vertices_by_the_hull_files_joint_tree_in_the_object_frame_per_distinct_"
@@ -129,7 +130,7 @@ def shared_point_pieces_palm() -> list[np.ndarray]:
 
 
 def shared_point_sources_palm() -> np.ndarray:
-    """(S, 3) float64 the palm + tool points before the joint hull, palm frame (614 with the S2 bracket): the palm
+    """(S, 3) float64 the palm + tool points before the joint hull, palm frame (576 with the S2 bracket): the palm
     collider's hull vertices, then each tool piece's hull vertices (the thin-plate study's href_points.npz order)."""
     return np.concatenate(shared_point_pieces_palm())
 

@@ -12,6 +12,7 @@ from manipulation.tasks.functional_grasping.core.mdp.terminations import (
     hand_table_overload,
     hand_object_overload,
 )
+from manipulation.tasks.functional_grasping.core.newton.solver_health import fault_mask, solver_fault
 from .out_of_bounds import MINIMUM_CENTER_Z_M, OUT_OF_BOUNDS_X_M, OUT_OF_BOUNDS_Y_M, ObjectOutOfBounds
 
 if TYPE_CHECKING:
@@ -24,16 +25,18 @@ def success(env: ManagerBasedRLEnv) -> torch.Tensor:
     climbs its arm's rows 0 -> 12 and goes on through every intermediate row; only the strict row (or a time-out or
     failure) ends it.
 
-    This term, the last termination (AdjustOnTableTerminationsCfg: after the time-out, both overloads and the
-    out-of-bounds term), forms the control boundary's ladder event once per step (task_state.ladder_step): it reads this
-    step's failure and time-out bits and the step-start row's latches, advances the confirmed rows, binds the new row
-    and writes the end-of-step snapshot every reader of the ending takes (the reward ``ladder_milestone``, the balanced
-    tail, the target sampler, the pool, the episode metrics). Legal only: a failure step confirms nothing (11-22, user:
-    "这几点没问题"); it still writes the snapshot. A final success on the time limit's own step is still also a
-    time-out."""
+    This term, the last termination (AdjustOnTableTerminationsCfg: after the time-out, both overloads, the
+    out-of-bounds term and the solver fault), forms the control boundary's ladder event once per step
+    (task_state.ladder_step): it reads this step's failure and time-out bits and the step-start row's latches, advances
+    the confirmed rows, binds the new row and writes the end-of-step snapshot every reader of the ending takes (the
+    reward ``ladder_milestone``, the balanced tail, the target sampler, the pool, the episode metrics). Legal only: a
+    failure step confirms nothing (11-22, user: "这几点没问题"); it still writes the snapshot. A final success on the
+    time limit's own step is still also a time-out. A solver-faulted step is no success (its snapshot's readers leave
+    the episode out, core/newton/solver_health.counted_episodes)."""
     tracker = get_task_state(env)
     tracker.sync_latest()
-    return tracker.ladder_step()
+    # A solver-faulted step (the termination before this one) has no task outcome: never a success.
+    return tracker.ladder_step() & ~fault_mask(env)
 
 
 def episode_time_out(env: ManagerBasedRLEnv) -> torch.Tensor:
@@ -84,5 +87,11 @@ class AdjustOnTableTerminationsCfg:
             "workspace_y_bounds_m": OUT_OF_BOUNDS_Y_M,
         },
     )
+    # A non-finite physics state or dropped constraint rows (core/newton/solver_health.py): a discard (user 12-20) - the
+    # environment ends and is reset, the endings before this term are dropped for it, PPO leaves the episode's steps in
+    # the rollout out of its losses, its episode counted by no statistic. Neither a failure nor a
+    # time-out (no task outcome); after the failures and the time-out (it drops them), before ``success``, whose ladder
+    # event reads the endings before it.
+    solver_fault = DoneTerm(func=solver_fault)
 
     success = DoneTerm(func=success)

@@ -169,8 +169,8 @@ class WrapStartTable:
 
     def __init__(self, path, target_ids: Sequence[int], slot_object: Sequence[int], bank_counts: Sequence[int],
                  bank_sha256: str, device, dtype=torch.float32, *, target_set: str, grasp_hand_q) -> None:
-        from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_assembled
-        read_assembled(path, "derived_input/wrap_start_table", target_set=target_set)
+        from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_bound
+        read_bound(path, "derived_input/wrap_start_table", target_set=target_set)
         metadata, entries = read_wrap_start_table(path)
         if metadata["object_settled_pose_sha256"] != bank_sha256:
             raise ValueError(f"{path} was made from the settled-pose bank {metadata['object_settled_pose_sha256']}, "

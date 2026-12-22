@@ -9,11 +9,14 @@ n_objects), the left-over environments going first to one slot of every object w
 there are at least as many environments as objects (Codex r13: newton_table_collision's 385 slots of 100 objects left
 49 objects without an environment at 128), and environment i takes the slot whose quota range holds the rank of its
 golden-ratio point frac((i + 0.5) phi) (phi the golden-ratio conjugate): deterministic, the same for the same slots
-on every process and every resume, and every contiguous environment range (SAPG blocks, training lanes, smoothness
-lanes) gets a near-proportional mix instead of runs of one slot. Build time only.
+on every process and every resume, and every contiguous environment range (the SAPG blocks) gets a near-proportional
+mix instead of runs of one slot. Build time only.
 
-Isaac Lab's InteractiveScene builds its CloneCfg itself (with the random strategy); ``object_balanced_cloning`` sets
-this strategy on the scene's cloner cfg while the environment is constructed (core/env.py) - no Isaac Lab change.
+The environment (core/env.py) sets it as the scene's ``clone_cfg.clone_strategy`` for its construction. Isaac Lab 3.1
+replicates each contiguous run of one world prototype (here: one object variant) in one ``ModelBuilder.replicate``
+call, whose cost grows with the builder, so the strategy hands Isaac Lab the layout's variants in sorted order (one run
+per variant, the same quotas; 8192 single-world runs took 300 s). Every world's own variant is then selected when the
+solver exists, before anything reads it (core/env.py): Newton's body variants hold the layout.
 """
 
 from __future__ import annotations
@@ -22,12 +25,10 @@ import hashlib
 import heapq
 import math
 from collections.abc import Sequence
-from contextlib import contextmanager
 
 import numpy as np
-import torch
 
-STRATEGY = "object_balanced_exact_quotas_every_object_first_golden_ratio_order_training_lane_per_object_v5"
+STRATEGY = "object_balanced_exact_quotas_every_object_first_golden_ratio_order_v6"
 GOLDEN_RATIO_CONJUGATE = (math.sqrt(5.0) - 1.0) / 2.0
 
 
@@ -68,8 +69,7 @@ def apportion_lanes(weights: Sequence[float], num_clones: int) -> np.ndarray:
     return counts
 
 
-def assign(objects: Sequence[str], num_clones: int, *, reserve: tuple[int, int] | None = None,
-           quotas: Sequence[int] | None = None) -> np.ndarray:
+def assign(objects: Sequence[str], num_clones: int, *, quotas: Sequence[int] | None = None) -> np.ndarray:
     """(num_clones,) int64 the slot of each environment for the slots whose physical objects are ``objects`` (their
     weights slot_weights): exact quotas - each slot gets the floor or the ceiling of num_clones * w / sum(w), the
     left-over environments by largest remainder (ties by slot order; uniform weights: every object floor or ceil of
@@ -78,18 +78,12 @@ def assign(objects: Sequence[str], num_clones: int, *, reserve: tuple[int, int] 
     (an object's share n_envs / n_objects >= 1 is then all remainder, so the left-over environments suffice; where the
     plain order already gives every object one the quotas are the plain ones) - and the environments interleaved by the
     rank of their golden-ratio point frac((i + 0.5) phi): environment i takes the slot whose quota range holds that
-    rank, so every contiguous range of environments (SAPG blocks, training and smoothness lanes) mixes the slots near
-    their shares. float64; deterministic.
-
-    ``reserve`` (start, stop): the PPO training lanes (clone_training_lanes; the lanes the target sampler counts, every
-    SAPG block's since 12-07, the SAPG leader's before). When they number at least the objects, every object gets at
-    least one of them (Codex r11: at 8 x 64 the plain order left two objects of some ranks outside the then reserved
-    leader lanes, their targets never counted): a missing object's lane outside the range swaps slots with a lane inside
-    it of an object holding several there - the quotas stay exact. Fewer training lanes than objects: the exact quotas
-    alone.
+    rank, so every contiguous range of environments (the SAPG blocks) mixes the slots near their shares. float64;
+    deterministic. Every environment is a PPO training lane, so with at least as many environments as objects every
+    object is on one.
 
     ``quotas`` (V,): explicit environment counts per slot (summing to num_clones; an offline tool's layout, e.g.
-    apportion_lanes of its demand) in place of the weights' quotas; the interleaving and the reservation as above."""
+    apportion_lanes of its demand) in place of the weights' quotas; the interleaving as above."""
     if type(num_clones) is not int or num_clones < 1:
         raise ValueError(f"num_clones must be a positive integer, got {num_clones!r}")
     if quotas is not None:
@@ -115,61 +109,7 @@ def assign(objects: Sequence[str], num_clones: int, *, reserve: tuple[int, int] 
     points = np.modf((np.arange(num_clones, dtype=np.float64) + 0.5) * GOLDEN_RATIO_CONJUGATE)[0]
     rank = np.empty(num_clones, dtype=np.int64)
     rank[np.argsort(points, kind="stable")] = np.arange(num_clones)
-    slots = np.searchsorted(np.cumsum(quota), rank, side="right").astype(np.int64)
-    if reserve is not None:
-        slots = _cover_reserved(slots, objects, reserve)
-    return slots
-
-
-def _cover_reserved(slots: np.ndarray, objects: Sequence[str], reserve: tuple[int, int]) -> np.ndarray:
-    """``slots`` with every physical object on at least one lane of ``reserve`` (assign), when the range has a lane per
-    object; deterministic swaps (the missing objects in key order, each taking its lowest lane outside the range, the
-    donor the inside lane of the object holding the most there - its last lane - ties by key)."""
-    start, stop = (int(v) for v in reserve)
-    if objects is None or not 0 <= start <= stop <= len(slots):
-        raise ValueError(f"A lane reservation needs the slots' objects and a range within the environments, got "
-                         f"{reserve} of {len(slots)}")
-    keys = sorted(set(objects))
-    if stop - start < len(keys):
-        return slots
-    slots = slots.copy()
-    owner = np.array([keys.index(key) for key in objects], dtype=np.int64)
-    inside = np.zeros(len(slots), dtype=bool)
-    inside[start:stop] = True
-    for missing in range(len(keys)):
-        if (owner[slots[inside]] == missing).any():
-            continue
-        candidates = np.flatnonzero(~inside & (owner[slots] == missing))
-        if not len(candidates):
-            raise ValueError(f"Object {keys[missing]!r} has no environment to place in the reserved lanes")
-        counts = np.bincount(owner[slots[start:stop]], minlength=len(keys))
-        donor_object = int(np.argmax(counts))
-        donor = start + int(np.flatnonzero(owner[slots[start:stop]] == donor_object)[-1])
-        lane = int(candidates[0])
-        slots[donor], slots[lane] = slots[lane], slots[donor]
-    return slots
-
-
-def clone_training_lanes(num_envs: int, smoothness_lanes: int) -> tuple[int, int]:
-    """The PPO training lanes 0 .. num_envs - S (S = smoothness_lane_count(smoothness_lanes, num_envs): the smoothness
-    lanes are the last S environments, core/rl/smoothness_lanes.py)."""
-    from ..rl.smoothness_lanes import smoothness_lane_count
-
-    return 0, num_envs - smoothness_lane_count(smoothness_lanes, num_envs)
-
-
-def scene_training_lanes(cfg) -> tuple[int, int]:
-    """The training lanes an environment configuration's scene reserves (clone_training_lanes of its num_envs and
-    smoothness_lanes: the agent's, bound by bind_smoothness_lanes)."""
-    return clone_training_lanes(int(cfg.scene.num_envs), int(cfg.smoothness_lanes))
-
-
-def bind_smoothness_lanes(env_cfg, agent_cfg) -> None:
-    """The environment configuration takes its agent's hand-command smoothness lanes before the scene is built, so the
-    clone reserves the training lanes the runner trains."""
-    from ..rl.hand_command_smoothness import HandCommandSmoothnessLossConfig
-
-    env_cfg.smoothness_lanes = HandCommandSmoothnessLossConfig(**agent_cfg.hand_command_smoothness).lanes
+    return np.searchsorted(np.cumsum(quota), rank, side="right").astype(np.int64)
 
 
 def weights_sha256(objects: Sequence[str]) -> str:
@@ -180,31 +120,27 @@ def weights_sha256(objects: Sequence[str]) -> str:
 
 
 class ObjectBalancedClone:
-    """CloneCfg.clone_strategy for a rank whose object group spawns the slots with physical objects ``objects``:
-    ``(combinations, num_clones, device) -> (num_clones, num_groups)`` prototype indices. Refuses a scene whose
-    prototype combinations vary in any group but the dataset object's."""
+    """``CloneCfg.clone_strategy`` (Isaac Lab 3.1: ``(weights, num_worlds) -> (num_worlds,)`` world-prototype indices)
+    for a rank whose object spawns the slots with physical objects ``objects``. The scene's world prototypes are the
+    product of its assets' variants and only the dataset object has several, so prototype k is object variant k;
+    refuses any other prototype count. A pure function of its fields (the scene deep-copies its clone cfg).
+    ``layout`` is every world's object variant; the call gives Isaac Lab the build order, the same variants sorted
+    (one replicate run per variant), and the environment selects ``layout`` when the solver exists (core/env.py)."""
 
-    def __init__(self, objects: Sequence[str], reserve: tuple[int, int] | None = None,
-                 quotas: Sequence[int] | None = None) -> None:
-        """``reserve``: the training lanes (clone_training_lanes), every object at least one of them (assign);
-        ``quotas``: explicit environment counts per slot (assign; None: the object-balanced quotas)."""
+    def __init__(self, objects: Sequence[str], quotas: Sequence[int] | None = None) -> None:
+        """``quotas``: explicit environment counts per slot (assign; None: the object-balanced quotas)."""
         self.objects = tuple(objects)
-        self.reserve = reserve
         self.quotas = None if quotas is None else tuple(int(q) for q in quotas)
 
-    def __call__(self, combinations: torch.Tensor, num_clones: int, device) -> torch.Tensor:
-        varying = [group for group in range(combinations.shape[1]) if int(combinations[:, group].max()) > 0]
-        slots = len(self.objects)
-        if len(varying) != 1 or len(combinations) != slots or int(combinations[:, varying[0]].max()) != slots - 1:
-            raise ValueError(f"The object-balanced clone strategy assigns one group of {slots} dataset-object variants; "
-                             f"the scene's {len(combinations)} combinations vary in groups {varying}.")
-        column = varying[0]
-        rows = torch.as_tensor(assign(self.objects, int(num_clones), reserve=self.reserve, quotas=self.quotas),
-                               dtype=torch.long, device=combinations.device)
-        chosen = combinations[rows]
-        if not torch.equal(chosen[:, column], rows):
-            raise ValueError("The scene's combinations do not enumerate the object variants in order.")
-        return chosen.to(device)
+    def layout(self, num_worlds: int) -> np.ndarray:
+        """Every world's object variant (num_worlds,)."""
+        return assign(self.objects, int(num_worlds), quotas=self.quotas)
+
+    def __call__(self, weights: np.ndarray, num_worlds: int) -> np.ndarray:
+        if len(weights) != len(self.objects):
+            raise ValueError(f"The object-balanced clone strategy assigns one group of {len(self.objects)} dataset-object "
+                             f"variants; the scene has {len(weights)} world prototypes.")
+        return np.sort(self.layout(num_worlds), kind="stable")
 
 
 def clone_contract(object_shards: Sequence[Sequence[int]], object_keys: Sequence[str]) -> dict:
@@ -214,8 +150,6 @@ def clone_contract(object_shards: Sequence[Sequence[int]], object_keys: Sequence
             "assignment": ("largest_remainder_quotas_ties_by_slot_order_with_at_least_as_many_environments_as_objects_"
                            "every_object_without_a_floor_first_one_on_its_largest_remainder_slot_by_rank_of_frac_i_"
                            "plus_half_times_golden_ratio_conjugate_float64"),
-            "training_lanes": ("every_physical_object_on_a_training_lane_when_they_number_at_least_the_objects_by_"
-                               "quota_preserving_swaps_else_the_quotas_alone"),
             "object_slots_by_rank": shards,
             "weights_sha256_by_rank": [weights_sha256([object_keys[slot] for slot in shard]) for shard in shards]}
 
@@ -231,27 +165,5 @@ def cloning_contract(cfg) -> dict | None:
     return clone_contract(shards, keys)
 
 
-@contextmanager
-def object_balanced_cloning(strategy: ObjectBalancedClone | None):
-    """While the environment is constructed, the scene's cloner cfg takes ``strategy`` (None: Isaac Lab's default)."""
-    if strategy is None:
-        yield
-        return
-    from isaaclab.scene import InteractiveScene
-
-    original = InteractiveScene._build_clone_plan_from_cfg
-
-    def build(scene):
-        scene.cloner_cfg.clone_strategy = strategy
-        return original(scene)
-
-    InteractiveScene._build_clone_plan_from_cfg = build
-    try:
-        yield
-    finally:
-        InteractiveScene._build_clone_plan_from_cfg = original
-
-
-__all__ = ["GOLDEN_RATIO_CONJUGATE", "ObjectBalancedClone", "STRATEGY", "apportion_lanes", "assign",
-           "bind_smoothness_lanes", "clone_contract", "clone_training_lanes", "cloning_contract", "scene_training_lanes",
-           "object_balanced_cloning", "object_identity", "slot_weights", "weights_sha256"]
+__all__ = ["GOLDEN_RATIO_CONJUGATE", "ObjectBalancedClone", "STRATEGY", "apportion_lanes", "assign", "clone_contract",
+           "cloning_contract", "object_identity", "slot_weights", "weights_sha256"]

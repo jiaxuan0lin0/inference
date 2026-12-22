@@ -107,6 +107,8 @@ class SettledWrapReset(ResetScene):
         self._arm_start_table_path = cfg.params.get("arm_start_table_path")
         # Its grasp heights of the lift command (core/mdp/arm_grasp_heights.py; None for the floating hand).
         self._arm_grasp_height_table_path = cfg.params.get("arm_grasp_height_table_path")
+        # Its near start rows per (target, level) (the top-row cap, core/mdp/arm_reset.py; None for the floating hand).
+        self._near_start_row_table_path = cfg.params.get("near_start_row_table_path")
         # The FR3 table height's half range (arm_reset.ARM_TABLE_HEIGHT_DR_M; None for the floating hand).
         self._table_height_dr_param = cfg.params.get("table_height_dr_m")
         self._contact_starts = None
@@ -120,8 +122,6 @@ class SettledWrapReset(ResetScene):
         # Decayed (wrap, hover) x (episodes, successes) per target slot of the ending episodes offered to the sampler.
         self._start_monitor = torch.zeros(2, 2, len(self._selected_target_ids), dtype=torch.float64, device=env.device)
         self._start_monitor_decay = start_monitor_decay(float(env.step_dt))
-        self._start_monitor_decay_tensor = torch.tensor(self._start_monitor_decay, dtype=torch.float64,
-                                                        device=env.device)
 
     @staticmethod
     def _validate_rest_pose_probability(value) -> float:
@@ -138,6 +138,7 @@ class SettledWrapReset(ResetScene):
         settled_pose_bank_path: str | None = None, hand_object_clearance_m: float | None = None,
         wrap_start_table_path: str | None = None, arm_start_table_path: str | None = None,
         table_height_dr_m: float | None = None, arm_grasp_height_table_path: str | None = None,
+        near_start_row_table_path: str | None = None,
     ) -> None:
         # The call parameters are the configuration's objects, the same at every reset: validated once, not
         # O(targets) at every reset - an object validated as immutable (a scalar, a tuple of them) is the same while it
@@ -146,7 +147,7 @@ class SettledWrapReset(ResetScene):
         raw = (update_statistics, failure_weighted_target_sampling, target_set_path, selected_target_ids,
                object_xy_offset_m, hand_xy_offset_m, hand_height_range_m, hand_tilt_limit_rad, dataset_rest_pose_share,
                settled_pose_bank_path, hand_object_clearance_m, wrap_start_table_path, arm_start_table_path,
-               table_height_dr_m, arm_grasp_height_table_path)
+               table_height_dr_m, arm_grasp_height_table_path, near_start_row_table_path)
         cached = self.__dict__.get("_validated_call_parameters")
         if cached is None or not all(value is old if fixed else _typed_snapshot(value) == old
                                      for value, (fixed, old) in zip(raw, cached)):
@@ -158,7 +159,8 @@ class SettledWrapReset(ResetScene):
     def _validate_call(self, update_statistics, failure_weighted_target_sampling, target_set_path,
                        selected_target_ids, object_xy_offset_m, hand_xy_offset_m, hand_height_range_m,
                        hand_tilt_limit_rad, dataset_rest_pose_share, settled_pose_bank_path, hand_object_clearance_m,
-                       wrap_start_table_path, arm_start_table_path, table_height_dr_m, arm_grasp_height_table_path):
+                       wrap_start_table_path, arm_start_table_path, table_height_dr_m, arm_grasp_height_table_path,
+                       near_start_row_table_path):
         requested = (
             update_statistics, failure_weighted_target_sampling,
             Path(target_set_path).expanduser().resolve(), normalize_labels(selected_target_ids),
@@ -168,13 +170,14 @@ class SettledWrapReset(ResetScene):
                 hand_object_clearance_m=hand_object_clearance_m,
             )),
             self._validate_rest_pose_probability(dataset_rest_pose_share), settled_pose_bank_path, wrap_start_table_path,
-            arm_start_table_path, table_height_dr_m, arm_grasp_height_table_path,
+            arm_start_table_path, table_height_dr_m, arm_grasp_height_table_path, near_start_row_table_path,
         )
         constructed = (
             self._update_statistics, self._failure_weighted_target_sampling,
             self._target_set_path, self._selected_target_ids, self._random_start,
             self._object_rest_pose_probability, self._object_settled_pose_path, self._contact_start_table_path,
             self._arm_start_table_path, self._table_height_dr_param, self._arm_grasp_height_table_path,
+            self._near_start_row_table_path,
         )
         self._check_unchanged(requested, constructed)
 
@@ -265,29 +268,24 @@ class SettledWrapReset(ResetScene):
         counts as before."""
         return ~self.contact_start[env_ids]
 
-    def _record_target_outcomes(self, env, env_ids: torch.Tensor, eligible: torch.Tensor | None = None) -> None:
+    def _record_target_outcomes(self, env, env_ids: torch.Tensor) -> None:
         """The ending episodes' outcomes by start kind (monitoring only), read before the sampler marks them seen; the
-        sampler counts the hover-start ones (_sampler_counts). ``eligible``: ResetScene._record_target_outcomes'."""
+        sampler counts the hover-start ones (_sampler_counts)."""
         if self._update_statistics and hasattr(env, "reset_buf") and len(env_ids):
             completed = env.reset_buf[env_ids] & (env.episode_length_buf[env_ids] > 0)
-            if eligible is not None:
-                completed = completed & eligible
             slots = self._episode_target_slot[env_ids]
             valid = completed & self._target_outcome_ready[env_ids] & (slots >= 0) & self._monitor_counts(env_ids)
             success = env.termination_manager.get_term("success")[env_ids].to(torch.float64)
             wrap = self.contact_start[env_ids]
-            # The monitor decays at a reset where an eligible candidate ends (the former path's filtered ids nonempty,
-            # ready or not), not at a follower- or smoothness-only one (Codex r13): the decay chosen on the device.
-            decay = (self._start_monitor_decay if eligible is None else
-                     torch.where(eligible.any(), self._start_monitor_decay_tensor, 1.0))
-            self._start_monitor.mul_(decay)
+            # The monitor decays at every reset with a candidate.
+            self._start_monitor.mul_(self._start_monitor_decay)
             # Every row is added, the unselected ones as +0.0 (to slot 0 where they have none): adding +0.0 leaves the
             # non-negative monitor unchanged, so the sums are those of the selected rows, without a host selection.
             index = slots.clamp_min(0)
             for kind, mask in ((0, valid & wrap), (1, valid & ~wrap)):
                 self._start_monitor[kind, 0].index_add_(0, index, mask.to(success.dtype))
                 self._start_monitor[kind, 1].index_add_(0, index, torch.where(mask, success, 0.0))
-        super()._record_target_outcomes(env, env_ids, eligible)
+        super()._record_target_outcomes(env, env_ids)
 
     def sampling_metrics(self):
         """The sampler's metrics plus, per target, the decayed wrap-start share and success by start kind."""

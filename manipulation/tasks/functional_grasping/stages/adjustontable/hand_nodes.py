@@ -26,8 +26,9 @@ and, per physics tick, the inputs of the best-so-far finger quantities (best_pro
 the raw quantities): the five finger chains' rope values D_f (hand_rope.py; the user 11-26, from the start of the run so
 the early shaping is not misled; rope v3 11-29: each chain the finger's root joint, its nodes and its rigid fingertip:
 S_f = sum_k |x_k - x_ref,k| its straight distance to the reference chain, C_f = sum_k (|x_k - x_ref,k| + depth_k) with
-each bead's intrusion depth depth_k = max(0, r_k - sd(x_k)) into the object, object_sdf.py, D_f = a_f (C_f + kappa E_f)
-with the learned excess E_f), the distal pads' link angles theta_k and the gate maxima. Until 11-27
+each bead's intrusion depth depth_k = max(0, r_k - sd(x_k)) into the object, object_sdf.py, D_f = C_f + kappa E_f with
+the summed per-node excess E_f of the whole-hand rope field, 12-20), the distal pads' link angles theta_k and the gate
+maxima. Until 11-27
 the hand potential H = w_node (1 p(mean_f D_f) + 2 p(max_f D_f) + 0.5 p(Xc)) + w_dir (0.3 mean q(theta) + 0.3 min
 q(theta)) at the ladder row's weights; Xc = max_f (D_f - S_f) is still written (a log).
 
@@ -50,10 +51,10 @@ the whole reference hand of the episode's target placed on the object's live pos
 collider points, NaN for an unknown target or a non-finite object pose; the seated depth D_s = max(0, gap - h) of the
 reference-reachable row and the best-so-far guidance follows from it and the object's clearance (the fused tick).
 
-Three launches per physics tick over the environments: the node kernel (each thread the 14 nodes - W_k, theta_k and
-each bead's one trilinear signed-distance read -, the chains' other points - the five roots and fingertips, their
-signed-distance reads - and the reference hand's points), the rope value's fused query over every (environment, chain)
-and its composition; the tables, the rope value and the signed-distance grids of the rank's objects live on the device,
+Per control step over the environments: the node kernel (each thread the 14 nodes - W_k, theta_k and each bead's one
+trilinear signed-distance read -, the chains' other points - the five roots and fingertips, their signed-distance reads
+-, the rope field's 24 nodes and grasp row, and the reference hand's points), the rope field's forward and its
+composition launch; the tables, the rope field and the signed-distance grids of the rank's objects live on the device,
 loaded once.
 """
 
@@ -74,7 +75,7 @@ import warp as wp
 from manipulation.tasks.functional_grasping.core.mdp.reference_contact_warp import way_excess
 
 from .course.tolerances import PAD_ANGLE_BAND_RULE
-from .hand_rope import DETOUR_WEIGHT, NORMALISATION
+from .hand_rope import DETOUR_WEIGHT, NOISE_STD, NORMALISATION
 from .object_sdf import BEAD_DEPTH_RULE, bead_depth
 from .reference_depth import (reference_approach_angle, reference_hand_height,
                               reference_hand_points)
@@ -90,6 +91,13 @@ HAND_NODES_PATH = HAND_NODE_ASSET_DIR / "hand_nodes_usd.json"
 WAY_TABLE_DIR = Path("/home/scc/pb24261876/ws/datasets/sharpa_way_tables")
 HAND_NODE_WAY_TABLE_PATH = str(WAY_TABLE_DIR / "node_way_1000_6mm_d1.npz")
 HAND_TIP_WAY_TABLE_PATH = str(WAY_TABLE_DIR / "way_excess_1000_v2_6mm_d1.npz")
+# The way tables as derived inputs of the TargetSet whose derived directory holds them (12-20, startup): each table an
+# uncompressed .npz a training start maps in place (stored_arrays.map_stored_npz: a rank copies only its grasps' grids)
+# with a header of its kind bound to the set's digest; the header's digest is the file's sha256, written and checked
+# offline (bind_way_tables at publish, derived_inputs.verify_assembled), read by the contract instead of hashing the
+# tables.
+NODE_WAY_TABLE_KIND = "derived_input/hand_node_way_table"
+TIP_WAY_TABLE_KIND = "derived_input/hand_tip_way_table"
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 # The node definition: thumb PP, DP; every other finger PP, MP, DP (finger order, proximal -> distal).
 NODE_SEGMENTS = {"thumb": ("PP", "DP"), "index": ("PP", "MP", "DP"), "middle": ("PP", "MP", "DP"),
@@ -156,27 +164,49 @@ def _sha256_of(path: str, size: int, mtime_ns: int) -> str:
     return digest.hexdigest()
 
 
+def bind_way_tables(target_set_digest: str, node_table_path, tip_table_path, provenance=()) -> None:
+    """Write the two way tables' headers (offline, where a TargetSet's tables are published: NODE_WAY_TABLE_KIND /
+    TIP_WAY_TABLE_KIND, bound to ``target_set_digest``, the digest each file's streamed sha256)."""
+    from manipulation.tasks.functional_grasping.core.targets.derived_inputs import write_assembled_header
+
+    for path, kind in ((node_table_path, NODE_WAY_TABLE_KIND), (tip_table_path, TIP_WAY_TABLE_KIND)):
+        write_assembled_header(path, kind, target_set=target_set_digest, provenance=provenance)
+
+
 def hand_node_contract(state_cfg) -> dict:
-    """The stage contract's record of the node term of a task-state configuration: the rule, the two node sets, the node file, both way tables, the rope value file and the objects' signed-distance file by content (None for
-    a path the configuration leaves empty - such a run refuses at its setup, AdjustOnTableTaskState.hand_node_way), the
-    rope value's rule, composition, detour weight (hand_rope_detour_weight), normalisation (hand_rope_normalisation) and
-    node excess weight, and the beads' depth charge."""
-    from .hand_rope import ROPE_VALUE_RULE
+    """The stage contract's record of the node term of a task-state configuration: the rule, the two node sets, the
+    node file, both way tables, the rope field (its TorchScript and lookup by content, its checks.json's name, steps,
+    noise and digests) and the objects' signed-distance file by content (None for a path the configuration leaves empty
+    - such a run refuses at its setup, AdjustOnTableTaskState.hand_node_way), the rope field's rule, detour weight
+    (hand_rope_detour_weight), noise standard deviation (hand_rope_noise_std), normalisation (hand_rope_normalisation)
+    and node excess weight, and the beads' depth charge."""
+    from .hand_rope import CHECK_KEYS, ROPE_FIELD_RULE, field_files, read_checks
+
+    from manipulation.tasks.functional_grasping.core.artifacts import read_bound_sidecar
 
     def digest(path):
         return _sha256(path) if path else None
 
+    def table_digest(path, kind):
+        # The way table's file sha256 from its header (bound to the run's set at HandNodeWay's load; checked offline).
+        return read_bound_sidecar(path, kind).digest if path else None
+
+    directory = state_cfg.hand_rope_field_path
+    files = field_files(directory) if directory else {}
+    checks = read_checks(directory) if directory else {}
     nodes = load_hand_nodes(state_cfg.hand_nodes_path)
     return {**HAND_NODE_RULE, "node_names": list(nodes.names),
             "node_sets": {name: [node for node, member in zip(nodes.names, mask) if member]
                           for name, mask in node_sets(nodes).items()},
             "nodes_sha256": digest(state_cfg.hand_nodes_path),
-            "node_way_table_sha256": digest(state_cfg.hand_node_way_table_path),
-            "tip_way_table_sha256": digest(state_cfg.hand_tip_way_table_path),
-            "rope_value": {**ROPE_VALUE_RULE, "detour_weight": float(state_cfg.hand_rope_detour_weight),
+            "node_way_table_sha256": table_digest(state_cfg.hand_node_way_table_path, NODE_WAY_TABLE_KIND),
+            "tip_way_table_sha256": table_digest(state_cfg.hand_tip_way_table_path, TIP_WAY_TABLE_KIND),
+            "rope_field": {**ROPE_FIELD_RULE, "detour_weight": float(state_cfg.hand_rope_detour_weight),
+                           "noise_std": float(state_cfg.hand_rope_noise_std),
                            "normalisation": str(state_cfg.hand_rope_normalisation),
                            "node_excess_weight": float(state_cfg.hand_rope_node_excess_weight),
-                           "sha256": digest(state_cfg.hand_rope_value_path)},
+                           "field_sha256": digest(files.get("field")), "lookup_sha256": digest(files.get("lookup")),
+                           "checks": {key: checks[key] for key in CHECK_KEYS} if checks else None},
             "bead_depth": {**BEAD_DEPTH_RULE, "sdf_sha256": digest(state_cfg.hand_rope_sdf_path)}}
 
 
@@ -259,7 +289,9 @@ def hand_node_terms(
     angle_max: wp.array(dtype=float), approach_angle: wp.array(dtype=float), height: wp.array(dtype=float),
     chain_points: wp.array(dtype=wp.vec3), chain_points_reference: wp.array(dtype=wp.vec3),
     chain_object: wp.array(dtype=wp.int64), chain_straight: wp.array(dtype=float),
-    chain_charged: wp.array(dtype=float), chain_ok: wp.array2d(dtype=int), chain_excess: wp.array(dtype=float)):
+    chain_charged: wp.array(dtype=float), chain_ok: wp.array2d(dtype=int), chain_excess: wp.array(dtype=float),
+    node_index: wp.array2d(dtype=int), target_row: wp.array(dtype=wp.int64), field_nodes: wp.array(dtype=wp.vec3),
+    field_row: wp.array(dtype=wp.int64)):
     """The node term of environment n (module docstring): W_k, theta_k (way, angle) of every node, the gate set's maxima
     (way_max / angle_max), the reference hand's signed height h, and the inputs of its five finger chains (hand_rope.py):
     the chain points x_k in the object frame - the node centres at their chain points (``node_chain`` /
@@ -271,8 +303,10 @@ def hand_node_terms(
     sd(x_k)) of the point's radius (``node_radius`` / ``extra_radius``) and the object's signed distance
     (object_sdf.bead_depth on the object row's cropped grid ``sdf_*``) and a node's way-table detour excess
     (``chain_excess``; flat (environments x 5 x 5,) arrays, 0 for the padding), and the chain's validity (every point
-    finite and a bound target; an invalid chain's points are its reference - finite inputs of the query - and its
-    distances 0).
+    finite and a bound target; an invalid chain's points are its reference - finite inputs of the field - and its
+    distances 0); the rope field's inputs: each valid chain point at its field node ``node_index`` (5, 5) in
+    ``field_nodes`` (flat (environments x FIELD_NODES,)) and the target row's grasp row ``target_row`` (0 without a bound
+    target) in ``field_row``.
     Poses xyzw like the free-way kernels; ``node_body[k]`` the index of node k's link in ``poses``' second axis;
     ``field`` (targets, nodes) the grid of each (target row, node); ``reference`` its link orientation under the
     reference grasp in the object frame; ``in_gate`` (nodes,) 1 for the gate set's members (HAND_GATE_SEGMENTS; until
@@ -374,7 +408,8 @@ def hand_node_terms(
                 bad = bad | (1 << xc)
     # The chains' padding (each padded point repeats the point before it, as the padded references; its distances 0)
     # and validity; an invalid chain goes back to its reference points with every distance 0 (the composition
-    # aggregates the points, hand_rope.rope_hand_terms).
+    # aggregates the points, hand_rope.rope_hand_terms); the field's nodes and grasp row.
+    field_count = field_nodes.shape[0] // chain_ok.shape[0]
     for c in range(chains):
         ok = (bad & (1 << c)) == 0
         for p in range(points):
@@ -386,10 +421,17 @@ def hand_node_terms(
                 chain_excess[i] = 0.0
             elif point_valid[c, p] == 0 and p > 0:
                 chain_points[i] = chain_points[i - 1]
+            j = node_index[c, p]
+            if j >= 0:
+                field_nodes[n * field_count + j] = chain_points[i]
         valid = int(0)
         if ok:
             valid = 1
         chain_ok[n, c] = valid
+    row = wp.int64(0)
+    if slot >= 0:
+        row = target_row[slot]
+    field_row[n] = row
     if not gate_valid:
         worst_way = float(wp.nan)
         worst_angle = float(wp.nan)
@@ -409,30 +451,31 @@ class HandNodeWay:
     offset into ``data`` (int16 in ``unit`` m; one cell size ``spacing`` for both tables), per (target, node) the link
     orientation under the reference grasp in the object frame (``reference`` (T, NODE_COUNT, 4) xyzw), the nodes' robot
     bodies, link-frame offsets and radii, the two node sets' masks and the nodes' places in their finger chains; the
-    rope value of the rows' grasps (``rope_value_path``, hand_rope.HandRopeValue: only the objects of these rows) and
-    those objects' signed-distance grids (``sdf_path``, object_sdf.ObjectSDF). Refused unless both tables describe these
-    nodes (the fingertip table's focal_dp / dp_links, the node table's node_link / node_offset_link_m / node_radius_m),
-    share a cell size and unit, and hold every (grasp, node) of the run's targets, the rope value file every grasp, the
-    SDF file every object, with a crop clearance of at least every node radius. ``targets_data``: the run's TargetSet targets
+    rope field of the rows (``field_path``, hand_rope.HandRopeField: exported for the run's target set ``scene_digest``
+    of the grasp set ``grasp_digest``) and the signed-distance grids of the rows' objects (``sdf_path``,
+    object_sdf.ObjectSDF). Refused unless both tables describe these nodes (the fingertip table's focal_dp / dp_links,
+    the node table's node_link / node_offset_link_m / node_radius_m), share a cell size and unit, and hold every (grasp,
+    node) of the run's targets, the rope field every target, the SDF file every object, with a crop clearance of at
+    least every chain point radius. ``targets_data``: the run's TargetSet targets
     (their reference joints in SHARPA_JOINT_NAMES order, reference palm pose in the object frame); ``grasp_ids``: per
     target id its grasp's id (TargetSet.grasp_ids); ``robot``: the articulation (body names, joint names). The reference
     hand's depth points (reference_depth.reference_hand_points of the sorted targets: ``depth_points``, on the device
     the shared palm-frame points ``shared_points``, the grasps' object-frame points ``grasp_points`` with
     ``grasp_start`` / ``slot_grasp``, the reference palm pose ``reference_palm_position`` / ``_quaternion``).
     ``__call__(tracker)``: the node kernel (the tracker's node buffers, the reference hand's height and the chains' inputs),
-    then the rope value's query and composition (the chain values D_f and Xc) at the detour weight ``detour_weight``,
-    the normalisation ``normalisation`` and the node excess weight ``node_excess_weight`` (hand_rope.HandRopeValue).
-    The chains' points other than the nodes (the rope value file's roots and fingertips) are the kernel's extra points
-    (``extra_*``: robot body, link-frame offset, chain, place, radius); the file's node points must be the node file's
-    (link, offset, radius)."""
+    then the rope field's forward and composition (the chain values D_f and Xc) at the detour weight ``detour_weight``,
+    the normalisation ``normalisation`` and the node excess weight ``node_excess_weight`` (hand_rope.HandRopeField);
+    ``reset(env_ids, count)``: the field's noise (standard deviation ``noise_std``) of those environments drawn afresh. The chains' points other than the
+    nodes (hand_rope.chain_extra_points: the roots and fingertips) are the kernel's extra points (``extra_*``: robot
+    body, link-frame offset, chain, place, radius)."""
 
     def __init__(self, nodes: HandNodes, node_table_path, tip_table_path, targets_data, grasp_ids, robot, device,
-                 rope_value_path, sdf_path, detour_weight: float = DETOUR_WEIGHT, normalisation: str = NORMALISATION,
-                 node_excess_weight: float = 0.0):
+                 field_path, sdf_path, scene_digest, grasp_digest, detour_weight: float = DETOUR_WEIGHT,
+                 normalisation: str = NORMALISATION, node_excess_weight: float = 0.0, noise_std: float = NOISE_STD):
         from manipulation.robots import SHARPA_JOINT_NAMES
         from manipulation.tasks.functional_grasping.core.sensing.hand_kinematics import HandLinkKinematics
 
-        from .hand_rope import HandRopeValue, chain_layout
+        from .hand_rope import HandRopeField, chain_extra_points, chain_layout
         from .object_sdf import ObjectSDF
 
         self.device = torch.device(device)
@@ -442,8 +485,8 @@ class HandNodeWay:
         ids = [int(target.target_id) for target in targets_data]
         if not ids or len(set(ids)) != len(ids):
             raise ValueError("The hand node term needs the run's distinct target ids.")
-        tip = self._read(tip_table_path, TIP_TABLE_KEYS)
-        node = self._read(node_table_path, NODE_TABLE_KEYS)
+        tip = self._read(tip_table_path, TIP_TABLE_KEYS, TIP_WAY_TABLE_KIND, scene_digest)
+        node = self._read(node_table_path, NODE_TABLE_KEYS, NODE_WAY_TABLE_KIND, scene_digest)
         if [str(link) for link in tip["dp_links"]] != [f"right_{finger}_DP" for finger in FINGERS]:
             raise ValueError(f"The fingertip way table's DP links {tip['dp_links'].tolist()} are not thumb .. pinky.")
         others = [k for k, segment in enumerate(nodes.segments) if segment != "DP"]
@@ -521,32 +564,22 @@ class HandNodeWay:
         # The gate set's mask (HAND_GATE_SEGMENTS).
         self.in_gate = torch.tensor(node_sets(nodes)["gate"], dtype=torch.int32, device=self.device)
         # The finger chains (hand_rope.py): each node's chain, its place there and its radius (the bead's depth
-        # charge); the rope value of the rows' grasps in this term's (sorted) order and the signed distance of their
-        # objects, in the rope value's local object rows; the chains' other points (roots, fingertips) from the file.
+        # charge); the rope field of the rows in this term's (sorted) order and the signed distance of their objects,
+        # in the field's local object rows; the chains' other points (roots, fingertips, hand_rope.chain_extra_points).
         node_chain, node_point = chain_layout(nodes)
         self.node_chain, self.node_point = (torch.tensor(column, dtype=torch.int32, device=self.device)
                                             for column in (node_chain, node_point))
         self.node_radius = torch.tensor(nodes.radii_m, dtype=torch.float32, device=self.device)
-        self.rope_value_path, self.sdf_path = str(rope_value_path), str(sdf_path)
+        self.field_path, self.sdf_path = str(field_path), str(sdf_path)
         self.rope_grasps = [int(grasp_ids[target]) for target in ids]
-        self.rope = HandRopeValue(rope_value_path, self.rope_grasps, self.device, detour_weight, normalisation,
-                                  node_excess_weight)
+        self.rope = HandRopeField(field_path, ids, self.rope_grasps, scene_digest, grasp_digest, self.device,
+                                  detour_weight, normalisation, node_excess_weight, noise_std)
         self.chain_reference = self.rope.reference.reshape(-1, 3).contiguous()           # (T x 5 x 5, 3)
-        point_valid = self.rope.chain_valid.cpu().numpy().astype(bool)
-        radii = self.rope.chain_geometry.cpu().numpy()[:, :point_valid.shape[1]]
-        at_node = {(c, p): k for k, (c, p) in enumerate(zip(node_chain, node_point))}
         extra = []
-        for c, p in zip(*np.nonzero(point_valid)):
-            link, offset = self.rope.chain_links[c][p], self.rope.chain_offsets[c, p]
-            k = at_node.get((int(c), int(p)))
-            if k is None:
-                if link not in body_names:
-                    raise ValueError(f"The robot has no chain link {link}.")
-                extra.append((body_names.index(link), offset, int(c), int(p), float(radii[c, p])))
-            elif (link != nodes.links[k] or not np.allclose(offset, nodes.offsets_m[k], rtol=0.0, atol=1e-6)
-                  or not np.isclose(radii[c, p], nodes.radii_m[k], rtol=0.0, atol=1e-6)):
-                raise ValueError(f"The rope value file's {link} point {offset} (radius {radii[c, p]}) is not node "
-                                 f"{nodes.names[k]}.")
+        for c, p, link, offset, radius in chain_extra_points():
+            if link not in body_names:
+                raise ValueError(f"The robot has no chain link {link}.")
+            extra.append((body_names.index(link), offset, c, p, radius))
         self.extra_body = torch.tensor([e[0] for e in extra], dtype=torch.int32, device=self.device)
         self.extra_offset = torch.tensor(np.asarray([e[1] for e in extra], np.float32).reshape(-1, 3), device=self.device)
         self.extra_chain, self.extra_point = (torch.tensor([e[j] for e in extra], dtype=torch.int32, device=self.device)
@@ -599,25 +632,32 @@ class HandNodeWay:
         self.exposure_finger_weights = device_tensor(exposure.finger_weights.reshape(-1), torch.int32)
         self.exposure_per_finger = int(exposure.fingers.shape[2])
         self._launch = None
+        self._rows_launch = None                     # a restore's row subset (rows): its own argument cache
         if self.device.type == "cuda":
             from manipulation.tasks.functional_grasping.core.kernels.launch import CachedLaunch
 
             self._launch = CachedLaunch(hand_node_terms, self.device)
+            self._rows_launch = CachedLaunch(hand_node_terms, self.device)
 
     @staticmethod
-    def _read(path, keys) -> dict:
-        with np.load(path, allow_pickle=False) as payload:
-            missing = [key for key in keys if key not in payload.files]
-            if missing:
-                raise ValueError(f"The way table {path} lacks {missing}.")
-            return {key: payload[key] for key in keys}
+    def _read(path, keys, kind, target_set) -> dict:
+        """The table's ``keys`` mapped in place (only the grids the run's grasps read are copied) after its header's
+        binding (``kind``, the run's TargetSet ``target_set``; the digest is checked offline)."""
+        from manipulation.tasks.functional_grasping.core.targets.derived_inputs import read_bound
+        from manipulation.tasks.functional_grasping.core.targets.stored_arrays import map_stored_npz
+
+        read_bound(path, kind, target_set=target_set)
+        members = map_stored_npz(path)
+        missing = [key for key in keys if key not in members]
+        if missing:
+            raise ValueError(f"The way table {path} lacks {missing}.")
+        return {key: members[key] for key in keys}
 
     def arguments(self, goal, poses, objects, origins, table_height, outputs, chains, node_body=None):
         """The kernel's arguments (``origins`` (envs, 3) the environment origins and ``table_height`` [m] the table
         surface height over them: the table top origins[:, 2] + table_height; ``outputs``: way, angle, way_max,
-        angle_max, approach angle, signed height; ``chains``: chain buffers
-        of the rows,
-        hand_rope.HandRopeValue.bind / chain_buffers)."""
+        angle_max, approach angle, signed height; ``chains``: chain buffers of the rows, hand_rope.HandRopeField.bind /
+        chain_buffers)."""
         sdf = self.sdf
         return (goal, self.targets, self.node_body if node_body is None else node_body, self.node_offset, self.field,
                 self.reference, self.origin, self.centre, self.shape, self.offset, self.spacing, self.unit, self.data,
@@ -629,7 +669,8 @@ class HandNodeWay:
                 self.grasp_points, self.grasp_start, self.slot_grasp, self.reference_approach,
                 origins, float(table_height), *outputs,
                 chains["points"].view(-1, 3), chains["reference"].view(-1, 3), chains["object"],
-                chains["straight"].view(-1), chains["charged"].view(-1), chains["ok"], chains["excess"].view(-1))
+                chains["straight"].view(-1), chains["charged"].view(-1), chains["ok"], chains["excess"].view(-1),
+                self.rope.node_index, self.rope.target_row, chains["nodes"].view(-1, 3), chains["row"])
 
     def run(self, arguments, count: int, cached: bool = False) -> None:
         if not count:
@@ -647,8 +688,9 @@ class HandNodeWay:
         """This tick's node term of every environment into the tracker's buffers: the node kernel (the ways, angles,
         gate maxima, the reference hand's signed height tracker.target_reference_height_m over the table top of
         tracker._sample_object_clearance - the scene's environment origins' z plus cfg.table_surface_height_m - and the
-        chains' inputs), then the rope value (hand_rope.HandRopeValue: the chain values D_f and Xc) - three launches on
-        CUDA, no host synchronisation."""
+        chains' and the field's inputs), then the rope field (hand_rope.HandRopeField: the composition into the chain
+        values D_f and Xc; its forward over every row at the control step's last substep, the tracker's endpoint tick
+        tracker._endpoint_sample, else over the rows a reset changed) - no host synchronisation."""
         outputs = (tracker.target_node_way_m, tracker.target_node_angle_rad, tracker.target_node_way_max_m,
                    tracker.target_node_angle_max_rad, tracker.target_approach_angle_rad,
                    tracker.target_reference_height_m)
@@ -658,7 +700,41 @@ class HandNodeWay:
                                    tracker._asset.data.root_link_pose_w.torch, tracker._env.scene.env_origins,
                                    tracker.cfg.table_surface_height_m, outputs, chains)
         self.run(arguments, count, cached=True)
-        self.rope(tracker.target_chain_value_m, tracker.target_node_excess_max_m)
+        self.rope(tracker.target_chain_value_m, tracker.target_node_excess_max_m, tracker._endpoint_sample)
+
+    def rows(self, tracker, env_ids: torch.Tensor) -> None:
+        """The node term of the environments ``env_ids`` (M,) int64 only (a restore's rows): the node kernel over their
+        gathered inputs into fresh M-row outputs and chain buffers, their rope value (hand_rope.HandRopeField.
+        rows_value: the rows' own noise), written into the tracker's rows - each row's bits as __call__'s (a row reads
+        only its own inputs; the field's forward up to its batch-size dependence); the other rows untouched. The
+        launches and the gathers / writes, no host synchronisation."""
+        count = len(env_ids)
+        if not count:
+            return
+        self.rope.bind(len(tracker.episode_goal_index))
+        targets = (tracker.target_node_way_m, tracker.target_node_angle_rad, tracker.target_node_way_max_m,
+                   tracker.target_node_angle_max_rad, tracker.target_approach_angle_rad,
+                   tracker.target_reference_height_m, tracker.target_chain_value_m, tracker.target_node_excess_max_m)
+        outputs = tuple(torch.empty((count, *target.shape[1:]), dtype=target.dtype, device=self.device)
+                        for target in targets)
+        chains = self.rope.chain_buffers(count)
+        arguments = self.arguments(tracker.episode_goal_index[env_ids].contiguous(),
+                                   tracker._robot.data.body_link_pose_w.torch[env_ids].contiguous(),
+                                   tracker._asset.data.root_link_pose_w.torch[env_ids].contiguous(),
+                                   tracker._env.scene.env_origins[env_ids].contiguous(),
+                                   tracker.cfg.table_surface_height_m, outputs[:6], chains)
+        if self._rows_launch is not None:
+            self._rows_launch(count, arguments)
+        else:
+            self.run(arguments, count)
+        self.rope.rows_value(chains, env_ids, outputs[6], outputs[7])
+        for target, output in zip(targets, outputs, strict=True):
+            target.index_copy_(0, env_ids, output)
+
+    def reset(self, env_ids, count: int) -> None:
+        """The rope field's noise of the environments ``env_ids`` (of ``count``) drawn afresh (every reset and restore,
+        before the episode's first values: hand_rope.HandRopeField.reset)."""
+        self.rope.reset(env_ids, count)
 
     def exposure_tables(self) -> tuple:
         """The seated exposure's tables (seated_exposure.seated_exposure; the best-so-far launch reads them once per
@@ -718,6 +794,7 @@ class FinalBandNodeReference:
 
 __all__ = ["FINGERS", "FinalBandNodeReference", "HAND_DIRECTION_SEGMENTS", "HAND_GATE_SEGMENTS",
            "HAND_NODES_PATH", "HAND_NODE_RULE", "HAND_NODE_WAY_TABLE_PATH", "HAND_TIP_WAY_TABLE_PATH",
-           "HandNodeWay", "HandNodes", "NODE_COUNT", "NODE_SEGMENTS", "NODE_TABLE_KEYS", "TIP_TABLE_KEYS",
+           "HandNodeWay", "HandNodes", "NODE_COUNT", "NODE_SEGMENTS", "NODE_TABLE_KEYS", "NODE_WAY_TABLE_KIND",
+           "TIP_TABLE_KEYS", "TIP_WAY_TABLE_KIND", "bind_way_tables",
            "WAY_TABLE_DIR", "hand_node_contract", "hand_node_terms", "load_hand_nodes", "node_set_mask", "node_sets",
            "rotation_angle"]

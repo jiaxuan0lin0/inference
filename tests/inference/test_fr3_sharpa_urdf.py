@@ -113,7 +113,8 @@ def test_urdf_matches_usd(adapter: str) -> None:
         q = {name: rng.uniform(float(limit.get("lower")), float(limit.get("upper"))) for name, limit in revolute.items()}
         expected, actual = usd_poses(ROOT / mount.usd, q), urdf_poses(urdf, q)
         common = sorted(set(expected) & set(actual))
-        assert len(common) >= 8 + 1 + 33, common
+        # The arm, the bracket, the palm and the hand's moving links (the USD merges the fixed pads into them).
+        assert len(common) >= 8 + 1 + 24, common
         for body in common:
             np.testing.assert_allclose(actual[body][:3, 3], expected[body][:3, 3], atol=1e-5, err_msg=body)
             np.testing.assert_allclose(actual[body][:3, :3], expected[body][:3, :3], atol=1e-5, err_msg=body)

@@ -92,8 +92,8 @@ def normalized_columns() -> tuple[dict, dict]:
 class AdjustOnTableRunnerCfg(RunnerCfg):
     """The main recipe's AdjustOnTable (group HR, 11-09): SAPG blocks (core/rl/sapg.RECIPE), the recurrent actor and
     critic (the critic's contact memory enters its value head after the LSTM), the D2 actor, 16-step rollouts (one
-    TBPTT window), 2 PPO epochs, trained from scratch. Every environment but the smoothness lanes is a PPO training lane
-    (the target sampler pools every SAPG block's stochastic hover-start episodes, the balanced tail is per block)."""
+    TBPTT window), 2 PPO epochs, trained from scratch. Every environment is a PPO training lane (the target sampler
+    pools every SAPG block's stochastic hover-start episodes, the balanced tail is per block)."""
     experiment_name = "adjustontable"
     max_iterations = 2300
     num_steps_per_env = 16
@@ -127,10 +127,14 @@ class AdjustOnTableRunnerCfg(RunnerCfg):
             "object_shape",
         ],
     }
-    hand_smoothness_basis: str = "d2_net_drive"
     continuation_pool: dict = asdict(ContinuationPoolConfig())
-    # enabled False (12-09 ablation): no conditional advantage scale (advantage_scale.py).
-    advantage_scale: dict = {"enabled": True, **asdict(AdvantageScaleConfig())}  # noqa: RUF012 - configclass copies it
+    # enabled False (12-09 ablation; the default since the Newton line, user 12-19): no conditional advantage scale
+    # (advantage_scale.py).
+    advantage_scale: dict = {"enabled": False, **asdict(AdvantageScaleConfig())}  # noqa: RUF012 - configclass copies it
+    # The big-net recipe (the PhysX runs' launch overrides from 12-17; the Newton training's default, user
+    # 12-19): the actor's LSTM matrices shrink with kappa 0.04, its exploration std steps at its adaptive rate.
+    actor_lstm_square_decay = 0.04
+    std_rate_follows_actor = True
 
     def __post_init__(self) -> None:
         configure_true_state_critic(self)
@@ -166,6 +170,13 @@ class AdjustOnTableRunnerCfg(RunnerCfg):
         self.obs_groups = {**self.obs_groups, "critic": [*self.obs_groups["critic"], HAND_OBJECT_GEOMETRY_TRUE_KEY]}
         configure_runner_cfg(self)
         configure_recurrent_runner_cfg(self, critic_bypass_groups=("contact_memory_context", "fall_clawback_context"))
+        # The big-net recipe (user 12-19, see above): 1024-1024-512-512 heads on the actor and the critic, the actor's
+        # rate moved once per epoch on the ranks' mean epoch KL (rl_games' rule, threshold 0.016), capped at 1e-2.
+        self.actor.hidden_dims = [1024, 1024, 512, 512]
+        self.critic.hidden_dims = [1024, 1024, 512, 512]
+        self.algorithm.kl_schedule = "epoch_mean"
+        self.algorithm.epoch_kl_threshold = 0.016
+        self.algorithm.learning_rate_ceiling = 0.01
         self.algorithm.num_learning_epochs = 2
         # The bounds loss (12-11, the user: c1 1e-4 over the arm and hand net-drive mean latents beyond 1.1, c2 1e-3 on
         # each channel's discard beyond 0.1 full steps; core/rl/ppo.py _BoundsLoss).

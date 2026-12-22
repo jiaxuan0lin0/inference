@@ -4,28 +4,31 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from manipulation.physics.newton.model_update_graph import graph_model_updates
+
 """The per-environment physics draws a continuation-pool restore carries (user 11-20: "对于恢复出来的，他们是做一半的，这时候你让
 前后物理参数不一致我认为是一个严重的不可接受的问题").
 
-The startup draw terms (core/scene/object_density.py, core/scene/friction.py) register themselves with the environment
-(``register``). Each term has
+The startup draw terms (core/scene/object_density.py, friction.py, pd_gains.py, arm_friction.py) and the per-episode
+table height (core/mdp/arm_reset.py) register themselves with the environment (``register``). Each term has
 
 * ``draw_key``: its name in a frame's columns;
 * ``draw_fields``: name -> its per-environment record of the draw ((N, ...) float32, the critic's physics context and
   the frame's columns read it);
-* ``restore_device(ids) -> (len(ids), w)``: after the records of ``ids`` are set, write them into the simulator's
-  device-side buffers and return the values its host-side write needs;
-* ``restore_host(ids, values)``: the host-side write (PhysX takes model properties - masses, inertias, shape materials
-  - on the CPU), with ``ids`` and ``values`` on the CPU;
+* ``write(ids)``: after the records of ``ids`` are set, write them into the simulator: Newton model arrays (written in
+  place, the solver notified through Isaac Lab's model-change flags) or device tensors the physics step reads. Device
+  work only: no host access, no allocation of a buffer the physics graph captured;
 * ``draw_per_episode`` (optional, default False): the term draws anew at every reset (the table height), so a native
   episode keeps its reset's draw.
 
-A restore call (``restore``) moves every term's values to the host at once: one host synchronization per call, whatever
-the number of terms, rows or fields. A restored environment keeps the donor's physics only for the continued episode
-(Codex final review #10: a native episode with the donor's physics - a pool row's, possibly easier, dynamics - would
-count toward promotion): its next native episode gets the environment's own startup draws back (``revert``, in the
-host transfer the pool's reset makes anyway; the startup draws are kept from before the first restore). The critic's physics context is recomputed after a restore
-(``version``).
+``restore`` and ``revert`` set the records, ``write`` puts the records of a reset's environments into the simulator once
+(the reverts and the restores of one reset in one pass); all device work, no host synchronization (the PhysX line
+needed one per call, because PhysX took masses, inertias, materials and drive gains on the CPU). A restored
+environment keeps the donor's physics only for the continued episode (Codex final review #10: a native episode with the
+donor's physics - a pool row's, possibly easier, dynamics - would count toward promotion): its next native episode gets
+the environment's own startup draws back (``revert``; the pool's own host transfer tells the host whether any reset
+environment reverts, so the model is not written on resets without one or a restore). The startup draws are kept
+from before the first restore. The critic's physics context is recomputed after a write (``version``).
 """
 
 
@@ -34,10 +37,13 @@ if TYPE_CHECKING:
 
 
 def register(env: ManagerBasedEnv, term) -> None:
-    """Register a startup draw term (at its construction: the event manager's term order, the same on every rank)."""
+    """Register a draw term (at its construction: the event manager's term order, the same on every rank). The
+    first registration lets the solver replay the model updates of the terms' writes from CUDA graphs
+    (:func:`~manipulation.physics.newton.model_update_graph.graph_model_updates`)."""
     if not hasattr(env, "_physics_draw_terms"):
         env._physics_draw_terms = []
         env._physics_draws_version = 0
+        graph_model_updates(env.sim)
     env._physics_draw_terms.append(term)
 
 
@@ -46,7 +52,7 @@ def terms(env: ManagerBasedEnv) -> list:
 
 
 def version(env: ManagerBasedEnv) -> int:
-    """Bumped by every restore: the records changed."""
+    """Bumped by every restore and revert: the records changed."""
     return int(getattr(env, "_physics_draws_version", 0))
 
 
@@ -79,9 +85,8 @@ def _keep_startup(env: ManagerBasedEnv, registered: list) -> None:
 
 
 def restore(env: ManagerBasedEnv, ids: torch.Tensor, packed: torch.Tensor) -> None:
-    """Install the stored draws ``packed`` ((len(ids), width) in ``layout`` order) in the environments ``ids``: the
-    records, the simulator's device buffers, then - after one host transfer of the ids and every term's values - its
-    host-side properties."""
+    """The stored draws ``packed`` ((len(ids), width) in ``layout`` order) into the records of the environments ``ids``
+    (device), which become donors. The simulator takes them at the reset's one ``write``."""
     registered = terms(env)
     if not registered:
         return
@@ -92,22 +97,13 @@ def restore(env: ManagerBasedEnv, ids: torch.Tensor, packed: torch.Tensor) -> No
             width = value[0].numel()
             value[ids] = packed[:, column:column + width].reshape(rows, *value.shape[1:]).to(value.dtype)
             column += width
-    env._physics_draws_donor[ids] = True
-    payload = [ids.to(torch.float32)[:, None]] + [term.restore_device(ids).reshape(rows, -1) for term in registered]
-    host = torch.cat(payload, -1).cpu()
-    host_ids, column = host[:, 0].to(torch.int64), 1
-    for term, part in zip(registered, payload[1:]):
-        width = part.shape[1]
-        term.restore_host(host_ids, host[:, column:column + width])
-        column += width
-    env._physics_draws_version = version(env) + 1
+    env._physics_draws_donor.index_fill_(0, ids, True)
 
 
-def revert(env: ManagerBasedEnv, ids: torch.Tensor, mask: torch.Tensor, carry: torch.Tensor) -> torch.Tensor:
-    """The reset environments ``ids[mask]`` (native episodes of donor environments) get their own startup draws back
-    (their per-episode draws stay the reset's). Masked device work over every reset environment, then one host
-    transfer that also brings ``carry`` ((len(ids),) bool, or values float32 holds exactly) to the host - the caller's
-    own transfer (no extra host synchronization); returns ``carry`` on the host, in its dtype."""
+def revert(env: ManagerBasedEnv, ids: torch.Tensor, mask: torch.Tensor) -> None:
+    """The reset environments ``ids[mask]`` (native episodes of donor environments) get their own startup draws back in
+    their records (their per-episode draws stay the reset's); masked device work over every environment of ``ids``. The
+    simulator takes them at the reset's one ``write``."""
     registered = terms(env)
     rows = len(ids)
     for term, startup in zip(registered, env._physics_draws_startup):
@@ -115,18 +111,14 @@ def revert(env: ManagerBasedEnv, ids: torch.Tensor, mask: torch.Tensor, carry: t
             for name, value in term.draw_fields.items():
                 value[ids] = torch.where(mask.view(rows, *(1,) * (value.dim() - 1)), startup[name][ids], value[ids])
     env._physics_draws_donor[ids] &= ~mask
-    payload = [ids.to(torch.float32)[:, None], mask.to(torch.float32)[:, None], carry.to(torch.float32)[:, None]]
-    payload += [term.restore_device(ids).reshape(rows, -1) for term in registered]
-    host = torch.cat(payload, -1).cpu()
-    reverted = host[:, 1] > 0.5
-    if bool(reverted.any()):
-        host_ids, column = host[reverted, 0].to(torch.int64), 3
-        for term, part in zip(registered, payload[3:]):
-            width = part.shape[1]
-            term.restore_host(host_ids, host[reverted, column:column + width])
-            column += width
-        env._physics_draws_version = version(env) + 1
-    return host[:, 2].to(carry.dtype)
+
+
+def write(env: ManagerBasedEnv, ids: torch.Tensor) -> None:
+    """The records of the environments ``ids`` (device) into the simulator: every term's write once - a reset's
+    reverts and restores in one pass (an unchanged record is written back as it is)."""
+    for term in terms(env):
+        term.write(ids)
+    env._physics_draws_version = version(env) + 1
 
 
 def changed(env: ManagerBasedEnv) -> None:
@@ -135,4 +127,18 @@ def changed(env: ManagerBasedEnv) -> None:
     env._physics_draws_version = version(env) + 1
 
 
-__all__ = ["changed", "donors", "fields", "layout", "register", "restore", "revert", "terms", "version"]
+def own(env: ManagerBasedEnv, term, name: str, ids: torch.Tensor) -> torch.Tensor:
+    """(len(ids), ...) the environments' own value of ``term``'s record ``name``: a donor environment's startup draw
+    (a restore's donor record stays until the next reset's revert, which follows that reset's start draw), else the
+    record (its own draw, a per-episode term's this reset's). Device work, no host read."""
+    value = term.draw_fields[name][ids]
+    startup = getattr(env, "_physics_draws_startup", None)
+    kept = None if startup is None else startup[terms(env).index(term)]
+    if kept is None:
+        return value
+    donor = env._physics_draws_donor[ids].view(len(ids), *(1,) * (value.dim() - 1))
+    return torch.where(donor, kept[name][ids], value)
+
+
+__all__ = ["changed", "donors", "fields", "layout", "own", "register", "restore", "revert", "terms", "version",
+           "write"]

@@ -44,6 +44,7 @@ class PairedMemoryCodec:
                 self.columns[name] = slice(self.width, end)
                 self.width = end
         self.memory_width = self.width - self.physical_width
+        physical.attach_memory(self.memory_width)
         self.layout.append((WINDOW_LENGTH_KEY, [], self.width, self.width + 1))
         self.columns[WINDOW_LENGTH_KEY] = slice(self.width, self.width + 1)
         self.width += 1
@@ -70,11 +71,12 @@ class PairedMemoryCodec:
         finally:
             self._terminal_capture = False
 
-    def capture(self, ids):
-        """The frames of the recording lanes ``ids``: physics, the burn-in window's start memory and its length."""
+    def capture(self, ids, into=None):
+        """The frames of the recording lanes ``ids``: physics, the burn-in window's start memory and its length
+        (``into``: ContinuationStateCodec.capture's ring destination)."""
         self.capture_counts["terminal" if self._terminal_capture else "pre_step"] += 1
-        memory, length = self.burn_in.frame_memory(self.record_slot[ids], self._terminal_capture)
-        return torch.cat((self.physical.capture(ids), memory, length.to(torch.float32)[:, None]), -1)
+        return self.physical.capture(ids, self.burn_in.frame_source(self.record_slot[ids], self._terminal_capture),
+                                     into)
 
     def window_length(self, packed):
         """(rows,) int64 the burn-in window lengths of packed frames."""

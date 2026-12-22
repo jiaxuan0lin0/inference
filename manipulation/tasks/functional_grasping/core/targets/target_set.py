@@ -339,11 +339,13 @@ class TargetSet:
         return tuple(self.arrays["target_id"].tolist())
 
     def target(self, slot: int) -> Target:
-        content = self.target_content(slot)
-        return Target(slot, content["target_id"], content["object"]["object_key"],
-                      tuple(content["palm_position_object_m"]), tuple(content["palm_quaternion_object_xyzw"]),
-                      tuple(content["hand_q_rad"]), tuple(content["rest_quaternion_xyzw"]), content["rest_height_m"],
-                      content["top_height_m"])
+        # target_content's values without its copy of the whole object record (only the key is kept).
+        self._check_target_slot(slot)
+        row = {name: self.arrays[name][slot].tolist() for name in TARGET_COLUMNS}
+        key = self.metadata["objects"][int(self.arrays["object_slot"][slot])]["object_key"]
+        return Target(slot, int(self.arrays["target_id"][slot]), key, tuple(row["palm_position_object_m"]),
+                      tuple(row["palm_quaternion_object_xyzw"]), tuple(row["hand_q_rad"]),
+                      tuple(row["rest_quaternion_xyzw"]), row["rest_height_m"], row["top_height_m"])
 
     def object(self, slot: int) -> TargetObject:
         content = self.object_content(slot)
@@ -402,9 +404,12 @@ class TargetSet:
             raise ValueError("Unknown object slot")
         return {k: copy.deepcopy(v) for k, v in self.metadata["objects"][slot].items() if k != "slot"}
 
-    def target_content(self, slot: int):
-        if type(slot) is not int or not 0 <= slot < len(self.target_ids):
+    def _check_target_slot(self, slot: int) -> None:
+        if type(slot) is not int or not 0 <= slot < len(self.arrays["target_id"]):
             raise ValueError("Unknown target slot")
+
+    def target_content(self, slot: int):
+        self._check_target_slot(slot)
         return {"target_id": int(self.arrays["target_id"][slot]),
                 "object": self.object_content(int(self.arrays["object_slot"][slot])),
                 **{name: self.arrays[name][slot].tolist() for name in TARGET_COLUMNS}}
@@ -432,19 +437,27 @@ class TargetSet:
         return path
 
     def derived_path(self, kind: str) -> Path:
+        """The set's one derived artifact of ``kind``, found by its header's kind alone: its consumer checks it once
+        (derived_inputs.read_bound at a training start, read_assembled offline)."""
         if self.path is None:
             raise ValueError("Write a TargetSet before resolving its derived inputs")
-        from .derived_inputs import read_assembled
         matches = []
         for sidecar in (self.path / "derived").glob("*.header.json"):
             header = ArtifactHeader.from_dict(json.loads(sidecar.read_text()))
             if header.kind == kind:
-                candidate = Path(str(sidecar).removesuffix(".header.json"))
-                read_assembled(candidate, kind, target_set=self.digest)
-                matches.append(candidate)
+                matches.append(Path(str(sidecar).removesuffix(".header.json")))
         if len(matches) != 1:
             raise ValueError(f"TargetSet{self.path} requires one{kind} artifact; found{len(matches)}")
         return matches[0]
+
+    def verified_derived_path(self, kind: str) -> Path:
+        """derived_path with the offline check of the artifact's bytes against its header (verify_assembled): the
+        offline tools' resolution."""
+        from .derived_inputs import verify_assembled
+
+        path = self.derived_path(kind)
+        verify_assembled(path, kind, target_set=self.digest)
+        return path
 
     def subset(self, target_ids, *, provenance=()):
         selection = self.select(target_ids)

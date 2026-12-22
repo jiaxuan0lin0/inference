@@ -17,8 +17,9 @@ backstop, a per-body soft cost and the overloads' trigger diagnostics.
   sustained (the instant rule wins a tie; a non-finite hand/object sample counts as instant) with the trigger tick's
   argmax body as a per-body histogram.
 
-One Warp launch per physics tick (_object_safety_tick, after core's table part; its torch reference
-object_safety_reference, bit for bit on the CPU), no host synchronisation.
+Per physics tick object_safety_step after core's table part, inside the stage's fused safety tick (safety_tick.py;
+the standalone kernel _object_safety_tick and its torch reference object_safety_reference agree bit for bit on the
+CPU), no host synchronisation.
 """
 
 from __future__ import annotations
@@ -26,14 +27,58 @@ from __future__ import annotations
 import torch
 import warp as wp
 
-from manipulation.tensor_rows import fill_rows, row_index
-
 from ...core.kernels.warp_math import f32
 from ...core.sensing.safety import ContactSafetyState
 from .reference_guidance import KernelLaunch
 
 wp.init()
 wp.set_module_options({"fuse_fp": False, "enable_backward": False})
+
+
+@wp.func
+def object_safety_step(
+    n: int, hand_total: float, excess: float, peak: float, arg: int, invalid: bool, arm_object_n: float,
+    table_arg: int, table_peak_n: float,
+    alpha: float, backstop_n: float, soft_n: float, soft_rate: float, soft_cap: float, dt: float,
+    instant_n: float, sustained_n: float, window: wp.int64, table_instant_n: float,
+    table_latched: wp.array(dtype=wp.bool), table_seen: wp.array(dtype=wp.bool),
+    ema: wp.array(dtype=float), latched: wp.array(dtype=wp.bool), cost: wp.array(dtype=float),
+    old_steps: wp.array(dtype=wp.int64), old_seen: wp.array(dtype=wp.bool),
+    object_counts: wp.array(dtype=wp.float64), object_bodies: wp.array(dtype=wp.float64),
+    table_counts: wp.array(dtype=wp.float64), table_bodies: wp.array(dtype=wp.float64),
+    peak_out: wp.array(dtype=float)):
+    """object_safety_reference for environment ``n`` from its hand reductions (in body order: the summed hand force, the
+    soft excess, the strictly largest force from 0 and its first body), its invalid_object, arm_object and table_peak
+    rows and the first largest body of its table forces: the body of _object_safety_tick and of the fused safety tick
+    (safety_tick.py)."""
+    peak_out[n] = peak
+    total = hand_total + arm_object_n
+    smoothed = ema[n] + alpha * (total - ema[n])
+    ema[n] = smoothed
+    if invalid or smoothed >= backstop_n:
+        latched[n] = True
+    cost[n] = cost[n] + wp.min(soft_rate * excess, soft_cap) * dt
+    # The old per-body rule's would-be trigger (the episode's first).
+    steps = wp.int64(0)
+    if peak >= sustained_n:
+        steps = old_steps[n] + wp.int64(1)
+    old_steps[n] = steps
+    instant = invalid or peak >= instant_n
+    if not old_seen[n] and (instant or steps >= window):
+        old_seen[n] = True
+        if instant:
+            wp.atomic_add(object_counts, 0, wp.float64(1.0))
+        else:
+            wp.atomic_add(object_counts, 1, wp.float64(1.0))
+        wp.atomic_add(object_bodies, arg, wp.float64(1.0))
+    # The hand/table latch's trigger (core's table part ran before).
+    if table_latched[n] and not table_seen[n]:
+        table_seen[n] = True
+        if table_peak_n >= table_instant_n:
+            wp.atomic_add(table_counts, 0, wp.float64(1.0))
+        else:
+            wp.atomic_add(table_counts, 1, wp.float64(1.0))
+        wp.atomic_add(table_bodies, table_arg, wp.float64(1.0))
 
 
 @wp.kernel
@@ -48,7 +93,8 @@ def _object_safety_tick(
     object_counts: wp.array(dtype=wp.float64), object_bodies: wp.array(dtype=wp.float64),
     table_counts: wp.array(dtype=wp.float64), table_bodies: wp.array(dtype=wp.float64),
     peak_out: wp.array(dtype=float)):
-    """object_safety_reference per environment (its docstring)."""
+    """object_safety_reference per environment (its docstring): the hand reductions in body order (total, soft excess,
+    the strictly largest force from 0 and its first body) and the table's first largest body."""
     n = wp.tid()
     total = float(0.0)
     excess = float(0.0)
@@ -62,40 +108,16 @@ def _object_safety_tick(
         if f > peak:
             peak = f
             arg = b
-    peak_out[n] = peak
-    total = total + arm_object[n]
-    smoothed = ema[n] + alpha * (total - ema[n])
-    ema[n] = smoothed
-    if invalid_object[n] or smoothed >= backstop_n:
-        latched[n] = True
-    cost[n] = cost[n] + wp.min(soft_rate * excess, soft_cap) * dt
-    # The old per-body rule's would-be trigger (the episode's first).
-    steps = wp.int64(0)
-    if peak >= sustained_n:
-        steps = old_steps[n] + wp.int64(1)
-    old_steps[n] = steps
-    instant = invalid_object[n] or peak >= instant_n
-    if not old_seen[n] and (instant or steps >= window):
-        old_seen[n] = True
-        if instant:
-            wp.atomic_add(object_counts, 0, wp.float64(1.0))
-        else:
-            wp.atomic_add(object_counts, 1, wp.float64(1.0))
-        wp.atomic_add(object_bodies, arg, wp.float64(1.0))
-    # The hand/table latch's trigger (core's table part ran before this launch).
-    if table_latched[n] and not table_seen[n]:
-        table_seen[n] = True
-        table_arg = int(0)
-        largest = float(-1.0)
-        for b in range(table_forces.shape[1]):
-            if table_forces[n, b] > largest:
-                largest = table_forces[n, b]
-                table_arg = b
-        if table_peak[n] >= table_instant_n:
-            wp.atomic_add(table_counts, 0, wp.float64(1.0))
-        else:
-            wp.atomic_add(table_counts, 1, wp.float64(1.0))
-        wp.atomic_add(table_bodies, table_arg, wp.float64(1.0))
+    table_arg = int(0)
+    largest = float(-1.0)
+    for b in range(table_forces.shape[1]):
+        if table_forces[n, b] > largest:
+            largest = table_forces[n, b]
+            table_arg = b
+    object_safety_step(n, total, excess, peak, arg, invalid_object[n], arm_object[n], table_arg, table_peak[n], alpha,
+                       backstop_n, soft_n, soft_rate, soft_cap, dt, instant_n, sustained_n, window, table_instant_n,
+                       table_latched, table_seen, ema, latched, cost, old_steps, old_seen, object_counts, object_bodies,
+                       table_counts, table_bodies, peak_out)
 
 
 def object_safety_reference(hand_object, invalid_object, arm_object, table_forces, table_peak, alpha: float,
@@ -188,12 +210,10 @@ class AdjustOnTableContactSafety(ContactSafetyState):
                            f32(self.hand_object_instant_limit_n), f32(self.hand_object_sustained_limit_n),
                            int(self.sustained_limit_window_steps), f32(self.hand_table_instant_limit_n))
 
-    def reset(self, env_ids=None) -> None:
-        super().reset(env_ids)
-        ids = row_index(env_ids)
-        for value in (self.object_force_ema_n, self.cumulative_object_force_cost, self.old_object_trigger_seen,
-                      self.table_trigger_seen):
-            fill_rows(value, ids, 0)
+    def reset_rows(self) -> list:
+        return [*super().reset_rows(), *((value, 0) for value in (
+            self.object_force_ema_n, self.cumulative_object_force_cost, self.old_object_trigger_seen,
+            self.table_trigger_seen))]
 
     def arguments(self, object_forces_n, invalid_object, table_forces_n, table_peak_n) -> tuple:
         """_object_safety_tick's (and object_safety_reference's) arguments: the hand bodies' columns of the object

@@ -48,11 +48,14 @@ def hull_table_clearance(
     object_pose_w: torch.Tensor,
     table_surface_z_w: torch.Tensor,
     catalog,
+    rows: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Lowest point of each environment's dataset object above a horizontal table.
 
     ``catalog`` is the scene's :class:`ObjectCatalog`; its convex-hull vertices give the exact support function of
     the union of the object's convex collision pieces. Invalid poses return negative infinity, like the box version.
+    ``rows``: the poses are those of these environments only (ObjectCatalog.lowest_point_offset_rows: each row's
+    value is the all-environment call's).
     """
     if object_pose_w.ndim != 2 or object_pose_w.shape[-1] != 7:
         raise ValueError("object_pose_w must have shape (N, 7).")
@@ -61,19 +64,12 @@ def hull_table_clearance(
     norm = torch.linalg.vector_norm(object_pose_w[:, 3:7], dim=-1)
     clearance = (
         object_pose_w[:, 2]
-        + catalog.lowest_point_offset(object_pose_w[:, 3:7]).to(object_pose_w.dtype)
+        + (catalog.lowest_point_offset(object_pose_w[:, 3:7]) if rows is None
+           else catalog.lowest_point_offset_rows(rows, object_pose_w[:, 3:7])).to(object_pose_w.dtype)
         - table_surface_z_w
     )
     finite = torch.isfinite(object_pose_w).all(-1) & torch.isfinite(table_surface_z_w) & (norm > 1.0e-12)
     return torch.where(finite & torch.isfinite(clearance), clearance, torch.full_like(clearance, -torch.inf))
-
-
-def object_table_force_magnitude(force_matrix_w: torch.Tensor) -> torch.Tensor:
-    """Read the dedicated one-Table/one-Object reporter without cancellation."""
-    if force_matrix_w.ndim != 4 or force_matrix_w.shape[1:] != (1, 1, 3):
-        raise ValueError("Table/Object force_matrix_w must have shape (N, 1, 1, 3).")
-    force = torch.linalg.vector_norm(force_matrix_w[:, 0, 0], dim=-1)
-    return torch.nan_to_num(force, nan=torch.inf, posinf=torch.inf, neginf=torch.inf)
 
 
 def object_table_recovery_costs(

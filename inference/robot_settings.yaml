@@ -1,5 +1,5 @@
 provenance:
-  checkpoint: aot_newton_b9cap/model_15200.pt
+  checkpoint: aot_newton_b9cap/model_16800.pt
   stage: adjustontable
   schema_version: 211
   trained_commit: 6773c540aa90a41f8a884acac6ca4e6453cd9684

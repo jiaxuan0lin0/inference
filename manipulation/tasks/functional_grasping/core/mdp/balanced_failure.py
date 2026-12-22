@@ -14,9 +14,8 @@ to its terminal transition, with the episode's rate ``kappa_e = kappa_b`` of its
 latched at its reset, ``kappa_b = g_b * [c_hat_b - delta]_+``. Every block keeps its own schedule (user 12-03:
 "改成各算各的"; until then the leader's statistics set one rate for every block, and in aot_fr3_T5_nt_straight_4g the
 leader's rising waiting cost drove kappa from 0 to 0.89 while the leader collapsed): its statistics come from its own
-training lanes' episodes, and every environment pays its block's rate - the smoothness lanes
-(core/rl/smoothness_lanes.py), which act with their own block's id, pay their block's and feed no block. Without SAPG
-every training lane is one block.
+training lanes' episodes (every environment is one), and every environment pays its block's rate. Without SAPG every
+training lane is one block.
 
 - ``c_hat_b`` [1/s]: block b's waiting path's cost rate - an EMA over its completed time-out episodes (neither failure
   nor success) of ``c_i = sum_j gamma^(j-1) cost_ij / (dt sum_j gamma^(j-1))`` (cost_ij = minus the weighted per-step
@@ -76,8 +75,8 @@ from isaaclab.managers import ManagerTermBase, RewardTermCfg
 from manipulation.tensor_rows import fill_rows, row_index
 
 from ..constants import DISCOUNT
+from ..newton.solver_health import fault_mask
 from ..rl.sapg import POLICY_BLOCK_GROUP
-from ..rl.smoothness_lanes import training_lanes
 from ..targets.target_sampling import LADDER_START_SOURCE_NATIVE_HOVER
 from ..task_state.tracker import get_task_state
 from . import balanced_failure_kernel as cohort
@@ -162,7 +161,8 @@ class BalancedFailureTail(ManagerTermBase):
                                         cost_num=torch.zeros(n, device=env.device),
                                         cost_den=torch.zeros(n, device=env.device),
                                         first_paid=torch.full((n,), -1, dtype=torch.long, device=env.device))
-        initial_g = self._block_values(cfg.params.get("initial_g", 0.0), "initial_g")
+        # Isaac Lab fills omitted parameters from __call__'s signature (ManagerTermBase.__init__): its defaults apply.
+        initial_g = self._block_values(cfg.params["initial_g"], "initial_g")
         if not bool(((initial_g >= 0.0) & (initial_g <= 1.0)).all()):
             raise ValueError("initial_g must lie in [0, 1].")
         columns = self._ladder_counts.columns.count if self._ladder is not None else 2
@@ -171,8 +171,7 @@ class BalancedFailureTail(ManagerTermBase):
         # EMAs, cohort columns 2..: blocks x columns), updated on the device; ``lanes`` are the blocks' training lanes
         # over every rank (the weights of the logged lane means).
         self.schedule = SimpleNamespace(g=initial_g,
-                                        cost_rate=self._block_values(cfg.params.get("initial_cost_rate",
-                                                                                    INITIAL_COST_RATE),
+                                        cost_rate=self._block_values(cfg.params["initial_cost_rate"],
                                                                      "initial_cost_rate"),
                                         cost_a=blocks.clone(), cost_b=blocks.clone(),
                                         success_a=blocks.clone(), success_b=blocks.clone(),
@@ -228,19 +227,14 @@ class BalancedFailureTail(ManagerTermBase):
 
     def _policy_blocks(self) -> torch.Tensor:
         """(N,) every environment's SAPG block (sapg.bind_policy_blocks; 0 without SAPG): the block whose rate its
-        episodes pay. The smoothness lanes carry their own block's (sapg.BlockLayout)."""
+        episodes pay and whose statistics they feed."""
         env = self._env
         ids = getattr(env, "policy_block_ids", None)
         return torch.zeros(env.num_envs, dtype=torch.long, device=env.device) if ids is None else ids
 
-    def _statistics_blocks(self) -> torch.Tensor:
-        """(N,) the block whose statistics each environment's episodes feed: its block on a training lane, -1 on a
-        smoothness lane (in no block's statistics, core/rl/smoothness_lanes.py)."""
-        return torch.where(training_lanes(self._env), self._policy_blocks(), -1)
-
     def _block_membership(self) -> torch.Tensor:
         """(N, blocks) bool: the training lanes of every block."""
-        return self._statistics_blocks()[:, None] == self._fixed_block_ids
+        return self._policy_blocks()[:, None] == self._fixed_block_ids
 
     def _step_cost(self) -> torch.Tensor:
         """Minus this step's weighted reward of the *_cost terms (computed before this term) [reward units]."""
@@ -261,8 +255,9 @@ class BalancedFailureTail(ManagerTermBase):
         return values
 
     # -- reward -------------------------------------------------------------------------------------------------
-    def __call__(self, env, update_steps: int | None = None, initial_g: float | Sequence[float] | None = None,
-                 initial_cost_rate: float | Sequence[float] | None = None, delta: float | None = None) -> torch.Tensor:
+    def __call__(self, env, update_steps: int | None = None, initial_g: float | Sequence[float] = 0.0,
+                 initial_cost_rate: float | Sequence[float] = INITIAL_COST_RATE,
+                 delta: float | None = None) -> torch.Tensor:
         manager = env.termination_manager
         elapsed = env.episode_length_buf
         failed = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
@@ -277,9 +272,9 @@ class BalancedFailureTail(ManagerTermBase):
         weight = self._fixed_discount_powers[(elapsed - 1).clamp(0, self.horizon)]
         self.episodes.cost_num += weight * self._step_cost()
         self.episodes.cost_den += weight * self.dt
-        done = manager.dones
-        blocks = self._statistics_blocks()
-        ended = done & (blocks >= 0)
+        # A solver-faulted ending (core/newton/solver_health.py) has no task outcome: no cohort, failure or wait row.
+        ended = manager.dones & ~fault_mask(env)
+        blocks = self._policy_blocks()
         remaining = (self.horizon - elapsed).clamp(0, self.horizon)
         tail = torch.where(failed, self.episodes.kappa * self._fixed_unit_tail[remaining], torch.zeros_like(remaining,
                                                                                                           dtype=torch.float32))
@@ -289,15 +284,14 @@ class BalancedFailureTail(ManagerTermBase):
             # row, 0 unless it ended counted (no host selection).
             counted = (ended & self._hover_start_episodes()).float()
             slots = self.episodes.start_update % self.cohort_slots
-            rows = blocks.clamp_min(0)
-            self.counters.cohorts.index_put_((slots, rows, torch.zeros_like(slots)), succeeded.float() * counted,
+            self.counters.cohorts.index_put_((slots, blocks, torch.zeros_like(slots)), succeeded.float() * counted,
                                              accumulate=True)
-            self.counters.cohorts.index_put_((slots, rows, torch.ones_like(slots)), counted, accumulate=True)
+            self.counters.cohorts.index_put_((slots, blocks, torch.ones_like(slots)), counted, accumulate=True)
         else:
             # The ladder's cohorts (native hover starts; g's numerator: paid a row, did not fail), its diagnostics
             # and the failures' tails, by block: one launch, no host read.
             ladder = self._ladder
-            self._ladder_counts(done=done, block=blocks, source=ladder.ended_source, confirmed=ladder.ended_h,
+            self._ladder_counts(done=ended, block=blocks, source=ladder.ended_source, confirmed=ladder.ended_h,
                                 start=ladder.ended_h0, paid=ladder.ended_paid, paid_mask=ladder.ended_paid_mask,
                                 final=ladder.ended_final, ended_failed=ladder.ended_failed, failure=failed,
                                 elapsed=elapsed,
@@ -450,7 +444,7 @@ def balanced_failure_contract(env) -> dict | None:
                      "over its native-hover start cohorts (EMA counts; tracker.ladder.ended_source)")
     return {"kind": "balanced_absorbing_failure_tail", "gamma": float(DISCOUNT),
             "blocks": "every SAPG block its own schedule from its own training lanes (one block without SAPG); every "
-                      "environment pays its block's kappa (a smoothness lane its own block's)",
+                      "environment pays its block's kappa",
             "kappa": "g_b * max(c_hat_b - delta, 0) of the environment's block, latched at reset",
             "delta": float(term.params["delta"]),
             "c_hat": {"samples": "completed time-out episodes of the block's stochastic training lanes",

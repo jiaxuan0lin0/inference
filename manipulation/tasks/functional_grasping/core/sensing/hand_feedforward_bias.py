@@ -28,13 +28,12 @@ cancellation from inside the soft range. A joint pushed out by a contact or a ne
 nor does the net torque left after the cancellation. ``a_stop`` does not oppose the PD (the pull-back is already
 cancelled): it loads the stop, or with contact possibly the object - the angle cannot tell - so it is exempt for a
 supported finger and charged in free air. A finger is supported for a control step when
-any body of it (MC / MCP_VL / PP / MP / distal and the fingertip pad) has a strictly positive raw Object or Table point
-load at the last tick of the previous control step or at any tick of this one, or when that data is unknown (sensor not
-yet stepped after a reset, a full raw-contact buffer, an inconsistent or non-finite entry, the first control step after a
-reset). Per finger and tick the meter adds ``sum_j H(a_j / s0_j)`` for both cases (``a_motion`` alone for a supported
+a contact row of it (MC / MCP_VL / PP / MP / distal shell and the fingertip pad) carries a strictly positive (or
+non-finite) summed Object or Table normal force (core/sensing/contact_sensing.ContactSensing.finger_support) at the last
+tick of the previous control step or at any tick of this one, or in the first control step after a reset. Per finger and tick the meter adds ``sum_j H(a_j / s0_j)`` for both cases (``a_motion`` alone for a supported
 finger, ``a_motion + a_stop`` otherwise) and the step uses the case of the finger's interval support flag; the step cost
 is ``rho`` times the tick mean, summed over the fingers (``H`` the unit pseudo-Huber, ``rho = 1 + sqrt 2``, ``s0`` the
-fixed cost unit, velocity limit x 0.05 s = the 20 Hz position increment: hand_command_over_limit.HAND_STATE_COST_UNIT_S),
+fixed cost unit, 0.075 rad = the 20 Hz position increment at 1.5 rad/s: hand_command_over_limit.HAND_STATE_COST_UNIT_RAD),
 charged with ``hand_command_over_limit_cost``'s weight -0.15: one cost unit costs 0.15 per second, as one full discarded
 increment does in the range part. The support interval is the control step (4 physics ticks at 60 Hz, 12 at 20 Hz).
 """
@@ -74,72 +73,6 @@ def joint_fingers(joint_names: Sequence[str]) -> torch.Tensor:
             raise ValueError(f"Hand joint {name!r} belongs to no finger")
         out.append(HAND_FINGERS.index(part))
     return torch.tensor(out)
-
-
-def sensor_fingers(sensor_names: Sequence[str]) -> torch.Tensor:
-    """Finger index of every hand contact sensor (-1 for the palm)."""
-    return torch.tensor([next((i for i, finger in enumerate(HAND_FINGERS) if name.startswith(finger + "_")), -1)
-                         for name in sensor_names])
-
-
-def finger_incidence(sensor_finger: torch.Tensor) -> torch.Tensor:
-    """(S, 5) float incidence of sensors and fingers (palm rows zero)."""
-    out = torch.zeros(len(sensor_finger), len(HAND_FINGERS))
-    for row, finger in enumerate(sensor_finger.tolist()):
-        if finger >= 0:
-            out[row, finger] = 1.0
-    return out
-
-
-def raw_pair_touched(force, counts, starts, capacity: int, scratch: torch.Tensor | None = None) -> torch.Tensor:
-    """(rows, filters) bool: a strictly positive (or non-finite) point load in the pair's raw contact slice, or unknown
-    data for it (a slice outside the buffer); every pair when the buffer is full (possibly truncated). No host sync.
-    ``force`` (capacity,) point normal-force magnitudes, ``counts`` / ``starts`` (rows, filters) integers."""
-    numel = force.numel()
-    positive = ~(force <= 0.0)                                         # NaN counts as load
-    if scratch is None or scratch.numel() != numel + 1:
-        scratch = torch.zeros(numel + 1, dtype=torch.int32, device=force.device)
-    scratch[:1].zero_()                                                # no host value to copy
-    torch.cumsum(positive, 0, dtype=torch.int32, out=scratch[1:])
-    starts, counts = starts.to(torch.long), counts.to(torch.long)
-    end = starts + counts
-    bad = (starts < 0) | (counts < 0) | (end > numel)
-    hits = scratch[end.clamp(0, numel)] - scratch[starts.clamp(0, numel)]
-    full = counts.sum() >= capacity                                    # 0-dim
-    return (hits > 0) | bad | full
-
-
-class FingerSupport:
-    """Per-tick finger support from the combined hand contact view (Object and Table filters, raw contacts); it decides
-    only the stop-drive exemption."""
-
-    def __init__(self, view, num_envs: int, device) -> None:
-        if view is None or not view.capacity:
-            raise RuntimeError("The feed-forward bias needs the combined hand contact view with raw contacts.")
-        if view.filter_count != 2:
-            raise RuntimeError("The feed-forward bias expects the Object and Table filters.")
-        fingers = sensor_fingers(view.sensor_names)
-        if set(fingers.tolist()) - {-1} != set(range(len(HAND_FINGERS))):
-            raise RuntimeError("Every finger needs a hand contact sensor for the feed-forward bias.")
-        self._view = view
-        self._num_envs = int(num_envs)
-        self._incidence = finger_incidence(fingers).to(device)
-        self._scratch: torch.Tensor | None = None
-
-    def sample(self) -> torch.Tensor:
-        """(N, 5) bool: any strictly positive Object/Table point load on a body of the finger at this tick, or unknown."""
-        import warp as wp
-
-        view = self._view
-        force, _, _, _, counts, starts = view.contact_data()
-        as_torch = lambda value: value if isinstance(value, torch.Tensor) else wp.to_torch(value)  # noqa: E731
-        force = as_torch(force).reshape(-1)
-        if self._scratch is None or self._scratch.numel() != force.numel() + 1:
-            self._scratch = torch.zeros(force.numel() + 1, dtype=torch.int32, device=force.device)
-        touched = raw_pair_touched(force, as_torch(counts), as_torch(starts), view.capacity, self._scratch)
-        touched = touched.reshape(len(view.sensor_names), self._num_envs, view.filter_count).any(dim=-1).T   # (N, S)
-        supported = (touched.to(self._incidence.dtype) @ self._incidence) > 0.0
-        return supported | ~(view._timestamp > 0.0).unsqueeze(-1)
 
 
 class FeedforwardBiasPart:
@@ -194,17 +127,20 @@ class FeedforwardBiasPart:
         self.finger_ticks += supported.shape[1]
         self.unsupported_finger_ticks += (~supported).sum(dim=-1)
 
+    def reset_rows(self) -> list:
+        """The (buffer, value) row fills of a reset."""
+        # supported: nothing is known about a restarted episode's start yet.
+        return [(self.tick_cost_supported, 0.0), (self.tick_cost_unsupported, 0.0), (self.supported, True),
+                (self.last_supported, True), (self.step_cost, 0.0),
+                *((value, 0.0) for value in (self.closed_cost_s, self.joint_ticks, self.bias_joint_ticks,
+                                             self.unsupported_bias_joint_ticks, self.warning_joint_ticks,
+                                             self.unsupported_warning_joint_ticks, self.finger_ticks,
+                                             self.unsupported_finger_ticks))]
+
     def reset(self, env_ids) -> None:
         env_ids = row_index(env_ids)
-        fill_rows(self.tick_cost_supported, env_ids, 0.0)
-        fill_rows(self.tick_cost_unsupported, env_ids, 0.0)
-        fill_rows(self.supported, env_ids, True)                # nothing is known about a restarted episode's start yet
-        fill_rows(self.last_supported, env_ids, True)
-        fill_rows(self.step_cost, env_ids, 0.0)
-        for value in (self.closed_cost_s, self.joint_ticks, self.bias_joint_ticks, self.unsupported_bias_joint_ticks,
-                      self.warning_joint_ticks, self.unsupported_warning_joint_ticks, self.finger_ticks,
-                      self.unsupported_finger_ticks):
-            fill_rows(value, env_ids, 0.0)
+        for buffer, value in self.reset_rows():
+            fill_rows(buffer, env_ids, value)
 
     def episode_metrics(self, ids, prefix: str) -> dict[str, torch.Tensor]:
         ticks = self.joint_ticks[ids].clamp_min(1.0)
@@ -219,5 +155,4 @@ class FeedforwardBiasPart:
 
 
 __all__ = ['FEEDFORWARD_BIAS_STOP_EPS_RAD', 'FEEDFORWARD_BIAS_WARNING_RAD', 'HAND_FINGERS', 'FeedforwardBiasPart',
-           'FingerSupport', 'feedforward_bias_amount', 'feedforward_bias_parts', 'finger_incidence', 'joint_fingers',
-           'raw_pair_touched', 'sensor_fingers']
+           'feedforward_bias_amount', 'feedforward_bias_parts', 'joint_fingers']
