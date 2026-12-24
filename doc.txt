@@ -1,0 +1,67 @@
+L515 digital twin on the lab laptop
+==================================
+
+Start the perception tunnels
+----------------------------
+Run each command in its own laptop terminal and leave both terminals open.
+
+    bash /home/anxing/tunnels.sh
+    bash /home/anxing/tunnels2.sh
+
+The detector and SAM use port 4000. SAM3D uses port 4021 when a new object
+mesh is needed. On this laptop, run the commands below from the inference
+checkout with the L515 connected. Open one camera application at a time.
+
+    cd /home/anxing/grasp_execution/inference
+
+Record an occlusion sequence
+----------------------------
+Launch the laptop's recorder with the object name you want to detect.
+
+    ./real_world/record_data.py --object "orange book"
+
+The left pane shows live RGB. The right pane shows the tracked object in
+MuJoCo using inference/l515_camera.yaml. The robot stays at its reference
+pose during recording. You can collect data with the robot controller off.
+
+With the window focused, press R to start recording. Move the occluder into
+view and then uncover the object. Capture continues if tracking loses the
+object. Press R again to finish writing and close the window.
+
+The terminal prints the local session directory under artifacts/recordings/.
+Each numbered .npz contains RGB, aligned depth in meters, camera intrinsics
+(K), T_base_camera, the color frame number, and color, depth, and receipt
+timestamps in Unix seconds. session.json identifies the object and its mesh.
+At 960 x 540 and 30 pairs/s, allow about 6.5 GB per minute.
+
+Reuse a saved tracking mesh
+---------------------------
+Use --mesh to select the exact mesh for a recording. Keep --object as the
+text prompt for detection. This command reuses the orange-book mesh.
+
+    ./real_world/record_data.py --object "orange book" \
+      --mesh artifacts/live-objects/90ea7bc64f37c78a4ccb/capture-atr_nbab/object.glb
+
+The six December 24 occlusion recordings used these tracking meshes. Paths
+are relative to the repository root.
+
+    ax           artifacts/live-objects/ax-j5sa29t7/object.glb
+    brush        artifacts/live-objects/029f33c2a6a1143cf125/capture-8zoejkty/object.glb
+    watering can artifacts/l515-live-sim-kjt_8_qx/onboard/001_watering_can/object.obj
+    hammer       artifacts/hammer-pipeline/hammer-tracking.glb
+
+Run the grasp policy on the robot
+---------------------------------
+Close the recorder to release the L515. On the laptop, open the grasp twin.
+
+    ./real_world/book_twin.py --object "orange book"
+
+On the robot computer, run the controller from its franka-sharpa-py checkout.
+
+    ./run-remote.sh --policy-endpoint tcp://172.16.0.51:5555
+
+The laptop starts the learned policy server and the remote_policy bridge.
+The bridge receives joint feedback from the controller. In the twin, use
+[ and ] to select a grasp. When the object pose and robot feedback are fresh
+and the window offers execution, press Enter once to start the continuous
+policy. Press Space to stop the episode and return to preview.
