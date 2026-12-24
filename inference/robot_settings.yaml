@@ -1,8 +1,8 @@
 provenance:
-  checkpoint: aot_newton_b9cap/model_16800.pt
+  checkpoint: aot_newton_b9cap_r4/model_51000.pt
   stage: adjustontable
   schema_version: 211
-  trained_commit: 6773c540aa90a41f8a884acac6ca4e6453cd9684
+  trained_commit: aa262d129c2ead8170a06335a02a45bf75f3cbf3
   code_files_differing_from_trained_commit: []
 sharpa:
   joint_names: [right_thumb_CMC_FE, right_thumb_CMC_AA, right_thumb_MCP_FE, right_thumb_MCP_AA, right_thumb_IP, right_index_MCP_FE,

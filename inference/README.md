@@ -93,7 +93,7 @@ Playing needs only `env/requirements-runtime.txt` (EGL for `--video`), no GPU:
 
 ```bash
 python -m evalbench.play --checkpoint model.pt --shape-encoder frozen_shape_encoder_v2_local.pt --bundle <bundle> \
-    --block 2 --perception gt_noise --workers 12 --out results.json [--video films/]
+    --block 3 --perception gt_noise --workers 12 --out results.json [--video films/]
 ```
 
 `results.json` holds the summary and, per episode, the outcome, the last stage reached and the final errors. An episode

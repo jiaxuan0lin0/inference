@@ -32,7 +32,7 @@ python env/check_env.py --runtime     # 再从部署的检查点实际构建 Inf
 
 | 文件 | revision | 用途 |
 |---|---|---|
-| `aot_newton_b9cap/model_16800.pt`（37 MB），SAPG 块 2 | `4c6df368` | 策略检查点（`config.yaml` / `inference.yaml`） |
+| `aot_newton_b9cap_r4/model_51000.pt`（37 MB），SAPG 块 3 | `35bbcb68` | 策略检查点（`config.yaml` / `inference.yaml`） |
 | `shape_encoder/frozen_shape_encoder_v2_local.pt`（1.58 GB） | `10a162a4` | 冻结形状编码器：新物体（SAM3D 网格）现场编码成 `object_shape` 输入（配置 `shape_encoder_*`） |
 
 形状表不需要。要用本地文件：配置里设 `checkpoint_path` / `shape_encoder_path`。
