@@ -169,7 +169,10 @@ def build_scene(fr3: Path, mesh: trimesh.Trimesh | None, pose: np.ndarray | None
     spec = xml_spec(fr3)
     hand = xml_spec(HAND_XML)
     for key in list(spec.keys):
-        spec.delete(key)
+        if hasattr(spec, "delete"):
+            spec.delete(key)
+        else:
+            key.delete()  # MuJoCo 3.3 deletes elements through the element itself.
 
     geometry = settings["common"]["geometry"]
     rotation = geometry["mount_rotation_flange_to_palm"]
@@ -206,9 +209,11 @@ def build_scene(fr3: Path, mesh: trimesh.Trimesh | None, pose: np.ndarray | None
     for name, armature in zip(fingers["joint_names"], settings["sim_only"]["sharpa"]["armature_kg_m2"], strict=True):
         joint = spec.joint(name)
         joint.armature = armature
-        joint.damping = np.zeros(3)
+        joint.damping = np.zeros_like(joint.damping)
     spec.option.timestep = 1.0 / (60 * SUBSTEPS)
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    if hasattr(mujoco.mjtEnableBit, "mjENBL_MULTICCD"):
+        spec.option.enableflags |= int(mujoco.mjtEnableBit.mjENBL_MULTICCD)
 
     geom = mujoco.mjtGeom
     spec.worldbody.add_light(pos=[0.4, -0.45, 1.25], dir=[0, 0.35, -1])

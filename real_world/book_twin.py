@@ -217,10 +217,12 @@ def latest(queue, item):
         queue.put_nowait(item)
 
 
-def capture(camera, tracking_frames, display_frames, stop):
+def capture(camera, tracking_frames, display_frames, stop, on_frame=None):
     """Feed tracking and display independently. A slow render can drop only its own frames."""
     while not stop.is_set():
         frame = camera.newest()
+        if on_frame is not None:
+            on_frame(frame)
         latest(tracking_frames, frame)
         latest(display_frames, frame)
 
@@ -230,9 +232,12 @@ def track(frames, updates, stop, K, transform, port, args, robot=None):
     capture time, for the tracker's occlusion handling."""
     tracker = None
     retry_at = 0
-    with zmq.Context.instance().socket(zmq.PUB) as publisher:
-        publisher.linger = 0
-        publisher.connect(f"tcp://127.0.0.1:{port}")
+    with ExitStack() as stack:
+        publisher = None
+        if port is not None:
+            publisher = stack.enter_context(zmq.Context.instance().socket(zmq.PUB))
+            publisher.linger = 0
+            publisher.connect(f"tcp://127.0.0.1:{port}")
         while not stop.is_set():
             try:
                 frame = frames.get(timeout=0.2)
@@ -254,9 +259,10 @@ def track(frames, updates, stop, K, transform, port, args, robot=None):
             def deliver(estimate):
                 """Publish the accepted pose before the tracker's bookkeeping and drawing."""
                 pose = matrix_to_pose(transform @ pose_matrix(estimate.pose_base))
-                publisher.send_multipart(p.message(p.OBJECT_POSE, {
-                    "stamp": estimate.stamp_s, "pose": pose, "camera_id": estimate.camera_id, "score": estimate.score,
-                }))
+                if publisher is not None:
+                    publisher.send_multipart(p.message(p.OBJECT_POSE, {
+                        "stamp": estimate.stamp_s, "pose": pose, "camera_id": estimate.camera_id, "score": estimate.score,
+                    }))
                 latest(updates, (pose, estimate.stamp_s,
                                  f"{args.object} tracked | depth agreement {estimate.score:.0%}"))
 
@@ -301,6 +307,23 @@ def display(rgb, simulation, tracking, robot, controls):
     cv2.imshow(WINDOW, np.vstack((comparison, footer)))
 
 
+def live_scene(stack, mesh, transform, K, w, h):
+    settings = yaml.safe_load((ROOT / "inference/robot_settings.yaml").read_text())
+    model, data, joints, _, _ = build_scene(
+        FR3_XML, trimesh.load(mesh, force="mesh", process=False), np.eye(4), 1, settings,
+        transform, camera_intrinsics=ColorIntrinsics(w, h, K[0, 0], K[1, 1], K[0, 2], K[1, 2]),
+    )
+    # The live twin and FoundationPose share the GPU. Decorative render passes
+    # can delay a verified camera pose past the policy freshness deadline.
+    model.vis.quality.offsamples = 0
+    renderer = stack.enter_context(mujoco.Renderer(model, height=h, width=w))
+    renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = False
+    renderer.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = False
+    offset = model.joint("object_free").qposadr.item()
+    data.qpos[offset + 2] = -10  # Off camera until the first live estimate.
+    return model, data, joints, renderer, offset
+
+
 def run(args):
     cv2.setNumThreads(1)
     targets = GraspTargets(args.targets)
@@ -312,7 +335,6 @@ def run(args):
     rows = targets.select(args.grasp_count)
     args.mesh = args.tracking_mesh or TRACKING_MESHES.get(args.targets, targets.mesh)
     transform, _ = load_sim_camera(args.calibration)
-    settings = yaml.safe_load((ROOT / "inference/robot_settings.yaml").read_text())
     with ThreadPoolExecutor(max_workers=3) as pool, ExitStack() as stack:
         camera = L515Source(serial=args.serial, color_fps=args.l515_color_fps, depth_preset="short-range", require_capture_time=True)
         stack.callback(camera.close)
@@ -333,20 +355,9 @@ def run(args):
         stack.callback(stop.set)
         robot = RobotObserver.connect(transform, f"tcp://127.0.0.1:{diagnostics_port}", stop)
         tracking = pool.submit(track, frames, updates, stop, K, transform, port, args, robot)
-        model, data, joints, _, _ = build_scene(
-            FR3_XML, trimesh.load(targets.mesh, force="mesh", process=False), np.eye(4), 1, settings,
-            transform, camera_intrinsics=ColorIntrinsics(w, h, K[0, 0], K[1, 1], K[0, 2], K[1, 2]),
-        )
-        # The live twin and FoundationPose share the GPU. Decorative render passes
-        # can delay a verified camera pose past the policy freshness deadline.
-        model.vis.quality.offsamples = 0
-        renderer = stack.enter_context(mujoco.Renderer(model, height=h, width=w))
-        renderer.scene.flags[mujoco.mjtRndFlag.mjRND_SHADOW] = False
-        renderer.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = False
+        model, data, joints, renderer, offset = live_scene(stack, targets.mesh, transform, K, w, h)
         option = rgbd_scene_option()
         ghost = GraspOverlay(model, joints[7:])
-        offset = model.joint("object_free").qposadr.item()
-        data.qpos[offset + 2] = -10  # Off camera until the first live estimate.
         selected = 0
         pose, stamp, tracking_text = None, 0, f"Detecting and segmenting {args.object}"
         status, status_job, next_poll = {}, None, 0
